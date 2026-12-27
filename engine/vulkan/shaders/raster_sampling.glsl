@@ -654,8 +654,12 @@ bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
 #if defined(AT1_COVERED_BILLBOARD) || (defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH))
     return false;
 #else
-    if(raster.mip_filter==0u || textureQueryLevels(decoded_tex)<=1)return false;
+    // A shared image can have mips even when this draw needs exact GS taps.
+    // Only the material owner can opt a primitive into hardware filtering.
+    if(raster.mip_filter==0u || (frag.si&MATERIAL_AF)==0u)return false;
     uint flags=setups[b],modes=setups[b+7u];
+    if((flags&(F_BILINEAR|F_ACTOR_FILTER|F_CUTOUT_PADDING))!=F_BILINEAR ||
+       setups[b+36u]!=0u || source_texture_has_alpha_test(b) || textureQueryLevels(decoded_tex)<=1)return false;
     uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
     if(any(greaterThan(wrap,uvec2(2u))))return false;
 #ifdef AT1_DECODED_FEEDBACK
@@ -680,7 +684,7 @@ bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
     if(!all(lessThanEqual(abs(dx),vec2(1e7))) || !all(lessThanEqual(abs(dy),vec2(1e7))))return false;
     if(replacement) {
         SceneTexture tex=pc_hd_texture(b);
-        if(!pc_hd_direct(tex))return false;
+        if((tex.format&256u)!=0u || !pc_hd_direct(tex))return false;
         uv*=vec2(tex.scale);dx*=vec2(tex.scale);dy*=vec2(tex.scale);
         size=ivec2(tex.size);
     } else {
@@ -690,6 +694,8 @@ bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
         uv=clamp(uv,mix(vec2(-1e30),vec2(lim&65535u)+0.5,region),
                    mix(vec2(1e30),vec2(lim>>16u)+0.5,region));
     }
+    // Measure in physical texels, after applying any replacement scale.
+    if(max(dot(dx,dx),dot(dy,dy))<=1.0)return false;
     value=pc_round_sample(textureGrad(sampler2D(decoded_tex,decoded_sampler),uv/vec2(size),
         dx/vec2(size),dy/vec2(size))*255.0);
     return true;
