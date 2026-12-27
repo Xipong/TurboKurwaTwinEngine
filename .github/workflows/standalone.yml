@@ -27,3 +27,26 @@ jobs:
         run: cmake --build build --parallel 2 --config Release
       - name: Run runtime tests
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+  immutable-image-vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install software Vulkan and shader build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build
+          rustup toolchain install 1.93.0 --profile minimal
+      - name: Build pinned Vulkan backend
+        run: cargo +1.93.0 build --manifest-path engine/vulkan/Cargo.toml --release --locked --target-dir "$RUNNER_TEMP/twinpulse-vulkan" -j 2
+      - name: Verify immutable RGB promotion on software Vulkan
+        env:
+          AT1_TEST_SOFTWARE_ADAPTER: '1'
+          AT1_VK_VALIDATION: '1'
+        run: |
+          cmake -S . -B build-vulkan -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAT1_VULKAN_LIBRARY="$RUNNER_TEMP/twinpulse-vulkan/release/libat1_vulkan.a"
+          cmake --build build-vulkan --target ps2_immutable_image --parallel 2
+          ctest --test-dir build-vulkan -R '^immutable_image$' --output-on-failure --no-tests=error

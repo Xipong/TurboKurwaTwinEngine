@@ -646,26 +646,22 @@ vec4 repeat_coverage_color(ivec4 rgba) {
     return vec4(rgb,weight);
 }
 
-// Use the decoded texture's mip chain only for a matching GS coordinate
-// chart. Region repeat needs integer bit masks. Ordered level-zero feedback
-// and covered billboards retain their original reads.
+// A full-image sampler cannot reproduce atlas boundaries, region addressing
+// or the exact texel coverage of a feedback pass.
 bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
         bool field,vec2 uv,out vec4 value) {
-#if defined(AT1_COVERED_BILLBOARD) || (defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH))
+#if defined(AT1_COVERED_BILLBOARD) || defined(AT1_DECODED_FEEDBACK)
     return false;
 #else
-    if(raster.mip_filter==0u || textureQueryLevels(decoded_tex)<=1)return false;
+    // MATERIAL_AF is the draw owner's opt-in. A resident mip chain alone
+    // does not authorize replacing a GS filter, chart or coverage test.
+    if(raster.mip_filter==0u || field || (frag.si&MATERIAL_AF)==0u)return false;
     uint flags=setups[b],modes=setups[b+7u];
-    uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
-    if(any(greaterThan(wrap,uvec2(2u))))return false;
-#ifdef AT1_DECODED_FEEDBACK
-    const bool replacement=false;
-    const uint src=0u;
-#else
-    bool replacement=!field && raster.pc_scene_rgba8!=0u;
-    uint src=field ? 0u : setups[b+25u];
-#endif
-    if((src & ~(1048576u|32u|4u|262144u))!=0u)return false;
+    // Bit 1 of either two-bit wrap mode selects a GS region.
+    if((flags&(F_BILINEAR|F_CUTOUT_PADDING|F_ACTOR_FILTER))!=F_BILINEAR ||
+       source_texture_has_alpha_test(b) || setups[b+36u]!=0u || (setups[b+25u]&~1048576u)!=0u ||
+       (modes&0x0a000000u)!=0u || textureQueryLevels(decoded_tex)<=1)return false;
+    bool replacement=raster.pc_scene_rgba8!=0u;
     ivec2 size=ivec2(1u<<(setups[b+15u]&255u),1u<<(setups[b+15u]>>8u));
     vec2 dx,dy;
     if((flags&F_FST)!=0u) {
@@ -680,15 +676,11 @@ bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
     if(!all(lessThanEqual(abs(dx),vec2(1e7))) || !all(lessThanEqual(abs(dy),vec2(1e7))))return false;
     if(replacement) {
         SceneTexture tex=pc_hd_texture(b);
-        if(!pc_hd_direct(tex))return false;
+        if((tex.format&256u)!=0u || !pc_hd_direct(tex))return false;
         uv*=vec2(tex.scale);dx*=vec2(tex.scale);dy*=vec2(tex.scale);
         size=ivec2(tex.size);
     } else {
         if(any(notEqual(size,textureSize(decoded_tex,0))))return false;
-        uvec2 lim=uvec2(setups[b+18u],setups[b+19u]);
-        bvec2 region=equal(wrap,uvec2(2u));
-        uv=clamp(uv,mix(vec2(-1e30),vec2(lim&65535u)+0.5,region),
-                   mix(vec2(1e30),vec2(lim>>16u)+0.5,region));
     }
     value=pc_round_sample(textureGrad(sampler2D(decoded_tex,decoded_sampler),uv/vec2(size),
         dx/vec2(size),dy/vec2(size))*255.0);
