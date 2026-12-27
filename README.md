@@ -1,1 +1,59 @@
 # PS2NativeRuntime
+
+Portable C++20 and Rust sources for native PS2 recompilation, device emulation
+and rendering. No game repository, game data, generated guest program, runtime
+patcher or network checkout is required to build the translator and tests.
+
+    cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++
+    cmake --build build --parallel
+    ctest --test-dir build --output-on-failure
+
+For NativeScene provide Rust 1.93, libclang, glslangValidator and SPIR-V tools.
+Cargo dependencies must be available locally for offline builds.
+
+    cargo fetch --locked --manifest-path engine/vulkan/Cargo.toml
+    cargo rustc --offline --locked --release --lib --crate-type staticlib \
+        --manifest-path engine/vulkan/Cargo.toml --target-dir target
+    cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ \
+        -DAT1_VULKAN_LIBRARY="$PWD/target/release/libat1_vulkan.a"
+    cmake --build build --parallel
+
+## Integration
+
+Include cmake/PS2NativeRuntime.cmake once in the consumer project. Use
+ps2_add_translator(eerecomp) for guest code generation. For the renderer include
+engine/vulkan.cmake and use ps2_add_native_scene(target STATIC) or OBJECT.
+ps2_attach_runtime(target) adds the shared device sources to a consumer target.
+Provide the adapter's own include directories on that target. The inlined guest
+memory map, dispatch and hardware callbacks must see the consumer's definitions
+and compiler flags. Link PS2::Headers for code that uses just the public headers.
+Private device code uses PS2_RUNTIME_INTERNALS and the corresponding adapter
+headers. Consumers pin the same source commit and may link the same Vulkan archive.
+
+* The adapter supplies the guest RAM, host entry, memory hooks, disc transport,
+  IOP event payloads, state layout/version and device interrupt delivery.
+  The core provides instruction execution, event ordering, transfers and codecs.
+* Each scene author supplies a MaterialProfile and selects eligible textures.
+  The renderer owns the shared Vulkan code, shader registry, mip generation
+  and resource management. Effects, UI, material recognition and assets stay
+  with the author. Existing at1-prefixed ABI and archive names are retained.
+* Source-level integration allows inline access to hot memory and CPU paths.
+  There is no requirement that two game executables share a save format or a
+  dynamically loaded plugin ABI.
+
+See PROVENANCE.md for source attribution and redistribution notices.
+
+## Device policies
+
+The consumer supplies iop/cpu_policy.hpp with ps2::iop::CpuPolicy. The interpreter
+reads the blocks flag and calls step(cpu, pc) on the single-instruction path.
+This permits instruction probes without imposing debugger state on the player.
+The IPU has an optional PS2_IPU_OBSERVER_HEADER compile definition for the decoder
+translation unit. It provides ps2::ipu_observer::start(frame_counter), DecodeScope
+with record_starvation(), and finish(stream). Without it no tracing code is built.
+Callbacks observe an operation and must not drive the hardware clock.
+
+The shared host audio stretcher is host/stretch.cpp. The adapter installs its
+audio callbacks, device policy, SDL key mapping, frame rate and presentation loop.
+The optional Vulkan disk cache consumes the consumer's at1_sha256.hpp identity
+implementation, which also verifies its archives and game-data inventory.

@@ -1,0 +1,16 @@
+set(AT1_VULKAN_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/vulkan/include")
+if(NOT TARGET at1_vulkan_build AND NOT EXISTS "${AT1_VULKAN_LIBRARY}")
+    message(FATAL_ERROR "Pass -DAT1_VULKAN_LIBRARY=<archive built from engine/vulkan/Cargo.lock>")
+endif()
+add_library(at1_vulkan STATIC IMPORTED GLOBAL)
+set_target_properties(at1_vulkan PROPERTIES IMPORTED_LOCATION "${AT1_VULKAN_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${AT1_VULKAN_INCLUDE_DIR}")
+if(TARGET at1_vulkan_build)
+    add_dependencies(at1_vulkan at1_vulkan_build)
+endif()
+if(WIN32)
+    target_link_libraries(at1_vulkan INTERFACE ws2_32 userenv ntdll synchronization
+        bcrypt dbghelp advapi32 user32 kernel32 shell32 ole32 pthread m)
+else()
+    target_link_libraries(at1_vulkan INTERFACE dl pthread m)
+endif()
