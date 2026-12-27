@@ -1,12 +1,20 @@
-# PS2NativeRuntime
+# TwinPulse
 
-Portable C++20 and Rust sources for native PS2 recompilation, device emulation
-and rendering. No game repository, game data, generated guest program, runtime
-patcher or network checkout is required to build the translator and tests.
+TwinPulse is a C++20 and Rust engine for running recompiled PlayStation 2 code
+on a PC. It translates Emotion Engine code to C++, emulates the I/O processor
+and other devices, and renders scenes with Vulkan. Game projects provide their
+own adapters and assets.
+
+## Build the translator and run the tests
+
+The translator and tests build from this checkout alone. No game files,
+generated guest code or additional repositories are required.
 
     cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++
     cmake --build build --parallel
     ctest --test-dir build --output-on-failure
+
+## Build the Vulkan renderer
 
 For NativeScene provide Rust 1.93, libclang, glslangValidator and SPIR-V tools.
 Cargo dependencies must be available locally for offline builds.
@@ -20,7 +28,9 @@ Cargo dependencies must be available locally for offline builds.
 
 ## Integration
 
-Include cmake/PS2NativeRuntime.cmake once in the consumer project. Use
+Pin a commit of `https://github.com/Xipong/TwinPulse.git` in the consumer
+project. The CMake entry point retains its original name for compatibility.
+Include `cmake/PS2NativeRuntime.cmake` once in the consumer project. Use
 ps2_add_translator(eerecomp) for guest code generation. For the renderer include
 engine/vulkan.cmake and use ps2_add_native_scene(target STATIC) or OBJECT.
 ps2_attach_runtime(target) adds the shared device sources to a consumer target.
