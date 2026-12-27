@@ -136,7 +136,8 @@ private:
     }
     std::shared_ptr<ImageMaterial> cached_material(const ImageKey &);
     std::shared_ptr<ImageMaterial> material(const scene_input::Image &, TextureExtent,
-                                           scene_input::Opacity, const ImageKey &);
+                                           scene_input::Opacity, const ImageKey &,
+                                           const ImageMaterial *resident = nullptr);
     std::optional<std::uint64_t> surface_bytes(std::span<const TextureExtent>,
                                                std::span<const TextureExtent>) const noexcept;
     std::unique_ptr<TextureSurface> make_surface(TextureExtent, bool snapshot, bool needs_depth) const;

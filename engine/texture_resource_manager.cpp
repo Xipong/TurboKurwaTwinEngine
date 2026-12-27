@@ -232,18 +232,31 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::cached_material(const Ima
 }
 
 std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &image,
-        TextureExtent size, scene_input::Opacity alpha, const ImageKey &key) {
+        TextureExtent size, scene_input::Opacity alpha, const ImageKey &key,
+        const ImageMaterial *resident) {
     const auto indexed = std::get_if<Image::Indexed>(&image.pixels);
     if (auto cached=cached_material(key)) return cached;
     auto replacement = std::make_shared<ImageMaterial>();
     const auto peer=sampling_peer(key);
     const auto sibling=image_index_.find(peer);
     bool shares_resident=sibling!=image_index_.end();
-    if (shares_resident) {
-        // Do not promote this unrequested binding over the admitted working
-        // set. It may be the next eviction victim once its texture is shared.
-        if (!replacement->reuse_texture(materials_,device_,*sibling->second->gpu,image.linear)) return {};
-    } else {
+    if (shares_resident) resident=sibling->second->gpu.get();
+    // A sampler can have left the LRU since admission. Its retained texture
+    // remains reusable, but only a current cache entry carries its byte charge.
+    if (resident) {
+        if (!replacement->reuse_texture(materials_,device_,*resident,image.linear)) return {};
+    }
+    // Sampler variants share one immutable texture. The last cached
+    // binding owns its byte charge; the binding-count cap is unchanged.
+    const auto bytes = std::uint64_t(size.width)*size.height*sizeof(scene_input::Pixel);
+    while (cached_bytes_+(shares_resident?0:bytes)>image_budget || cache_.size()>=max_images) {
+        const auto &oldest=cache_.back();
+        if (oldest.key==peer) shares_resident=false;
+        if (!image_index_.contains(sampling_peer(oldest.key))) cached_bytes_-=oldest.bytes;
+        image_index_.erase(oldest.key);
+        cache_.pop_back();
+    }
+    if (!replacement->group()) {
         auto &expanded=expanded_scratch_;
         std::span<const scene_input::Pixel> rgba;
         if (indexed) {
@@ -258,16 +271,6 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
             ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
         if (!replacement->upload_reusing(materials_, device_, size.width, size.height,
                                  std::as_bytes(rgba), image.linear, encoding,max_extent_,premultiply_scratch_)) return {};
-    }
-    // Sampler variants share one immutable texture. The last cached
-    // binding owns its byte charge; the binding-count cap is unchanged.
-    const auto bytes = std::uint64_t(size.width)*size.height*sizeof(scene_input::Pixel);
-    while (cached_bytes_+(shares_resident?0:bytes)>image_budget || cache_.size()>=max_images) {
-        const auto &oldest=cache_.back();
-        if (oldest.key==peer) shares_resident=false;
-        if (!image_index_.contains(sampling_peer(oldest.key))) cached_bytes_-=oldest.bytes;
-        image_index_.erase(oldest.key);
-        cache_.pop_back();
     }
     cache_.push_front({key,image,replacement,bytes});
     try { image_index_.emplace(key,cache_.begin()); }
@@ -329,13 +332,25 @@ bool TextureResourceManager::acquire(std::span<const Image> images, scene_input:
         sizes[i] = *size;
     }
     std::array<std::shared_ptr<ImageMaterial>,max_images> acquired;
-    // Protect the whole admitted working set before the first miss can evict
-    // an older entry. Uploading in request order can otherwise evict a warm
-    // image requested later, causing a full reload after one image changes.
-    // The validated set fits both limits, so misses can retire inactive LRU
-    // entries without displacing any of these retained materials.
-    for (std::size_t i = 0; i < images.size(); ++i)
-        acquired[i] = cached_material(keys[i]);
+    // Protect the requested bindings and retain any matching texels before
+    // a miss can evict them. Do not promote an unrequested sampler.
+    std::array<std::uint8_t,max_images> rebind;
+    std::size_t bindings=0;
+    for (std::size_t i=0;i<images.size();++i) {
+        acquired[i]=cached_material(keys[i]);
+        if (acquired[i]) continue;
+        const auto peer=image_index_.find(sampling_peer(keys[i]));
+        if (peer==image_index_.end()) continue;
+        acquired[i]=peer->second->gpu;
+        rebind[bindings++]=static_cast<std::uint8_t>(i);
+    }
+    // Finish sampler changes before allocating cold images. Evicted peers
+    // must not stay alive outside the cache during those uploads.
+    for (std::size_t j=0;j<bindings;++j) {
+        const auto i=rebind[j];
+        acquired[i]=material(images[i],sizes[i],opacity,keys[i],acquired[i].get());
+        if (!acquired[i]) return false;
+    }
     for (std::size_t i = 0; i < images.size(); ++i) {
         if (!acquired[i]) acquired[i] = material(images[i], sizes[i], opacity,keys[i]);
         if (!acquired[i]) return false;
