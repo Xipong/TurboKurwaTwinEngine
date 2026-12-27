@@ -682,6 +682,9 @@ bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
     } else {
         if(any(notEqual(size,textureSize(decoded_tex,0))))return false;
     }
+    // Measure in physical texels after HD scaling. Keep the original taps
+    // at 1:1 and under magnification, even on an AF-capable material.
+    if(max(dot(dx,dx),dot(dy,dy))<=1.0)return false;
     value=pc_round_sample(textureGrad(sampler2D(decoded_tex,decoded_sampler),uv/vec2(size),
         dx/vec2(size),dy/vec2(size))*255.0);
     return true;
