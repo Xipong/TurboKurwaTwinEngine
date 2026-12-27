@@ -40,18 +40,35 @@ inline std::vector<std::uint32_t> downsample(std::span<const std::uint32_t> prio
     if(!width || !height || std::uint64_t(width)*height!=prior.size())return {};
     const auto w=std::max(1u,width/2),h=std::max(1u,height/2);
     std::vector<std::uint32_t> result(std::size_t(w)*h);
-    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
-        unsigned sums[4]{},count=0;
-        const auto end_y=y+1==h ? height : 2*(y+1);
-        const auto end_x=x+1==w ? width : 2*(x+1);
-        for(unsigned j=2*y;j<end_y;++j)
-            for(unsigned i=2*x;i<end_x;++i) {
-                const auto pixel=prior[std::size_t(j)*width+i];
-                for(unsigned channel=0;channel<4;++channel)sums[channel]+=(pixel>>(channel*8))&255u;
-                ++count;
-            }
-        for(unsigned channel=0;channel<4;++channel)
-            result[std::size_t(y)*w+x]|=((sums[channel]+count/2)/count)<<(channel*8);
+    // Only the last column or row can have a footprint other than 2x2.
+    const auto pairs=w-(width&1u), rows=h-(height&1u);
+    for(unsigned y=0;y<h;++y) {
+        const auto *top=prior.data()+std::size_t(2*y)*width;
+        const auto *bottom=top+width;
+        auto *out=result.data()+std::size_t(y)*w;
+        const auto regular=y<rows ? pairs : 0u;
+        for(unsigned x=0;x<regular;++x) {
+            // Sum two channels at once. Each 16-bit lane fits 4*255+2,
+            // including the bias for one rounding step after all four taps.
+            constexpr std::uint32_t pair=0x00ff00ffu;
+            const auto a=top[2*x],b=top[2*x+1],c=bottom[2*x],d=bottom[2*x+1];
+            const auto rb=(a&pair)+(b&pair)+(c&pair)+(d&pair)+0x00020002u;
+            const auto ga=((a>>8)&pair)+((b>>8)&pair)+((c>>8)&pair)+((d>>8)&pair)+0x00020002u;
+            out[x]=((rb>>2)&pair) | (((ga>>2)&pair)<<8);
+        }
+        for(unsigned x=regular;x<w;++x) {
+            unsigned sums[4]{},count=0;
+            const auto end_y=y+1==h ? height : 2*(y+1);
+            const auto end_x=x+1==w ? width : 2*(x+1);
+            for(unsigned j=2*y;j<end_y;++j)
+                for(unsigned i=2*x;i<end_x;++i) {
+                    const auto pixel=prior[std::size_t(j)*width+i];
+                    for(unsigned channel=0;channel<4;++channel)sums[channel]+=(pixel>>(channel*8))&255u;
+                    ++count;
+                }
+            for(unsigned channel=0;channel<4;++channel)
+                out[x]|=((sums[channel]+count/2)/count)<<(channel*8);
+        }
     }
     return result;
 }
