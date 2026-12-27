@@ -1,0 +1,184 @@
+"""Exercise the consumer CLI against small, local Git histories and staged files."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+CHECK = Path(__file__).resolve().parents[1] / 'tools/check_core.py'
+URL = 'https://github.com/Xipong/TwinPulse.git'
+HEADER = 'runtime/include/ps2/video.hpp'
+SOURCE = 'engine/material_pipeline.cpp'
+CODE = ''.join(f'int layer_{i}(int pixel) {{ return (pixel + {i}) * {i + 1}; }}\n'
+               for i in range(48))
+PATCH = '--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-previous\n+replacement\n'
+FILES = {
+    'CMakeLists.txt': 'project(TwinPulse)\n',
+    'cmake/PS2NativeRuntime.cmake': '# Runtime targets\n',
+    HEADER: '#pragma once\nvoid publish_frame();\n',
+    SOURCE: CODE,
+    'engine/vulkan.cmake': 'add_library(at1_vulkan STATIC IMPORTED)\n',
+    'engine/vulkan/Cargo.lock': 'version = 4\n',
+    'recomp/main.cpp': 'int main() { return 0; }\n',
+    'host/crash.hpp': '#pragma once\nvoid report_crash();\n',
+    'tests/example.cpp': 'void test_core() {}\n',
+    'LICENSE': 'Fixture license\n',
+    'licenses/NOTICE': 'Fixture notice\n',
+    'PROVENANCE.md': 'Fixture provenance\n',
+}
+
+
+def write(root, path, text):
+    dest = root / path
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(text.encode('utf-8'))
+
+
+def git(repo, *args):
+    return subprocess.check_output(
+        ['git', '-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+         '-c', 'commit.gpgsign=false', *args], text=True).strip()
+
+
+class CoreBoundaryTest(unittest.TestCase):
+    def checkout(self, link='core', adapter='source'):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.game = root / 'game'
+        self.core = self.game / link
+        self.stage = root / 'stage'
+        self.args = ['--gitlink', link, '--adapter-root', adapter]
+        for repo in (self.game, self.core):
+            repo.mkdir(parents=True)
+            git(repo, 'init', '-q')
+            git(repo, 'config', 'core.autocrlf', 'false')
+        git(self.core, 'remote', 'add', 'origin', URL)
+        for path, content in FILES.items():
+            write(self.core, path, content)
+            write(self.stage, path, content)
+        write(self.core, 'README.md', 'Not part of the build stage\n')
+        git(self.core, 'add', '.')
+        git(self.core, 'commit', '-qm', 'Engine')
+        pin = git(self.core, 'rev-parse', 'HEAD')
+        git(self.game, 'update-index', '--add', '--cacheinfo', f'160000,{pin},{link}')
+        self.commit_file('.gitmodules', f'[submodule "PS2NativeRuntime"]\n\tpath = {link}\n\turl = {URL}\n')
+
+    def commit_file(self, path, data):
+        write(self.game, path, data)
+        git(self.game, 'add', '--', path)
+        git(self.game, 'commit', '-qm', 'Consumer')
+
+    def check(self, *args, valid=False, reason=None):
+        result = subprocess.run([sys.executable, '-I', '-B', CHECK, *self.args, *args],
+                                cwd=self.game, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        self.assertNotIn('Traceback', result.stdout)
+        self.assertEqual(result.returncode == 0, valid, result.stdout)
+        if not valid:
+            self.assertTrue(result.stdout.strip(), 'Expected a diagnostic')
+        if reason:
+            self.assertIn(reason, result.stdout)
+
+    def test_adapter_and_stage(self):
+        self.checkout()
+        self.commit_file('video.hpp', 'void game_video();\n')
+        self.commit_file('source/host/main.cpp', 'int main() { return run_game(); }\n')
+        self.commit_file('source/runtime/src/iop/cpu_policy.hpp', 'struct CpuPolicy {};\n')
+        self.check('--stage', self.stage, valid=True)
+        write(self.stage, SOURCE, CODE + '// changed\n')
+        self.check('--stage', self.stage, reason=SOURCE)
+        (self.stage / SOURCE).unlink()
+        self.check('--stage', self.stage, reason='missing from Core stage')
+        write(self.stage, SOURCE, CODE)
+        write(self.stage, 'engine/override.cpp', 'void extra();\n')
+        self.check('--stage', self.stage, reason='engine/override.cpp')
+
+    def test_nested_adapter_and_unrelated_patch(self):
+        self.checkout('upstream/runtime/core', 'upstream/runtime')
+        self.commit_file('upstream/runtime/engine/vulkan.cmake', 'set(ARCHIVE game)\n')
+        self.commit_file('upstream/runtime/runtime/include/ps2/crash.hpp', 'void game_crash();\n')
+        self.commit_file('tools/game.patch', PATCH.format('upstream/runtime/runtime/src/system.cpp'))
+        self.check(valid=True)
+        self.commit_file('tools/core.patch', PATCH.format('upstream/runtime/core/' + HEADER))
+        self.check()
+
+    def test_missing_gitlink(self):
+        self.checkout()
+        git(self.game, 'rm', '-q', '--cached', 'core')
+        git(self.game, 'commit', '-qm', 'Remove pin')
+        self.check(reason='gitlink')
+        self.check('--pin-only', reason='gitlink')
+        self.check('--pin-only', '--historical', valid=True)
+
+    def test_index_must_match_parent(self):
+        self.checkout()
+        git(self.core, 'commit', '--allow-empty', '-qm', 'Unrecorded pin')
+        git(self.game, 'add', '--', 'core')
+        self.check('--pin-only', reason='index differs')
+
+    def test_missing_checkout_cannot_resolve_to_parent(self):
+        self.checkout()
+        self.core.rename(self.stage.parent / 'other')
+        self.core.mkdir()
+        self.check(reason='initialize')
+
+    def test_wrong_revision(self):
+        self.checkout()
+        git(self.core, 'commit', '--allow-empty', '-qm', 'Different revision')
+        self.check(reason='expected TwinPulse')
+
+    def test_redirected_submodule(self):
+        self.checkout()
+        self.commit_file('.gitmodules', '[submodule "PS2NativeRuntime"]\npath = core\nurl = ../other\n')
+        self.check(reason='.gitmodules')
+
+    def test_dirty_core(self):
+        self.checkout()
+        write(self.core, HEADER, 'void changed();\n')
+        self.check(reason='changed files')
+        git(self.core, 'update-index', '--skip-worktree', HEADER)
+        self.check(reason='index entry')
+
+    def test_shadow(self):
+        self.checkout()
+        self.commit_file('source/' + HEADER, 'void local_video();\n')
+        self.check(reason='shadows Core')
+
+    def test_exact_copy_outside_mirror(self):
+        self.checkout()
+        self.commit_file('engine_adapters/custom.cpp', CODE)
+        self.check(reason='copies Core')
+
+    def test_renamed_copy(self):
+        self.checkout()
+        self.commit_file('source/scene/local.cpp', CODE.replace('layer_0', 'modified'))
+        self.check(reason='copies Core')
+
+    def test_core_relative_patch(self):
+        self.checkout()
+        self.commit_file('engine_adapters/material.patch', PATCH.format(SOURCE))
+        self.check(reason='local Core patch')
+
+    def test_cmake_root_and_actual_build_cache(self):
+        self.checkout()
+        self.commit_file('source/CMakeLists.txt',
+                         'set(BASE "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "Adapter")\n'
+                         'set(PS2_RUNTIME_ROOT "${BASE}/core" CACHE PATH "Engine")\n')
+        cache = self.stage.parent / 'CMakeCache.txt'
+        cache.write_text(f'PS2_RUNTIME_ROOT:PATH={self.stage.as_posix()}\n')
+        self.check('--stage', self.stage, '--cache', cache, valid=True)
+        self.check('--cache', cache, reason='PS2_RUNTIME_ROOT')
+        self.commit_file('source/CMakeLists.txt', 'set(PS2_RUNTIME_ROOT "${OTHER}" CACHE PATH "Local")\n')
+        self.check(reason='replaces Core')
+
+    def test_patch_command_targets_core(self):
+        self.checkout()
+        self.commit_file('report.py', 'report.write_text(os.environ["PS2_RUNTIME_ROOT"])\n')
+        self.commit_file('tools/update.sh', 'git -C score/ apply game.patch\n')
+        self.check(valid=True)
+        self.commit_file('tools/update.sh', 'git -C core apply overrides.patch\n')
+        self.check(reason='local Core patch')
+
+
+if __name__ == '__main__':
+    unittest.main()
