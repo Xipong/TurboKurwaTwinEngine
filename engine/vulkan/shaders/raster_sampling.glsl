@@ -646,30 +646,22 @@ vec4 repeat_coverage_color(ivec4 rgba) {
     return vec4(rgb,weight);
 }
 
-// Use the decoded texture's mip chain only for a matching GS coordinate
-// chart. Region repeat needs integer bit masks. Ordered level-zero feedback
-// and covered billboards retain their original reads.
+// A full-image sampler cannot reproduce atlas boundaries, region addressing
+// or the exact texel coverage of a feedback pass.
 bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
         bool field,vec2 uv,out vec4 value) {
-#if defined(AT1_COVERED_BILLBOARD) || (defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH))
+#if defined(AT1_COVERED_BILLBOARD) || defined(AT1_DECODED_FEEDBACK)
     return false;
 #else
-    // A shared image can have mips even when this draw needs exact GS taps.
-    // Only the material owner can opt a primitive into hardware filtering.
-    if(raster.mip_filter==0u || (frag.si&MATERIAL_AF)==0u)return false;
+    // MATERIAL_AF is the draw owner's opt-in. A resident mip chain alone
+    // does not authorize replacing a GS filter, chart or coverage test.
+    if(raster.mip_filter==0u || field || (frag.si&MATERIAL_AF)==0u)return false;
     uint flags=setups[b],modes=setups[b+7u];
-    if((flags&(F_BILINEAR|F_ACTOR_FILTER|F_CUTOUT_PADDING))!=F_BILINEAR ||
-       setups[b+36u]!=0u || source_texture_has_alpha_test(b) || textureQueryLevels(decoded_tex)<=1)return false;
-    uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
-    if(any(greaterThan(wrap,uvec2(2u))))return false;
-#ifdef AT1_DECODED_FEEDBACK
-    const bool replacement=false;
-    const uint src=0u;
-#else
-    bool replacement=!field && raster.pc_scene_rgba8!=0u;
-    uint src=field ? 0u : setups[b+25u];
-#endif
-    if((src & ~(1048576u|32u|4u|262144u))!=0u)return false;
+    // Bit 1 of either two-bit wrap mode selects a GS region.
+    if((flags&(F_BILINEAR|F_CUTOUT_PADDING|F_ACTOR_FILTER))!=F_BILINEAR ||
+       source_texture_has_alpha_test(b) || setups[b+36u]!=0u || (setups[b+25u]&~1048576u)!=0u ||
+       (modes&0x0a000000u)!=0u || textureQueryLevels(decoded_tex)<=1)return false;
+    bool replacement=raster.pc_scene_rgba8!=0u;
     ivec2 size=ivec2(1u<<(setups[b+15u]&255u),1u<<(setups[b+15u]>>8u));
     vec2 dx,dy;
     if((flags&F_FST)!=0u) {
@@ -689,12 +681,9 @@ bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
         size=ivec2(tex.size);
     } else {
         if(any(notEqual(size,textureSize(decoded_tex,0))))return false;
-        uvec2 lim=uvec2(setups[b+18u],setups[b+19u]);
-        bvec2 region=equal(wrap,uvec2(2u));
-        uv=clamp(uv,mix(vec2(-1e30),vec2(lim&65535u)+0.5,region),
-                   mix(vec2(1e30),vec2(lim>>16u)+0.5,region));
     }
-    // Measure in physical texels, after applying any replacement scale.
+    // Measure in physical texels after HD scaling. Keep the original taps
+    // at 1:1 and under magnification, even on an AF-capable material.
     if(max(dot(dx,dx),dot(dy,dy))<=1.0)return false;
     value=pc_round_sample(textureGrad(sampler2D(decoded_tex,decoded_sampler),uv/vec2(size),
         dx/vec2(size),dy/vec2(size))*255.0);
@@ -714,18 +703,24 @@ ivec4 repeat_modulate_source(RasterVertex frag) {
     if(uniform_texel!=3u) {
         ivec2 size=textureSize(decoded_tex,0);
         float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
-        precise vec2 center=frag.st.xy/q*vec2(size)-0.5;
-        ivec2 cell=ivec2(floor(center)), mask=size-1;
-        precise vec2 f=center-vec2(cell);
-        ivec2 a=cell&mask,b=(a+1)&mask;
-        if(uniform_texel==1u) {
-            // The immutable decoded view has one RGB value. Gather only its
-            // varying alpha at the exact intersection of the wrapped POT taps;
-            // original ST/Q and GS interpolation weights never reach a sampler.
-            precise vec2 intersection=vec2(a+1)/vec2(size);
-            precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),intersection,3),f);
-            texel.a=int(floor(clamp(alpha+0.5,0.0,255.0)));
-        } else texel=ivec4(pc_round_sample(decoded_level_zero_bilinear(a,b,f,(setups[setup]&F_CUTOUT_PADDING)!=0u)));
+        precise vec2 uv=frag.st.xy/q*vec2(size);
+        vec4 filtered;
+        if(sample_mip_chain(frag,setup,dFdxFine(frag.st),dFdyFine(frag.st),false,uv,filtered)) {
+            texel=ivec4(filtered);
+        } else {
+            precise vec2 center=uv-0.5;
+            ivec2 cell=ivec2(floor(center)), mask=size-1;
+            precise vec2 f=center-vec2(cell);
+            ivec2 a=cell&mask,b=(a+1)&mask;
+            if(uniform_texel==1u) {
+                // The immutable decoded view has one RGB value. Gather only its
+                // varying alpha at the exact intersection of the wrapped POT taps;
+                // original ST/Q and GS interpolation weights never reach a sampler.
+                precise vec2 intersection=vec2(a+1)/vec2(size);
+                precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),intersection,3),f);
+                texel.a=int(floor(clamp(alpha+0.5,0.0,255.0)));
+            } else texel=ivec4(pc_round_sample(decoded_level_zero_bilinear(a,b,f,(setups[setup]&F_CUTOUT_PADDING)!=0u)));
+        }
     }
     float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
     precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);

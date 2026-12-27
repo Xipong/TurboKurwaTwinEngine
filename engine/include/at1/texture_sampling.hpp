@@ -123,6 +123,36 @@ public:
         return count_ && at1VkUploadRgba8MipChain(device,texture,count_,planes_.data());
     }
 
+    // Promote a flushed immutable RGBA8 buffer into an unpublished image.
+    // The caller's upload capture owns the base copy and all lower levels.
+    // Existing RGB commands retain the original buffer until they retire.
+    bool upload_from_buffer(At1VkDevice device,At1VkTexture texture,At1VkBuffer base) const {
+        if(!count_ || !device || !texture || !base ||
+           at1VkTextureGetFormat(texture)!=At1VkTextureFormat_RGBA8Unorm ||
+           at1VkTextureGetWidth(texture)!=width_ || at1VkTextureGetHeight(texture)!=height_ ||
+           at1VkTextureGetMipLevelCount(texture)!=count_ ||
+           at1VkBufferGetSize(base)!=planes_[0].wordCount*sizeof(std::uint32_t))return false;
+        std::vector<std::vector<std::uint32_t>> lower;
+        if(count_>1) {
+            const auto *words=static_cast<const std::uint32_t *>(at1VkBufferHostPointer(base));
+            auto chain=*this;
+            if(!words || !chain.generate({words,planes_[0].wordCount},lower))return false;
+        }
+        auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        to.texture=texture;
+        const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        At1VkExtent3D extent{width_,height_,1};
+        if(!at1VkUploadTextureFromBuffer(device,&to,base,&layout,&extent))return false;
+        for(const auto &pixels:lower) {
+            ++to.mipLevel;
+            extent.width=std::max(1u,extent.width/2);
+            extent.height=std::max(1u,extent.height/2);
+            if(!at1VkUploadTexture(device,&to,pixels.data(),pixels.size()*sizeof(std::uint32_t),
+                                    &layout,&extent))return false;
+        }
+        return true;
+    }
+
     bool upload_packed(At1VkDevice device,At1VkTexture texture,std::span<const std::byte> rgba) const {
         if(!count_ || rgba.size()!=bytes())return false;
         // Byte views into an asset need not be word-aligned.
