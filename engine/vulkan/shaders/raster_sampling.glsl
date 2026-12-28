@@ -33,6 +33,7 @@ const uint F_BILINEAR = 16384u;
 const uint F_AEM = 32768u;
 const uint F_CUTOUT_PADDING = 65536u;
 const uint F_ACTOR_FILTER = 131072u;
+const uint F_RESOLVED_COVERAGE = 262144u;
 const uint F_FBA = 4096u;
 const uint F_ABE = 8u;
 const uint F_DATE = 128u;
@@ -646,6 +647,21 @@ vec4 repeat_coverage_color(ivec4 rgba) {
     return vec4(rgb,weight);
 }
 
+// The compact repeat shader has no setup buffer. Its vertex owner certifies
+// the same full-image ST/Q footprint as the general material path.
+bool mip_gradients(vec3 stq,vec3 dsx,vec3 dsy,vec2 size,bool fixed_uv,out vec2 dx,out vec2 dy) {
+    if(fixed_uv) {
+        dx=dsx.xy/16.0;dy=dsy.xy/16.0;
+    } else {
+        float q=stq.z;
+        if(!(q>0.0))return false;
+        vec2 st=stq.xy/q;
+        dx=(dsx.xy-st*dsx.z)*size/q;
+        dy=(dsy.xy-st*dsy.z)*size/q;
+    }
+    return all(lessThanEqual(abs(dx),vec2(1e7))) && all(lessThanEqual(abs(dy),vec2(1e7)));
+}
+
 // A full-image sampler cannot reproduce atlas boundaries, region addressing
 // or the exact texel coverage of a feedback pass.
 bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
@@ -659,21 +675,14 @@ bool sample_mip_chain(RasterVertex frag,uint b,vec3 dsx,vec3 dsy,
     uint flags=setups[b],modes=setups[b+7u];
     // Bit 1 of either two-bit wrap mode selects a GS region.
     if((flags&(F_BILINEAR|F_CUTOUT_PADDING|F_ACTOR_FILTER))!=F_BILINEAR ||
-       source_texture_has_alpha_test(b) || setups[b+36u]!=0u || (setups[b+25u]&~1048576u)!=0u ||
+       (source_texture_has_alpha_test(b) && (flags&F_RESOLVED_COVERAGE)==0u) ||
+       (flags&(F_ABE|F_PABE))==(F_ABE|F_PABE) ||
+       setups[b+36u]!=0u || (setups[b+25u]&~1048576u)!=0u ||
        (modes&0x0a000000u)!=0u || textureQueryLevels(decoded_tex)<=1)return false;
     bool replacement=raster.pc_scene_rgba8!=0u;
     ivec2 size=ivec2(1u<<(setups[b+15u]&255u),1u<<(setups[b+15u]>>8u));
     vec2 dx,dy;
-    if((flags&F_FST)!=0u) {
-        dx=dsx.xy/16.0;dy=dsy.xy/16.0;
-    } else {
-        float q=frag.st.z;
-        if(!(q>0.0))return false;
-        vec2 st=frag.st.xy/q;
-        dx=(dsx.xy-st*dsx.z)*vec2(size)/q;
-        dy=(dsy.xy-st*dsy.z)*vec2(size)/q;
-    }
-    if(!all(lessThanEqual(abs(dx),vec2(1e7))) || !all(lessThanEqual(abs(dy),vec2(1e7))))return false;
+    if(!mip_gradients(frag.st,dsx,dsy,vec2(size),(flags&F_FST)!=0u,dx,dy))return false;
     if(replacement) {
         SceneTexture tex=pc_hd_texture(b);
         if((tex.format&256u)!=0u || !pc_hd_direct(tex))return false;

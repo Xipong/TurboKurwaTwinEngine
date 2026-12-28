@@ -1,4 +1,4 @@
-// The certified repeat material uses a normalized level-zero view. Solid
+// The certified repeat material uses a normalized full-image view. Solid
 // texels are packed in the flat VS output for the same immutable binding.
 ivec4 attachment_modulate_source(RasterVertex frag, vec4 material) {
     precise float bias=material.w;
@@ -15,7 +15,14 @@ ivec4 attachment_modulate_source(RasterVertex frag, vec4 material) {
             precise vec2 position=clamp(frag.st.xy/q,-material.xy,material.xy);
             // The decoded view is RGBA8_UNORM. Every filtered channel is in [0,1],
             // so truncating after the half-byte bias already produces [0,255].
-            vec4 sampled=textureLod(sampler2D(decoded_tex,decoded_sampler),position,0.0);
+            vec2 size=vec2(textureSize(decoded_tex,0)),dx,dy;
+            vec3 dsx=dFdxFine(frag.st),dsy=dFdyFine(frag.st);
+            vec4 sampled;
+            if(raster.mip_filter!=0u && (frag.si&MATERIAL_AF)!=0u && textureQueryLevels(decoded_tex)>1 &&
+               mip_gradients(frag.st,dsx,dsy,size,false,dx,dy) &&
+               max(dot(dx,dx),dot(dy,dy))>1.0)
+                sampled=textureGrad(sampler2D(decoded_tex,decoded_sampler),position,dx/size,dy/size);
+            else sampled=textureLod(sampler2D(decoded_tex,decoded_sampler),position,0.0);
             sample_rgba=ivec4(sampled*255.0+0.5);
         }
         source=clamp((sample_rgba*source)>>7,ivec4(0),ivec4(255));
