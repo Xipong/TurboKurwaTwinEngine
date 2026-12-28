@@ -9,6 +9,8 @@ own adapters and assets.
 
 The translator and tests build from this checkout alone. No game files,
 generated guest code or additional repositories are required.
+Both adapters also build the same EE instruction cache, IOP decode and
+IOMAN driver fixtures against their own runtime bindings.
 
     cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++
     cmake --build build --parallel
@@ -92,6 +94,13 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `host/native_snapshot.hpp` creates a final snapshot exclusively. Numbered
   frame dumps may replace an earlier capture. Both use the same in-place
   RGB packing after validating the extent against the readback.
+* F9 uses `runtime/src/quick_report.hpp` for the recent EE frame rate, the
+  time since the last frame and the SDL output recorded in the startup log.
+  Adapters describe their own state and choose the report directory.
+* `runtime/src/replay_queue.hpp` serializes recording jobs and closes their
+  file. The adapter supplies the journal for pending device work or writes
+  complete observations directly. Both paths use the same CPU terms and
+  reject new frames and flush requests after close.
 * `host/window/audio.cpp` owns SDL playback, callback delivery, hotplug,
   PCM capture and pacing telemetry. `--list-audio-devices` lists playback
   outputs. A named output must match exactly once before and after open.
