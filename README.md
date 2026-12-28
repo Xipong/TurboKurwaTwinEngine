@@ -84,6 +84,14 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `host/window/pacing.cpp` uses SDL counters for the EE deadline. The adapter
   supplies its audio hooks and source publication callback. The controller
   button state and SDL virtual pad helpers live under `host/`.
+* `host/window/diagnostics.cpp` measures publication and pacing separately,
+  tracks render work and idle time, and reports presentation deadlines.
+  The adapter supplies the selected cap, optional interpreted-call counter
+  and frame log buffering policy. The first observation sets a baseline.
+  `host/profile_win.cpp` shares stack sampling and symbol lookup across hosts.
+* `host/native_snapshot.hpp` creates a final snapshot exclusively. Numbered
+  frame dumps may replace an earlier capture. Both use the same in-place
+  RGB packing after validating the extent against the readback.
 * The EE binds a source timestamp in `host/presentation.hpp` before enqueueing.
   `host/visual_clock.hpp` samples that timeline once per output. The shared
   `ps2/visual_timeline.hpp` history keeps immutable coefficients and reserves
