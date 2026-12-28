@@ -81,6 +81,18 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   The renderer owns the shared Vulkan code, shader registry, mip generation
   and resource management. Effects, UI, material recognition and assets stay
   with the author. Existing at1-prefixed ABI and archive names are retained.
+* `host/window/pacing.cpp` uses SDL counters for the EE deadline. The adapter
+  supplies its audio hooks and source publication callback. The controller
+  button state and SDL virtual pad helpers live under `host/`.
+* The EE binds a source timestamp in `host/presentation.hpp` before enqueueing.
+  `host/visual_clock.hpp` samples that timeline once per output. The shared
+  `ps2/visual_timeline.hpp` history keeps immutable coefficients and reserves
+  phases 0 and 1 for exact endpoints. Adapters define continuity, scene
+  ownership, token width and the default presentation rate.
+* `ps2/source_material_program.hpp` compiles shared GS registers into the
+  raster program. The caller supplies the target width and material selection.
+* The readback pool reuses idle mappings by size. The graphics owner controls
+  allocation, submission, CPU access and retirement for its device.
 * Source-level integration allows inline access to hot memory and CPU paths.
   There is no requirement that two game executables share a save format or a
   dynamically loaded plugin ABI.

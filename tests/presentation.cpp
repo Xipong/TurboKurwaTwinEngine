@@ -1,0 +1,55 @@
+#include "presentation.hpp"
+
+namespace hp = host_presentation;
+using namespace std::chrono_literals;
+
+int main() {
+    // No override must preserve both a game default and a user-selected cap.
+    for (int initial : {60, 120, 144, 0}) {
+        int fps = initial;
+        if (!hp::parse_limit(nullptr, fps) || fps != initial) return 1;
+        if (hp::parse_limit("2147483648", fps) || fps != initial) return 2;
+        if (!hp::parse_limit("0", fps) || fps != 0) return 3;
+    }
+
+    hp::Boundary gate;
+    const hp::Clock::time_point start{};
+    gate.configure(120);
+    if (gate.limit() != 120 || !gate.begin(start)) return 4;
+    gate.ee_vblank();
+    gate.completed(true, start + 1ms);
+    gate.configure(120);
+    if (gate.begin(start + 8ms) || !gate.begin(start + 8'333'333ns)) return 5;
+    if (!gate.begin(start + 16'666'666ns) || gate.deadline() != start + 25ms) return 6;
+
+    // A missed period starts one new grid, with no burst of extra samples.
+    if (!gate.begin(start + 60ms) || gate.begin(start + 60ms)) return 7;
+    gate.completed(false, start + 61ms);
+    const auto stats = gate.snapshot();
+    if (stats.deadline_resyncs != 1 || stats.presents != 1 || stats.failed != 1 ||
+        stats.ee != 1 || stats.capped != 2) return 8;
+    gate.configure(0);
+    if (gate.limit() != 0 || !gate.begin(start + 61ms) || !gate.begin(start + 61ms)) return 9;
+    // Match the full EE token before narrowing it to the consumer's width.
+    constexpr auto token = (std::uint64_t{1} << 32) + 7;
+    hp::source_stamp = {token, start + 2s, 20ms};
+    const auto wide = hp::source_frame<std::uint64_t>(token, 3, 123, true);
+    const auto narrow = hp::source_frame<std::uint32_t>(token, 4, 321, false);
+    if (wide.token != token || narrow.token != 7 || wide.epoch != 3 || narrow.epoch != 4 ||
+        wide.time_ns != 123 || narrow.time_ns != 321 || wide.host_time_ns != 2'000'000'000 ||
+        narrow.period_ns != 20'000'000) return 10;
+    auto now_ns = [] { return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        hp::Clock::now().time_since_epoch()).count(); };
+    const auto before = now_ns();
+    const auto stale = hp::source_frame<std::uint32_t>(7, 1, 0, false);
+    hp::source_stamp = {0, {}, {}};
+    const auto empty = hp::source_frame<std::uint64_t>(0, 1, 0, true);
+    hp::source_stamp = {token, {}, 17ms};
+    const auto rejected = hp::source_frame<std::uint64_t>(token, 1, 0, false);
+    const auto after = now_ns();
+    for (auto edge : {stale.host_time_ns, empty.host_time_ns, rejected.host_time_ns})
+        if (edge < before || edge > after) return 11;
+    if (stale.period_ns != 16'666'666 || empty.period_ns != 20'000'000 ||
+        rejected.period_ns != 17'000'000) return 12;
+    return 0;
+}
