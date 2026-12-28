@@ -9,6 +9,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline presentation controller frame_log native_snapshot audio_output
+                          ee_machine ee_kernel iop_jobs iop_file_cursor card_filesystem sif_protocol vif_unit
                           audio_clock stretch_test vu0_inline host_options replay_queue quick_report
                           material_program readback_pool rgba_mips texture_cache)
         add_executable(ps2_${test} tests/${test}.cpp)
@@ -18,6 +19,10 @@ if(BUILD_TESTING)
     foreach(test IN ITEMS simulation_clock visual_timeline presentation controller frame_log native_snapshot audio_output)
         target_include_directories(ps2_${test} PRIVATE host)
     endforeach()
+    foreach(test IN ITEMS ee_machine ee_kernel iop_jobs iop_file_cursor card_filesystem sif_protocol)
+        target_include_directories(ps2_${test} PRIVATE runtime/src)
+    endforeach()
+    target_sources(ps2_card_filesystem PRIVATE runtime/src/iop/card_filesystem.cpp)
     target_include_directories(ps2_host_options PRIVATE host)
     target_sources(ps2_host_options PRIVATE runtime/src/os.cpp)
     target_include_directories(ps2_quick_report PRIVATE runtime/src)

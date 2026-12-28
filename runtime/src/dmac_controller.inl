@@ -5,7 +5,7 @@
 
 #include "dmac.hpp"
 #include "ipu/ipu.hpp"
-#include "kernel.hpp"
+#include "ee/kernel.hpp"
 #include "vif.hpp"
 #include "ps2/ee_interrupts.hpp"
 

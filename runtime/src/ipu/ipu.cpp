@@ -7,7 +7,7 @@
 #include PS2_IPU_OBSERVER_HEADER
 #endif
 #include "dmac.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"

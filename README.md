@@ -79,6 +79,17 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * The adapter supplies the guest RAM, host entry, memory hooks, disc transport,
   IOP event payloads, state layout/version and device interrupt delivery.
   The core provides instruction execution, event ordering, transfers and codecs.
+* `runtime/src/ee/` owns EE scheduling, interrupt service, timers, register
+  access, the execution loop and checked ELF loading. The adapter supplies the
+  memory map, device endpoints, game calls and guest state sections.
+* `runtime/src/iop/` owns the IOP scheduler and hardware, SIO2 protocol,
+  memory card filesystem, SPU2 mixer, DMA and transfer logic. Local bindings
+  provide the device timing, card paths, mixer hooks and checkpoint encoding.
+  SIF, CDVD and file service adapters bind shared operations to their disc
+  source and RPC endpoints. Their queues preserve the order of guest events.
+* `ps2/vif_unit.hpp` owns FIFO assembly, control commands, status registers
+  and interrupt stalls. Each adapter routes completed commands to the
+  execution and graphics paths available to that guest.
 * Each scene author supplies a MaterialProfile and selects eligible textures.
   The renderer owns the shared Vulkan code, shader registry, mip generation
   and resource management. Effects, UI, material recognition and assets stay

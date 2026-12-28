@@ -33,6 +33,9 @@ function(ps2_attach_runtime target)
     set(src "${PS2_RUNTIME_ROOT}/runtime/src")
     target_sources(${target} PRIVATE "${src}/os.cpp" "${src}/cop.cpp"
         "${src}/dispatch.cpp" "${src}/ee_interrupts.cpp"
-        "${src}/ipu/idct.cpp" "${src}/ipu/ipu.cpp" "${src}/iop/cpu.cpp")
+        "${src}/ipu/idct.cpp" "${src}/ipu/ipu.cpp"
+        "${src}/ee/kernel.cpp" "${src}/ee/hw.cpp"
+        "${src}/iop/cpu.cpp" "${src}/iop/kernel.cpp" "${src}/iop/hw.cpp"
+        "${src}/iop/sio2.cpp" "${src}/iop/card_filesystem.cpp" "${src}/iop/spu2.cpp")
     set_source_files_properties("${src}/ipu/idct.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endfunction()
