@@ -92,6 +92,15 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `host/native_snapshot.hpp` creates a final snapshot exclusively. Numbered
   frame dumps may replace an earlier capture. Both use the same in-place
   RGB packing after validating the extent against the readback.
+* `host/window/audio.cpp` owns SDL playback, callback delivery, hotplug,
+  PCM capture and pacing telemetry. `--list-audio-devices` lists playback
+  outputs. A named output must match exactly once before and after open.
+  A malformed name disables retries. An absent or ambiguous device is
+  retried without redirecting sound to another output. The host supplies
+  focus policy, menu labels and persistence.
+* `PS2_AUDIO_OWNER_TRACE=1` records bounded owner events in nanoseconds.
+  `PS2_AUDIO_CLOCK=1` reports SPU2 output, sink deliveries, queue padding
+  and discarded frames separately. Neither measures speaker latency.
 * The EE binds a source timestamp in `host/presentation.hpp` before enqueueing.
   `host/visual_clock.hpp` samples that timeline once per output. The shared
   `ps2/visual_timeline.hpp` history keeps immutable coefficients and reserves
