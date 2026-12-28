@@ -1,0 +1,51 @@
+name: Checkout and verify TwinPulse
+description: Fetch the committed Core from TwinPulse and optionally audit a consumer adapter.
+inputs:
+  gitlink:
+    description: Core path relative to the consumer repository
+    required: true
+  checkout-root:
+    description: Consumer checkout relative to the workspace
+    default: .
+  adapter-root:
+    description: Local runtime tree to check for collisions in a full consumer audit
+    default: ''
+  historical:
+    description: Allow a separate comparison checkout that predates the Core gitlink
+    default: 'false'
+outputs:
+  checker:
+    description: Absolute path of the pinned checker for subsequent stage verification
+    value: ${{ steps.pin.outputs.checker }}
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        ROOT: ${{ inputs.checkout-root }}
+        LINK: ${{ inputs.gitlink }}
+        HISTORICAL: ${{ inputs.historical }}
+      run: |
+        set -euo pipefail
+        checker="$GITHUB_ACTION_PATH/../../../tools/check_core.py"
+        args=(--root "$ROOT" --gitlink "$LINK" --pin-only)
+        if [[ "$HISTORICAL" == true && "$ROOT" != . ]]; then args+=(--historical); fi
+        pin=$(python -I -B "$checker" "${args[@]}")
+        printf 'pin=%s\nchecker=%s\n' "$pin" "$checker" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      if: steps.pin.outputs.pin != ''
+      with:
+        repository: Xipong/TwinPulse
+        ref: ${{ steps.pin.outputs.pin }}
+        path: ${{ inputs.checkout-root }}/${{ inputs.gitlink }}
+        persist-credentials: false
+    - name: Verify the Core checkout and consumer boundary
+      if: steps.pin.outputs.pin != ''
+      shell: bash
+      env:
+        ROOT: ${{ inputs.checkout-root }}
+        LINK: ${{ inputs.gitlink }}
+        ADAPTER: ${{ inputs.adapter-root }}
+        CHECKER: ${{ steps.pin.outputs.checker }}
+      run: python -I -B "$CHECKER" --root "$ROOT" --gitlink "$LINK" --adapter-root "$ADAPTER"

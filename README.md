@@ -28,6 +28,40 @@ Cargo dependencies must be available locally for offline builds.
 
 ## Integration
 
+When a game exposes a defect, use the [ownership and regression guide](AGENTS.md)
+to trace it across the adapter boundary.
+
+### Check a consumer
+
+Pin `Xipong/TwinPulse/.github/actions/checkout-runtime` by full commit SHA
+in the consumer workflow. This selects the checker independently of the
+engine commit recorded by the game's gitlink. After checking out the game,
+pass `gitlink` to fetch and verify Core. Set `adapter-root` in at least one
+job on every PR to audit the game's sources. Only an explicit historical
+comparison checkout may predate the gitlink.
+
+To reproduce the audit locally, run the checker from the same action revision
+against an initialized game checkout. Use Python 3.11+ and Git.
+
+    python -I -B tools/check_core.py --root /path/to/game --gitlink core --adapter-root source
+    python -I -B tests/test_core_boundary.py -v
+
+The checker verifies the gitlink, index, module URL, checkout revision and
+clean files. For builds that extract a source tree, pass `--stage DIR` before
+and after compilation. Add `--cache PATH/TO/CMakeCache.txt` for each consumer
+configuration to verify its selected runtime root.
+
+The audit checks mirrored source paths, header include names, exact copies
+and local patches targeting Core. It also compares tokens without comments or
+spacing. A match covering at least 90% of a Core file's distinct ten-token
+blocks (minimum twelve blocks) flags a likely edited copy. The diagnostic
+names both files. Game-specific implementations, unrelated patches and files
+that merely share a basename are allowed. Review changes in behavior and build
+scripts separately. Static checks cannot detect every rewrite or temporary
+mutation.
+
+### Integrate the runtime
+
 Pin a commit of `https://github.com/Xipong/TwinPulse.git` in the consumer
 project. The CMake entry point retains its original name for compatibility.
 Include `cmake/PS2NativeRuntime.cmake` once in the consumer project. Use
