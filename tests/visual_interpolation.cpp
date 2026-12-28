@@ -1,0 +1,48 @@
+#include "ps2/visual_interpolation.hpp"
+#include <cstdlib>
+#include <limits>
+
+using namespace ps2::visual_state;
+static void check(bool passed) { if(!passed)std::abort(); }
+
+int main() {
+    check(phase({1,10},{1,20},15)==.5f);
+    check(continuous_phase({1,10},{1,20},15,false)==0);
+    check(continuous_phase({1,10},{2,20},15,false)==1);
+    check(ps2::scene_source::source_time_ns(3,2)==1'500'000'000);
+    const auto max=std::numeric_limits<float>::max();
+    Vector x{-max,5,0,-1},y{max,1,-2,3};
+    for(float t:{0.f,.25f,.5f,.75f,1.f})check(mix(x,y,t)==mix_components(x,y,t));
+    check(mix_tint(0,0xff00ff00,.5f)==0x80008000);
+    Matrix a{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    Matrix b{{{0,1,0,0},{-1,0,0,0},{0,0,1,0},{8,0,0,1}}};
+    TransformMotion curve;
+    check(curve.at(a,b,0)==a && curve.at(a,b,1)==b);
+    check(curve.kind==TransformMotion::Kind::unprepared);
+    auto half=curve.at(a,b,.5f);
+    check(std::abs(half[0][0]-std::sqrt(.5f))<1e-5f && half[3][0]==4);
+    check(curve.at(a,b,.5f)==half);
+    b[0]=b[1];
+    check(TransformMotion{}.at(a,b,.5f)==a);
+    Camera c{1,2,3,a,a,{a[0],a[1],a[2]},a[3],{0,0,1,0},{1,10}};
+    Camera d=c;
+    d.time.time_ns=20;
+    d.sample++;
+    d.eye[0]=8;
+    d.view[3][0]=-8;
+    using Segment=CameraInterval<>;
+    auto first=std::make_shared<Segment>(c,d,false);
+    check(first->sample(15).view[3][0]==-4);
+    check(Segment(c,d,true).sample(15)==c);
+    auto last=d;
+    last.time.time_ns=30;
+    CoefficientHistory<Segment> start(first,nullptr);
+    CoefficientHistory<Segment> next(std::make_shared<Segment>(d,last,false),&start);
+    check(next.segment_index(20)==0 && next.segment_index(21)==1);
+    last.time.epoch++;
+    CoefficientHistory<Segment> reset(std::make_shared<Segment>(d,last,false),&next);
+    check(reset.held() && reset.segment_at(19).sample(19)==last);
+    ParticleTurn arc;
+    const auto turn=arc.sample({1,1,1,0},{3,5,0,1},.5f);
+    check(turn[0]==2 && turn[1]==3 && std::abs(turn[2]-turn[3])<1e-5f);
+}
