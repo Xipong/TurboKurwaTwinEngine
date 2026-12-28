@@ -125,6 +125,14 @@ struct TransformMotion {
     mutable std::atomic<Kind> kind{};
     mutable Coefficients shared;
 
+    TransformMotion()=default;
+    // A publisher grouping many draws can classify one pair up front.
+    // Other publishers retain lazy preparation at the first interior sample.
+    TransformMotion(const Matrix &a,const Matrix &b) noexcept {
+        kind.store(shared.prepare(a,b),std::memory_order_relaxed);
+    }
+    bool rotating() const noexcept {return kind.load(std::memory_order_acquire)==Kind::rotation;}
+
     Matrix at(const Matrix &a,const Matrix &b,float t) const noexcept {
         if(t==0)return a;
         if(t==1)return b;
@@ -399,6 +407,9 @@ public:
     template<class Prepare>
     const std::shared_ptr<const Curve> &publish(VisualTime time,bool cut,std::uint64_t serial,unsigned fields,
                                                 Prepare prepare) {
+        // A held or observed key can be newer than the last stored segment.
+        // Rewind against publisher time, before the value-reuse shortcut.
+        if(curve_ && (time.epoch!=time_.epoch || time.time_ns<time_.time_ns))reset();
         // Advancing time seals the latest source key. Repeated edits at that
         // time overwrite only the other slot, including after observe().
         const bool advance=time!=time_;

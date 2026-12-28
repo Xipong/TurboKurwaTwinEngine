@@ -5,7 +5,37 @@
 using namespace ps2::visual_state;
 static void check(bool passed) { if(!passed)std::abort(); }
 
+static void rewind_held_key() {
+    struct Key { VisualTime begin,end; unsigned value; };
+    struct Curve : CoefficientHistory<Key> {
+        unsigned fields{1};
+        using CoefficientHistory<Key>::CoefficientHistory;
+    };
+    KeyHistory<unsigned,Curve> history;
+    auto publish=[&](std::int64_t tick,unsigned value) {
+        VisualTime time{1,tick};
+        return history.publish(time,false,0,1,[&](auto &out,const auto &last,const auto &previous,
+                VisualTime begin,bool,bool compatible,bool held,bool &stationary,VisualTime,const auto &commit) {
+            if(!compatible || !held || *last!=value) {
+                commit(std::make_shared<Key>(Key{begin,time,value}));
+                stationary=previous && *previous==value;
+            }
+            out=value;
+        });
+    };
+    publish(0,1);
+    publish(10,2);
+    const auto held=publish(20,2);
+    check(publish(30,2)==held);
+    history.observe({1,40});
+    const auto rollback=publish(25,2);
+    check(rollback!=held && rollback->held() && rollback->view().size()==1);
+    check(rollback->last_segment()->end.time_ns==25 && held->last_segment()->end.time_ns==20);
+    check(publish(5,2)->last_segment()->end.time_ns==5);
+}
+
 int main() {
+    rewind_held_key();
     check(phase({1,10},{1,20},15)==.5f);
     check(continuous_phase({1,10},{1,20},15,false)==0);
     check(continuous_phase({1,10},{2,20},15,false)==1);
@@ -20,6 +50,9 @@ int main() {
     check(curve.at(a,b,0)==a && curve.at(a,b,1)==b);
     check(curve.kind==TransformMotion::Kind::unprepared);
     auto half=curve.at(a,b,.5f);
+    TransformMotion prepared(a,b);
+    check(prepared.rotating() && prepared.at(a,b,.5f)==half);
+    check(!TransformMotion(a,a).rotating());
     check(std::abs(half[0][0]-std::sqrt(.5f))<1e-5f && half[3][0]==4);
     check(curve.at(a,b,.5f)==half);
     b[0]=b[1];
