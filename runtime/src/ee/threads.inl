@@ -1,6 +1,6 @@
 // Include once from the system owner inside namespace ps2. The adapter's
 // ordered thread roles determine the PS2_IDEAL, PS2_AFFINITY and PS2_PRIO
-// indices and the thread names in diagnostics.
+// indices. Crash reports use the same named roles on every host.
 #ifdef _WIN32
 extern "C" {
 void *__stdcall GetCurrentThread(void);
@@ -105,6 +105,20 @@ namespace crash {
 
 namespace {
 
+// the name for the crash report and the shorter one the system shows (Linux keeps 15 characters)
+struct ThreadInfo {
+    const char *report;
+    const char *system;
+};
+constexpr ThreadInfo kThreads[] = {
+    {"main (window)", "ps2 main"},
+    {"emulation (EE)", "ps2 emulation"},
+    {"scene and visual rendering (GPU)", "ps2 gpu"},
+    {"sound", "ps2 sound"},
+    {"log copy", "ps2 log"},
+    {"watchdog", "ps2 watchdog"},
+    {"scene input (VIF1)", "ps2 scene"},
+};
 static_assert(sizeof kThreads / sizeof kThreads[0] == static_cast<std::size_t>(Thread::Count));
 
 #ifdef _WIN32

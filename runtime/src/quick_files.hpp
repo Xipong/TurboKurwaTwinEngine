@@ -9,6 +9,8 @@
 
 namespace ps2::quick {
 
+enum class SaveResult { saved, failed, busy };
+
 inline std::string frame_text(std::uint64_t frame) {
     char text[32];
     std::snprintf(text, sizeof text, "f%06llu", static_cast<unsigned long long>(frame));

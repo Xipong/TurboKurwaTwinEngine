@@ -658,6 +658,7 @@ void reset() {
     g_hle_replies.clear();
     g_taken.clear();
     g_exec_return.clear();
+    g_next_handle = 0;
     g_cmd_handlers.clear();
     g_outgoing.clear();
     g_hle_servers.clear();

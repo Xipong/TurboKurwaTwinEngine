@@ -25,6 +25,8 @@ void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request, 
     c.r[4] = request.call.rpc_number;
     c.r[5] = s.buf;
     c.r[6] = request.call.send_size;
+    // A removed endpoint replies immediately and has no continuation.
+    if (ret == g_exec_stub) g_exec_return[t.id] = c.r[31];
     c.r[31] = ret;
     c.pc = s.func;
     c.npc = c.pc + 4;
@@ -81,9 +83,14 @@ void rpc_finish(iop::Cpu &c) {
 [[maybe_unused]] void exec_finish(iop::Cpu &c) {
     iop::kernel::Thread *t = iop::kernel::current();
     if (!t) return;
+    auto caller = g_exec_return.extract(t->id);
+    if (!caller) {
+        iop::kernel::fault("missing sceSifExecRequest continuation");
+        return;
+    }
     finish_request(c, *t);
     c.r[2] = 0;
-    c.pc = g_exec_return[t->id];
+    c.pc = caller.mapped();
     c.npc = c.pc + 4;
 }
 
@@ -307,7 +314,6 @@ void install_iop_side() {
             if (!t || it == g_taken.end()) { c.r[2] = 0; return; }
             const Request request = std::move(it->second);
             g_taken.erase(it);
-            g_exec_return[t->id] = c.r[31];
             start_request(c, *t, request, g_exec_stub);
         });
     }
