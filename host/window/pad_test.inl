@@ -234,17 +234,23 @@ void connect_first_pad() {
               buttons(a), a[5], a[6], a[7], a[8]);
     }
 
-    // F8 clears the EE mailbox without releasing the physical stick. The
-    // same SDL sample must be published again even with no new motion event.
+    // F8 clears the host mailbox. Both levels must return at the next
+    // physical poll, even when SDL delivered no new motion or button edge.
+    button(0, SDL_CONTROLLER_BUTTON_Y, true);
     axis(0, SDL_CONTROLLER_AXIS_RIGHTX, 24576);
     const auto held = poll_state(0);
     ps2::reset_native_input();
+    check(poll_state(0) == held, "host reset keeps the already latched controller sample");
     ps2::latch_pads_now();
     const auto reset = poll_state(0);
     pump();
     const auto resumed = poll_state(0);
     check(held[5] > 128 && reset[1] == 0x79 && reset[5] == 128 && !buttons(reset) &&
           resumed[5] == held[5] && resumed[6] == 128, "held stick is sampled again after guest reset");
+    check(buttons(held) == (1u << 12) && resumed == held, "held Triangle returns without a new SDL edge");
+    ps2::reset_native_input();
+    button(0, SDL_CONTROLLER_BUTTON_Y, false);
+    check(!buttons(poll_state(0)), "release before the first physical poll cancels the hold");
     axis(0, SDL_CONTROLLER_AXIS_RIGHTX, 0);
 }
 
