@@ -67,7 +67,42 @@ static void palette_publication() {
     assert(key!=replacement::lookup_name(*digest,tex0,texa,{},2,palette));
 }
 
+static void palette_layouts() {
+    namespace gs=ps2::gs;
+    for(unsigned psm=0;psm<64;++psm) {
+        const auto expected=psm==19 || psm==27 ? 256u : psm==20 || psm==36 || psm==44 ? 16u : 0u;
+        assert(gs::palette_entries(psm)==expected);
+        assert(gs::is_indexed(psm)==(expected!=0));
+        assert(gs::is_four(psm)==(expected==16));
+        assert(gs::is_eight(psm)==(expected==256));
+    }
+    // Each two-row block stores four groups of eight. Check the physical
+    // address and the actual published palette against the same fixed map.
+    constexpr unsigned offsets[]{0,16,8,24};
+    image::Registry registry;
+    auto physical=image::capture_level({16,16,0},[](unsigned x,unsigned y){return 16*y+x;});
+    const auto palette=registry.load_palette(physical,{{2},0,256,0,0,image::PaletteOrder::index8});
+    assert(palette && palette->covers(256));
+    for(unsigned i=0;i<256;++i) {
+        const unsigned expected=i/32*32+offsets[i/8%4]+i%8;
+        const auto [x,y]=gs::csm1_position(i,true);
+        assert(x==expected%16 && y==expected/16);
+        assert(palette->entries[i]==expected);
+    }
+    const auto small=registry.load_palette(physical,{{2},240,16,0,0,image::PaletteOrder::index4});
+    assert(small && small->covers(16));
+    for(unsigned i=0;i<16;++i) {
+        const auto [x,y]=gs::csm1_position(i,false);
+        assert(x==i%8 && y==i/8);
+        assert(small->entries[i]==i%8+16*(i/8));
+    }
+    assert(gs::clut_first(false,false,15)==240 && gs::clut_first(false,false,16)==0);
+    assert(gs::clut_first(true,false,31)==0 && gs::clut_first(true,true,31)==496);
+    assert(gs::clut_first(false,true,16)==256);
+}
+
 int main() {
+    palette_layouts();
     capture_and_upload();
     palette_publication();
     namespace tiles=ps2::capture_tiles;

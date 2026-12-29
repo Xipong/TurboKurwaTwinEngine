@@ -1,6 +1,6 @@
 #include "ps2/visual_matching.hpp"
 #include "ps2/visual_order.hpp"
-#include "../runtime/src/render/gpu/native_parameter_cache.hpp"
+#include "native_parameter_cache.hpp"
 #include <array>
 #include <cstdlib>
 #include <numeric>
@@ -53,6 +53,11 @@ template<unsigned Buckets> void order_case() {
     unsigned next=0;
     prepend_order<Buckets>(links,[&](unsigned i){return keys[i];},[&](unsigned i){actual[next++]=i;});
     check(next==actual.size() && actual==expected);
+    keys.back()=Buckets;
+    try {
+        prepend_order<Buckets>(links,[&](unsigned i){return keys[i];},[](auto){});
+        check(false);
+    } catch(const std::out_of_range &) {}
 }
 
 template<unsigned Slots> void reuse() {
@@ -80,12 +85,13 @@ static void failed_eviction() {
     ps2::renderer::gpu::hw::NativeParameterCache<U,unsigned,16> cache;
     std::array<U,16> values{};
     unsigned seen=0,id=0;
-    while(seen!=0xffff) {
+    while(seen!=0xffff && id<65536) {
         U key{++id};
         const auto slot=XXH3_64bits(&key,sizeof(key))%16;
         seen|=1u<<slot;
         values[slot]=key;
     }
+    check(seen==0xffff);
     unsigned uploads=0;
     for(const auto &key:values)cache.acquire(key,[&]{return ++uploads;});
     check(uploads==16);

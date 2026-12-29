@@ -2,7 +2,7 @@
 
 #include <array>
 #include <bit>
-#include <cassert>
+#include <stdexcept>
 #include <cstdint>
 #include <span>
 
@@ -15,13 +15,13 @@ template<unsigned Buckets>
 void prepend_order(std::span<std::uint32_t> links,auto key,auto visit) {
     static_assert(Buckets>0 && Buckets<=4096);
     constexpr std::uint32_t end=UINT32_MAX;
-    assert(links.size()<end);
+    if(links.size()>=end)throw std::length_error("Too many depth entries");
     std::array<std::uint32_t,Buckets> heads;
     std::array<std::uint64_t,(Buckets+63)/64> occupied{};
     std::uint64_t groups=0;
     for(std::uint32_t i=0;i<links.size();++i) {
-        const auto depth=static_cast<unsigned>(key(i));
-        assert(depth<Buckets);
+        const auto depth=static_cast<std::uint64_t>(key(i));
+        if(depth>=Buckets)throw std::out_of_range("Invalid depth bucket");
         const auto group=depth>>6;
         const auto bit=std::uint64_t{1}<<(depth&63);
         auto &mask=occupied[group];
