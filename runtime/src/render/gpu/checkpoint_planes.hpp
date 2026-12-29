@@ -88,4 +88,29 @@ inline void read_checkpoint_plane(ps2::state::Stream &state,std::vector<std::uin
     pixels.swap(restored);
 }
 
+// Color is always stored at full size and validated before its D32 partner.
+// A cleared depth buffer needs one word. Compare the bits, preserving signed
+// zeros and NaN payloads. Raw integer depth keeps its own optional count.
+inline void write_checkpoint_depth(ps2::state::Stream &state,std::span<const std::uint32_t> depth,
+                                   std::span<const std::uint32_t> color) {
+    if(depth.empty() || depth.size()!=color.size())throw std::runtime_error("incomplete checkpoint depth");
+    const auto value=depth.front();
+    if(std::ranges::all_of(depth,[value](auto word){return word==value;}))depth=depth.first(1);
+    write_checkpoint_plane(state,depth,depth.size());
+}
+
+inline void read_checkpoint_depth(ps2::state::Stream &state,std::vector<std::uint32_t> &depth,
+                                  std::span<const std::uint32_t> color) {
+    if(!state.loading() || color.empty() || color.size()>UINT32_MAX)
+        throw std::runtime_error("invalid checkpoint depth size");
+    std::vector<std::uint32_t> restored;
+    state.bounded_vec(restored,static_cast<std::uint32_t>(color.size()));
+    if(restored.size()==1) {
+        const auto value=restored.front();
+        restored.resize(color.size(),value);
+    }
+    if(restored.size()!=color.size())throw std::runtime_error("incomplete checkpoint depth");
+    depth.swap(restored);
+}
+
 } // namespace ps2::renderer::gpu

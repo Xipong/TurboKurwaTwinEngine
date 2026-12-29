@@ -130,6 +130,45 @@ void packed_asset(At1VkDevice device) {
     std::puts("PASS unaligned packed RGBA8 and host offset");
 }
 
+void checkpoint_depth_words() {
+    using namespace ps2::renderer::gpu;
+    using Pixels=std::vector<std::uint32_t>;
+    const auto round_trip=[](const Pixels &depth,std::size_t stored) {
+        const Pixels color(depth.size(),0xff224466u);
+        ps2::state::Writer writer;
+        write_checkpoint_plane(writer,color,color.size());
+        check(writer.out.size()==4+color.size()*4,"color must bound decoded depth");
+        write_checkpoint_depth(writer,depth,color);
+        check(writer.out.size()==8+(stored+color.size())*4,"checkpoint D32 storage");
+        ps2::state::Reader input(writer.out.data(),writer.out.size());
+        Pixels rgba,z;
+        read_checkpoint_plane(input,rgba,color.size());
+        read_checkpoint_depth(input,z,rgba);
+        input.require_end();
+        check(rgba==color && z==depth,"checkpoint D32 bits");
+    };
+    round_trip({0},1);
+    round_trip(Pixels(32768,0x80000000u),1);
+    round_trip(Pixels(15,0x7fc00001u),1);
+    round_trip({0,0x80000000u,0},3);
+    round_trip({0x7fc00001u,0x7fc00002u},2);
+
+    const Pixels color(4),previous{123};
+    for(auto count:{0u,1u,2u,3u,4u,5u}) {
+        ps2::state::Writer writer;
+        writer.count(count);
+        Pixels words(count,42);
+        writer.bytes(words.data(),words.size()*4);
+        if(count==1 || count==4)writer.out.pop_back();
+        ps2::state::Reader input(writer.out.data(),writer.out.size());
+        Pixels restored=previous;
+        bool rejected=false;
+        try {read_checkpoint_depth(input,restored,color);} catch(const std::runtime_error &) {rejected=true;}
+        check(rejected && restored==previous,"invalid depth replaced the previous plane");
+    }
+    std::puts("PASS compact uniform checkpoint depth and malformed planes");
+}
+
 void checkpoint_planes(At1VkDevice device) {
     using namespace ps2::renderer::gpu;
     constexpr std::array<std::uint32_t,6> rgba{1,2,3,4,0x80000000u,0xff332211u};
@@ -184,13 +223,14 @@ void checkpoint_planes(At1VkDevice device) {
           "physical color or depth changed");
 
     ps2::state::Writer writer;
-    for(const auto &plane:planes)write_checkpoint_plane(writer,plane.pixels,rgba.size());
+    write_checkpoint_plane(writer,planes[0].pixels,rgba.size());
+    write_checkpoint_depth(writer,planes[1].pixels,planes[0].pixels);
     ps2::state::Reader reader(writer.out.data(),writer.out.size());
     check(reader.count(0)==rgba.size(),"checkpoint texel count");
     std::array<std::uint32_t,6> first{};
     reader.bytes(first.data(),sizeof first);
     std::vector<std::uint32_t> restored;
-    read_checkpoint_plane(reader,restored,depth.size());
+    read_checkpoint_depth(reader,restored,first);
     reader.require_end();
     check(first==rgba && std::ranges::equal(restored,depth),"checkpoint plane layout");
     for(auto count:{rgba.size()-1,rgba.size()+1}) {
@@ -296,6 +336,7 @@ int main(int argc,char **argv) try {
     check(device,"Vulkan device");
     byte_transfers(device);
     packed_asset(device);
+    checkpoint_depth_words();
     checkpoint_planes(device);
     for(unsigned af:{0u,1u,8u})promotion(device,af);
     at1VkDeviceRelease(device);

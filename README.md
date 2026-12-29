@@ -147,8 +147,9 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   format. The renderer owns the state specific to its scene representation.
 * Both renderers use `checkpoint_planes.hpp` to capture physical color and
   depth in one ordered Vulkan submission. The saved texel counts are checked
-  against each surface before upload. This preserves drawing finer than a
-  guest pixel, including a display field read before the next scene draws.
+  against each surface before upload. A uniform D32 plane uses one word.
+  Its full size comes from the matching uncompressed color plane. This keeps
+  subpixel detail, including a field displayed before the next scene draws.
 * Each scene author supplies a MaterialProfile and selects eligible textures.
   The renderer owns the shared Vulkan code, shader registry, mip generation
   and resource management. Effects, UI, material recognition and assets stay
