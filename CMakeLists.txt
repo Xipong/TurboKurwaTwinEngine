@@ -9,7 +9,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     set(native_cpu_tests primitive_topology model_projection raster_projection gs_local_memory vu_geometry vu_lighting
-                         visual_camera visual_matching notification_panel gif_tag video_fields local_texture)
+                         visual_camera visual_matching notification_panel gif_tag video_fields local_texture atlas_tiles)
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline visual_interpolation presentation controller frame_log native_snapshot audio_output
                           ee_machine ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint vif_unit
                           audio_clock stretch_test vu0_inline host_options replay_queue quick_report quick_capture
@@ -33,7 +33,7 @@ if(BUILD_TESTING)
     target_include_directories(ps2idctexacttest PRIVATE runtime/src)
     target_compile_options(ps2idctexacttest PRIVATE -ffp-contract=off)
     add_test(NAME idct_exact COMMAND ps2idctexacttest 20000)
-    foreach(test IN ITEMS model_projection raster_projection visual_matching local_texture)
+    foreach(test IN ITEMS model_projection raster_projection visual_matching local_texture atlas_tiles)
         target_include_directories(ps2_${test} PRIVATE runtime/src runtime/src/render/gpu engine/vulkan/include)
     endforeach()
     target_include_directories(ps2_notification_panel PRIVATE host)
