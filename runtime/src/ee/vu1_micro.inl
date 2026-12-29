@@ -1,6 +1,13 @@
-// Include after vu0_micro.inl and the adapter's packet sink. The VU1
+// Include after the adapter's packet sink. The VU1
 // interpreter owns its registers and packet walk, including wraparound
 // and malformed packets. Only the queue owner may reset those registers.
+#include "ee/vu1.hpp"
+#include "vif.hpp"
+#include "ee/hw.hpp"
+#include "ps2/system.hpp"
+#include "ps2/state.hpp"
+#include "ps2/vu_executor.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -131,6 +138,13 @@ void xgkick(std::uint32_t address) {
 Executor<1, xgkick> second{g_vu1, g_vu1_code, g_vu1_mem, halted, frame_count};
 }
 
+void serialize_vu1(ps2::state::Stream &s) {
+    s.fields(g_vu1, g_top, g_itop);
+    s.bytes(g_vu1_code, sizeof g_vu1_code);
+    s.bytes(g_vu1_mem, sizeof g_vu1_mem);
+    if (s.loading()) code_changed(1);
+}
+
 void code_changed(int unit) { code_changed(unit, UINT32_MAX); }
 void code_changed(int unit, std::uint32_t pages) {
     if (unit) second.code_changed(pages);
@@ -144,6 +158,15 @@ void run(int unit, std::uint32_t address) {
     g_vu1_entry = address;
     second.run(address, g_itop, g_top);
 }
+// A direct COP2 launch neither consumes VIF words nor changes TOP/ITOP.
+// Queue it behind previous uploads and run on the sole VU1 owner.
+void start_cmsar1(std::uint32_t address) {
+    // A previous double-buffered MSCAL must retire first. The shadow
+    // drops its pending flag, the owner actually runs the program.
+    vif::flush(1);
+    if (!output::queue_start(address)) run(1, address);
+}
+
 void kick(int unit, std::uint32_t address) {
     if (unit == 1) xgkick(address);
 }

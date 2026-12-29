@@ -77,29 +77,16 @@ bool transfer_ram_spr(Channel &c, std::uint32_t address, std::uint32_t qwc) {
     return true;
 }
 
-const std::uint8_t *payload(int ch, std::uint32_t address, std::uint32_t qwc) {
-    static std::vector<std::uint8_t> buffer;
-    const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
-    const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
-    const std::uint8_t *data = bus::source(address,std::min(bytes,room));
-    if (bytes > room || ch == 9 || ((address & 0x80000000u) == 0 && (address & 0x7FFF0000u) == 0x11000000u)) {  // a VU memory is small: copy by quadword
-        buffer.resize(bytes);
-        for (std::uint32_t i = 0; i < qwc; ++i) std::memcpy(buffer.data() + i * 16, bus::source(address + i * 16), 16);
-        data = buffer.data();
-    }
-    return data;
-}
-
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
     if (ch == 9 && transfer_ram_spr<true>(g_ch[9], address, qwc)) return;
     if (ch == 2) {
         // A disabled graphics path must reject the transfer before
         // dereferencing a potentially retired VU source address.
-        hw::devices::send_gif(qwc, [=] { return payload(ch, address, qwc); });
+        hw::devices::send_gif(qwc, [=] { return bus::payload(ch, address, qwc); });
         return;
     }
-    const auto *data = payload(ch, address, qwc);
+    const auto *data = bus::payload(ch, address, qwc);
     switch (ch) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1:
@@ -573,16 +560,10 @@ void write(std::uint32_t a, std::uint32_t v) { register_access<true>(a, v); }
 
 void state(ps2::state::Stream &s) {
     s.tag("dmac");
-    s.pod(g_ch);
+    for (auto &ch : g_ch)
+        s.fields(ch.chcr, ch.madr, ch.qwc, ch.tadr, ch.asr, ch.sadr, ch.paused, ch.pause_end, ch.tag_end);
     s.fields(g_ctrl, g_pcr, g_sqwc, g_rbsr, g_rbor, g_stadr, g_enable);
-    if constexpr (hw::devices::saves_dma_waits) {
-        s.fields(g_start_pending, g_mfifo_waiting);
-    } else if (s.loading()) {
-        // With no explicit wait fields, derive the stall from the restored ring.
-        g_start_pending = 0;
-        const Channel &v = g_ch[1];
-        g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);
-    }
+    s.fields(g_start_pending, g_mfifo_waiting);
 }
 
 }

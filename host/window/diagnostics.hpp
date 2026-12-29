@@ -1,5 +1,6 @@
 #pragma once
 #include "frame_log.hpp"
+#include "window/controls.hpp"
 #include "ps2/hitch.hpp"
 #include <atomic>
 #include <chrono>
@@ -10,10 +11,6 @@ struct SDL_Window;
 namespace ps2sound { class SoundPipe; }
 
 namespace host_window {
-// Supplied by the window owner.
-void set_speed_title(const std::string &title);
-bool key_card_open();
-
 void window_stage(const char *name);
 void start_window_watchdog();
 void show_speed(const ps2sound::SoundPipe *pipe);

@@ -42,16 +42,12 @@ inline void reboot_with_image(const char (&arg)[N]) {
     sif::set_reg(4, kBootEnd);
     ps2::st32(kRebootList, kReboot); ps2::st32(kRebootList + 4, to); ps2::st32(kRebootList + 8, 104); ps2::st32(kRebootList + 12, 0);
     sif::set_dma(kRebootList, 1);
-    iop::run(4096);
 }
 
 struct Client {
-    // A zero wait requires the reply during the DMA call itself.
-    std::uint32_t reply_cycles;
-
     std::uint32_t ee_call(std::uint32_t method, const std::vector<std::uint8_t> &args) const {
         return file_rpc::call_word(0x80000001u, method, args.data(),
-                                   static_cast<std::uint32_t>(args.size()), reply_cycles);
+                                   static_cast<std::uint32_t>(args.size()), 0);
     }
 
     std::uint32_t register_buffer() const {

@@ -181,32 +181,14 @@ inline void write_register(Unit &u, int unit, std::uint32_t reg, std::uint32_t v
     }
 }
 
-// Saving drains deferred VU starts. A load cannot execute one left over
-// from the timeline that it just replaced.
 inline void serialize_unit(auto &s, Unit &u) {
-    s.pod(u.stat);
-    s.pod(u.err);
-    s.pod(u.mark);
     auto cycle = u.cycle.encoded();
-    s.pod(cycle);
-    if (s.loading()) {
-        u.cycle = TransferCycle::decode(cycle);
-        u.vu_pending = false;
-    }
-    s.pod(u.mode);
-    s.pod(u.num);
-    s.pod(u.mask);
-    s.pod(u.code);
-    s.pod(u.itops);
-    s.pod(u.base);
-    s.pod(u.ofst);
-    s.pod(u.tops);
-    s.pod(u.itop);
-    s.pod(u.top);
-    s.pod(u.row);
-    s.pod(u.col);
-    s.pod(u.dbf);
-    s.pod(u.stalled);
+    s.fields(u.stat, u.err, u.mark, cycle, u.mode, u.num, u.mask, u.code);
+    if (s.loading()) u.cycle = TransferCycle::decode(cycle);
+    s.fields(u.itops, u.base, u.ofst, u.tops, u.itop, u.top, u.row, u.col,
+             u.dbf, u.stalled, u.vu_pending);
+    if (u.vu_pending) s.pod(u.vu_addr);
+    else if (s.loading()) u.vu_addr = 0;
     s.vec(u.pending);
 }
 

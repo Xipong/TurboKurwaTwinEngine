@@ -48,6 +48,7 @@ struct Vu0Regs {
     std::uint32_t clip{};
     std::uint32_t cmsar0{};
     std::uint32_t tpc{};
+    std::uint32_t vi24{};
 };
 
 struct Cpu {
@@ -61,6 +62,8 @@ struct Cpu {
     std::uint32_t f[32];
     std::uint32_t facc{};
     std::uint32_t fcr31{};
+    // EE-visible launch latch. The VU1 worker owns execution, never readback.
+    std::uint32_t cmsar1{};
 
     Vu0Regs vu0;
     std::uint32_t cop0[32];

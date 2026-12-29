@@ -48,12 +48,17 @@ int main() {
     if (gate.limit() != 0 || !gate.begin(start + 61ms) || !gate.begin(start + 61ms)) return 9;
     // Match the full EE token before narrowing it to the consumer's width.
     constexpr auto token = (std::uint64_t{1} << 32) + 7;
+    // A paced source can finish early. Handoff and latency start at its
+    // real completion, while interpolation still follows the pacing edge.
     hp::source_stamp = {token, start + 2s, 20ms};
-    const auto wide = hp::source_frame<std::uint64_t>(token, 3, 123, true);
+    const auto wide = hp::source_frame<std::uint64_t>(token, 3, 123, true, start + 1980ms);
     const auto narrow = hp::source_frame<std::uint32_t>(token, 4, 321, false);
     if (wide.token != token || narrow.token != 7 || wide.epoch != 3 || narrow.epoch != 4 ||
         wide.time_ns != 123 || narrow.time_ns != 321 || wide.host_time_ns != 2'000'000'000 ||
         narrow.period_ns != 20'000'000) return 10;
+    const auto receipt = hp::ready_receipt(wide);
+    if (receipt.frame != token || receipt.epoch != 3 || receipt.ready != start + 1980ms ||
+        wide.ready_ns != 1'980'000'000) return 15;
     auto now_ns = [] { return std::chrono::duration_cast<std::chrono::nanoseconds>(
         hp::Clock::now().time_since_epoch()).count(); };
     const auto before = now_ns();
@@ -65,6 +70,8 @@ int main() {
     const auto after = now_ns();
     for (auto edge : {stale.host_time_ns, empty.host_time_ns, rejected.host_time_ns})
         if (edge < before || edge > after) return 11;
+    if (stale.ready_ns != stale.host_time_ns || empty.ready_ns != empty.host_time_ns ||
+        rejected.ready_ns != rejected.host_time_ns) return 14;
     if (stale.period_ns != 16'666'666 || empty.period_ns != 20'000'000 ||
         rejected.period_ns != 17'000'000) return 12;
     return 0;

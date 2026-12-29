@@ -258,32 +258,15 @@ namespace ps2::hw {
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == kEventVblankEnd) return [] { intc_raise(3); };
     if (id == kEventIpuDecode) return ipu::decode_event;
-    if (devices::graphics_event_slots && id == kEventGsFinish) return devices::graphics_event(id);
+    if (id == kEventGsFinish) return devices::graphics_event();
     if (id >= kEventTimer0 && id <= kEventTimer3) return [n = id - kEventTimer0, at] { timer_event(n, at); };
     return [] {};
 }
 
 void state(ps2::state::Stream &s) {
     s.tag("eehw");
-    s.pod(irq.intc_stat);
-    s.pod(irq.intc_mask);
-    s.pod(irq.dmac_stat);
-    // Some layouts preserve the polled latch separately from pending
-    // interrupts, using the otherwise unmapped INTC_STAT key.
-    if (devices::saves_intc_latch && s.saving() && irq.intc_latched != irq.intc_stat) {
-        auto registers = g_regs;
-        registers[kIntcStat] = irq.intc_latched;
-        s.map(registers);
-    } else {
-        s.map(g_regs);
-        if (s.loading()) {
-            irq.intc_latched = irq.intc_stat;
-            if constexpr (devices::saves_intc_latch) {
-                const auto latch = g_regs.extract(kIntcStat);
-                if (!latch.empty()) irq.intc_latched = static_cast<std::uint32_t>(latch.mapped());
-            }
-        }
-    }
+    irq.state(s);
+    s.map(g_regs);
     if (s.loading()) reset_polling();
     std::uint32_t crt[] = {g_crt[0], crt_mode(), g_crt[2]};
     s.pod(crt);
@@ -292,7 +275,7 @@ void state(ps2::state::Stream &s) {
         __atomic_store_n(&g_crt[1], crt[1], __ATOMIC_RELAXED);
         g_crt[2] = crt[2];
     }
-    s.pod(g_timers);
+    for (auto &t : g_timers) s.fields(t.mode, t.comp, t.hold, t.base, t.frozen);
 }
 
 }

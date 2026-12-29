@@ -49,6 +49,8 @@ struct Volume {
     std::uint64_t begin;
 };
 
+bool open_media(const std::string &path, std::span<const Volume> layout, std::uint64_t size);
+
 class Volumes {
     struct Part {
         std::uint64_t begin;

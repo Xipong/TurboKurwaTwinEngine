@@ -39,6 +39,7 @@ void run_vu_thread() {
                 gif::drop_held();
                 out.post(graphics::queue::kGifReset, h.arg0, h.arg1, payload, h.bytes);
                 break;
+            case graphics::queue::kVuStart: vu::start_cmsar1(h.arg0); break;
             case graphics::queue::kVuReset:
                 vif::reset_vu_side();
                 vu::reset();

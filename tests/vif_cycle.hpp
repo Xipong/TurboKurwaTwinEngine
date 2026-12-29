@@ -224,7 +224,7 @@ void reenter_vu0() {
     check(a.vi[1] == 0x43 && a.vi[2] == 0, "VU0 retains its launch latch", 0);
 }
 
-void control_ports(auto read_status, std::uint32_t masked_status) {
+void control_ports(auto read_status) {
     for (const int unit : {0, 1}) {
         ps2::vif::reset();
         feed(unit, {0x09000000u, kMark | 0x5678u});
@@ -233,7 +233,7 @@ void control_ports(auto read_status, std::uint32_t masked_status) {
     }
     vif::reset();
     feed(1, {0x06008000u, kMark | 0xa55au});
-    check(read_status() == masked_status && vif::read(1, 0x30) == 0xa55au,
+    check(read_status() == 2u && vif::read(1, 0x30) == 0xa55au,
           "EE mask and MARK controls remain observable", 1);
     feed(1, {0x06000000u});
     check(read_status() == 0, "MSKPATH3 releases the path", 1);

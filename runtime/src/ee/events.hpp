@@ -54,8 +54,11 @@ class Events {
     std::vector<Event> events_;
 public:
     void clear() { events_.clear(); }
-    void schedule(int id, std::uint64_t at, std::function<void()> action) {
+    void cancel(int id) {
         std::erase_if(events_, [id](const Event &e) { return e.id == id; });
+    }
+    void schedule(int id, std::uint64_t at, std::function<void()> action) {
+        cancel(id);
         // A replacement joins the end of its tick, including inside a callback.
         auto pos = std::ranges::upper_bound(events_, at, {}, &Event::at);
         events_.insert(pos, Event{id, at, std::move(action)});

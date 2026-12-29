@@ -52,9 +52,9 @@ void reset_stream() {
     for (unsigned i = 0; i < 2048; ++i) data[i] = static_cast<std::uint16_t>(0x100 * (i / 256 + 1) + i % 256);
 }
 
-void transfer(unsigned core, unsigned blocks) {
+void transfer(unsigned core, unsigned blocks, std::uint32_t source = kBuffer) {
     hw::write(kMadr[core] + 4, (blocks << 16) | 16u, 4);
-    hw::write(kMadr[core], kBuffer, 4);
+    hw::write(kMadr[core], source, 4);
     hw::write(kMadr[core] + 8, 0x01000201u, 4);
 }
 
@@ -204,6 +204,30 @@ void test_aligned_start() {
     check_pcm(1, 224 + 256, 0x1234, 0x2345);
 }
 
+void test_reboot(unsigned core) {
+    reset_stream();
+    reg(core * 0x400 + 0x1B0, 1u << core);
+    transfer(core, 32);
+    check_channel(core, 1, true, false);
+    check_bank(core, 256, 0);
+    iop::soft_reset();
+
+    // Reuse the channel before the next refill. The old second half must
+    // neither reach SPU RAM nor post a completion against the new CHCR.
+    transfer(core, 32, kBuffer + 2048);
+    check_channel(core, 2, true, false);
+    before_tick(224);
+    service();
+    check_channel(core, 3, true, false);
+    check_bank(core, 0, 2);
+    check_bank(core, 256, 0);
+    before_tick(480);
+    service();
+    check_channel(core, 4, false, true);
+    check_bank(core, 256, 3);
+    check_pcm(1);  // the first half was already accepted before reboot
+}
+
 void test_stop() {
     reset_stream();
     reg(0x400 + 0x1B0, 2);
@@ -236,6 +260,8 @@ int main() {
     test_refill();
     test_aligned_start();
     test_stop();
+    test_reboot(0);
+    test_reboot(1);
     spu2::set_sink({});
     std::printf("adma progress: %d failed\n", failed);
     return failed ? 1 : 0;

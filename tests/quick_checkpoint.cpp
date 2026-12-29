@@ -16,9 +16,7 @@ struct CheckpointBusy : std::runtime_error {
 // Simulate the machine boundary. A busy save can already have emitted
 // bytes. A damaged section can fail after modifying registers.
 enum class Mode { normal, busy, error, empty };
-struct MachineCheckpoint {
-    static void prepare_file_load();
-};
+struct MachineCheckpoint {};
 struct Machine {
     Mode mode = Mode::normal;
     bool writable = true, rollback_fails = false;
@@ -38,7 +36,7 @@ void capture_checkpoint(state::Writer &w, MachineCheckpoint) {
     std::uint8_t ok = 1;
     w.pod(ok);
 }
-void MachineCheckpoint::prepare_file_load() {
+void prepare_file_load() {
     ++slot.prepares;
     if (!slot.writable) throw std::runtime_error("card write failed");
 }

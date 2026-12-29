@@ -3,8 +3,97 @@
 // Include after the RAM mapping. Read barriers observe exactly the bytes
 // requested. A scalar store skips the read barrier for its destination.
 #include "ram_layout.hpp"
+#include <string_view>
 
 namespace ps2 {
+
+inline const void *ram_identity() noexcept {return g_ram;}
+inline void ram_observe_all() {ram_observe(0,kRamSize);}
+inline std::uint8_t *ram_access_all() {
+    ram_observe_all();
+    return g_ram;
+}
+inline std::uint8_t *ram_access_range(std::uint32_t at,std::size_t bytes) {
+    ram_observe(at,bytes);
+    return g_ram+at;
+}
+
+// Snapshots always use a physical interval. The absence of pending device
+// data does not turn an out-of-range request into a valid observation.
+inline std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_t at, std::size_t bytes) {
+    if (at > kRamSize || bytes > kRamSize - at) throw std::out_of_range("invalid guest RAM snapshot");
+    return ram_policy::snapshot(at, bytes);
+}
+
+// A speculative scan may end before the first deferred device write.
+// Only the EE owner may borrow these bytes while a logical write is pending.
+inline std::span<const std::uint8_t> ram_uncontended_span(std::uint32_t at,std::size_t limit) {
+    if(at>=kRamSize || !limit)return {};
+    limit=std::min(limit,std::size_t(kRamSize-at));
+    limit = ram_policy::available_prefix(at, limit);
+    return {g_ram+at,limit};
+}
+// Read a bounded guest path without joining a device write after its NUL.
+inline std::string_view ram_c_string(std::uint32_t at,std::size_t limit) {
+    if(at>=kRamSize || !limit)return {};
+    limit=std::min(limit,std::size_t(kRamSize-at));
+    const auto *start=reinterpret_cast<const char *>(g_ram+at);
+    std::size_t scanned=0;
+    while(scanned<limit) {
+        const auto here=at+static_cast<std::uint32_t>(scanned);
+        const auto span=ram_uncontended_span(here,limit-scanned);
+        if(span.empty()) {
+            // The next byte is a real observation. Later overlapping writes
+            // can still change the suffix, so rescan its boundaries afterward.
+            if(!*ram_access_range(here,1))return {start,scanned};
+            ++scanned;
+        } else {
+            if(const auto *nul=static_cast<const char *>(std::memchr(span.data(),0,span.size())))
+                return {start,nul};
+            scanned+=span.size();
+        }
+    }
+    return {};
+}
+// Authenticate a bounded source span without observing unrelated pending
+// device writes. This is the original byte-order FNV-1a used by source proofs.
+inline std::uint32_t ram_source_hash(std::uint32_t at,std::size_t bytes) {
+    assert(at <= kRamSize && bytes <= kRamSize-at);
+    const auto *source=ram_access_range(at,bytes);
+    std::uint32_t hash=2166136261u;
+    for(std::size_t i=0;i<bytes;++i)hash=(hash^source[i])*16777619u;
+    return hash;
+}
+
+// A producer keeps its original admission, clipping, scheduling and completion
+// policy. Publish only the physical span it is actually about to write, after
+// staging has succeeded and before any callback/ACK can consume the new bytes.
+inline void copy_to_ram(std::uint32_t at, const void *data, std::size_t bytes, const char *via = "copy") {
+    assert(at <= kRamSize && bytes <= kRamSize - at);
+    if (!bytes) return;
+    const auto source=reinterpret_cast<std::uintptr_t>(data)-reinterpret_cast<std::uintptr_t>(g_ram);
+    if(source<kRamSize && bytes<=kRamSize-source) {
+        move_ram(at,static_cast<std::uint32_t>(source),static_cast<std::uint32_t>(bytes),via);
+        return;
+    }
+    ram_observe_pointer(data,bytes);
+    ram_overwrite(at,bytes);
+    ram_policy::written(at, static_cast<unsigned>(bytes));
+    std::memcpy(g_ram + at, data, bytes);
+    ram_policy::published(at, static_cast<unsigned>(bytes), via);
+}
+
+inline void fill_ram(std::uint32_t at, int value, std::size_t bytes) {
+    assert(at <= kRamSize && bytes <= kRamSize - at);
+    if (!bytes) return;
+    ram_overwrite(at,bytes);
+    ram_policy::written(at, static_cast<unsigned>(bytes));
+    std::memset(g_ram + at, value, bytes);
+    ram_policy::published(at, static_cast<unsigned>(bytes), "fill");
+}
+
+template <typename T>
+inline void store_ram(std::uint32_t at, T value) { copy_to_ram(at, &value, sizeof value, "store"); }
 
 std::uint8_t slow_ld8(std::uint32_t a);
 std::uint16_t slow_ld16(std::uint32_t a);

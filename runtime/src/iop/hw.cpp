@@ -1,7 +1,6 @@
 #include "iop/iop_hw.hpp"
 
 #include "iop.hpp"
-#include "iop/kernel_profile.hpp"
 #include "kernel.hpp"
 #include "iop/sio2.hpp"
 #include "iop/spu2.hpp"
@@ -161,7 +160,11 @@ void soft_reset() {
     g_ictrl = 1;
     std::memset(g_dma, 0, sizeof g_dma);
     std::memset(g_ohci, 0, sizeof g_ohci);
+    // Discard requests owned by the old channels. PCM already in SPU RAM stays live.
+    spu2::dma_stop(0);
+    spu2::dma_stop(1);
     spu2::restart_ticks();
+    sio2::soft_reset();
 }
 
 void raise_interrupt(unsigned line) {
@@ -384,26 +387,8 @@ namespace ps2::iop::hw {
 void state(ps2::state::Stream &s) {
     s.tag("iophw");
     s.fields(g_istat, g_imask, g_ictrl, g_dicr, g_dicr2);
-    // Some checkpoint layouts keep USB words in the sparse MMIO map. Fold
-    // them into that map only on disk. A restore replaces the complete bank.
-    if constexpr (kernel_profile::separate_usb_bank) {
-        s.map(g_regs);
-        s.fields(g_dma, g_ohci);
-    } else {
-        if (s.saving()) {
-            auto registers = g_regs;
-            for (unsigned i = 0; i < std::size(g_ohci); ++i)
-                if (g_ohci[i]) registers[kOhci + 4*i] = g_ohci[i];
-            s.map(registers);
-        } else {
-            s.map(g_regs);
-            for (unsigned i = 0; i < std::size(g_ohci); ++i) {
-                auto word = g_regs.extract(kOhci + 4*i);
-                g_ohci[i] = word.empty() ? 0u : word.mapped();
-            }
-        }
-        s.pod(g_dma);
-    }
+    s.map(g_regs);
+    s.fields(g_dma, g_ohci);
     s.pod(g_scratchpad);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "input/client_viewport.hpp"
 #include "native_button_state.hpp"
 #include "sdl_input_events.hpp"
 #include <SDL.h>
@@ -13,6 +14,10 @@
 #include <vector>
 
 namespace desktop_input {
+
+inline bool loses_focus(Uint8 event) {
+    return event == SDL_WINDOWEVENT_FOCUS_LOST || event == SDL_WINDOWEVENT_MINIMIZED || event == SDL_WINDOWEVENT_CLOSE;
+}
 
 class WheelMotion {
 public:
@@ -61,6 +66,18 @@ protected:
         return window && SDL_GetKeyboardFocus() == window;
     }
 
+    bool update_viewport(bool widescreen, bool game_allowed, auto fit_pixels) {
+        WindowGeometry next;
+        if (window_) {
+            SDL_GetWindowSize(window_, &next.width, &next.height);
+            SDL_GetWindowSizeInPixels(window_, &next.pixels_w, &next.pixels_h);
+        }
+        if (!viewport_.update(next, widescreen, game_allowed, fit_pixels)) return false;
+        // A wheel fraction belongs to the previous drawable or input owner.
+        wheel_.reset();
+        return true;
+    }
+
     bool focus_changed(bool focused) {
         if (focused == focused_) return false;
         focused_ = focused;
@@ -69,7 +86,7 @@ protected:
 
     void focus_event(Uint8 event, auto set_focus) {
         if (event == SDL_WINDOWEVENT_LEAVE) wheel_.reset();
-        if (event == SDL_WINDOWEVENT_FOCUS_LOST || event == SDL_WINDOWEVENT_MINIMIZED || event == SDL_WINDOWEVENT_CLOSE)
+        if (loses_focus(event))
             set_focus(false);
         else if (event == SDL_WINDOWEVENT_FOCUS_GAINED) set_focus(true);
     }
@@ -149,6 +166,7 @@ protected:
         deliver(input, Change::tap, count);
     }
 
+    InputViewport viewport_;
     WheelMotion wheel_;
     EventSink event_sink_;
     SDL_Window *window_{};

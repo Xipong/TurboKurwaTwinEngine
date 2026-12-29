@@ -192,19 +192,38 @@ void wait_for(auto &event) {
     if (!event.try_acquire_for(std::chrono::seconds(3))) std::abort();
 }
 struct Picture {
-    struct { std::uint32_t epoch; unsigned token; } stamp;
+    ps2::scene_source::SourceFrame<unsigned> stamp;
+    Picture(std::uint32_t epoch,unsigned token) : stamp{token,epoch} {
+        // Publication completed before queue handoff, even for an EE frame
+        // whose future pacing edge has not arrived yet.
+        stamp.ready_ns=gpu::surface_ns(SurfaceWorker::Clock::now()-std::chrono::milliseconds(7));
+        stamp.host_time_ns=stamp.ready_ns+20'000'000;
+    }
+    Picture()=default;
 };
 struct Surface {
     std::binary_semaphore acquiring{0}, resume{0};
     std::counting_semaphore<8> recorded{0};
     bool first = true, retired{}, drained{}, closed{};
+    std::binary_semaphore hidden{0};
+    unsigned after_loss{};
     std::vector<unsigned> sources;
     void resize(unsigned, unsigned) {}
-    bool ready() {
-        if (!std::exchange(first, false)) return true;
-        acquiring.release();
-        wait_for(resume);
-        return false;
+    gpu::DrawableState poll() {
+        if (std::exchange(first, false)) {
+            acquiring.release();
+            wait_for(resume);
+            return gpu::DrawableState::pending;
+        }
+        if (sources.size() == 4) {
+            if (!after_loss++) {
+                hidden.release();
+                return gpu::DrawableState::revoked;
+            }
+            acquiring.release();
+            wait_for(resume);
+        }
+        return gpu::DrawableState::ready;
     }
     void overlay(At1VkRect2D, const std::uint32_t *) {}
     std::uint64_t present(unsigned, unsigned, bool, std::nullptr_t) { std::abort(); }
@@ -239,27 +258,39 @@ void check() {
     Display display;
     gpu::LatestPictureWorker<Picture> worker;
     worker.start(surface, display, 100, 80);
-    worker.publish({{1,1}});
+    worker.publish({1,1});
     wait_for(surface.acquiring);
     // Both publications outrun WSI. Only the newest survives acquisition.
-    worker.publish({{1,2}});
-    worker.publish({{1,3}});
+    worker.publish({1,2});
+    worker.publish({1,3});
     surface.resume.release();
     wait_for(surface.recorded);
     worker.discard();
-    worker.publish({{2,4}});
-    worker.publish({{1,5}}); // a late seal cannot overwrite a new timeline
+    worker.publish({2,4});
+    worker.publish({1,5}); // a late seal cannot overwrite a new timeline
     surface.resume.release();
     // Outdated -> retry -> intermediate sample -> final sample.
     for (unsigned i = 0; i < 3; ++i) wait_for(surface.recorded);
     assert(worker.wide());
     worker.redraw();
+    wait_for(surface.hidden);
+    worker.signal();
+    wait_for(surface.acquiring);
+    assert(!worker.wide()); // occluded/lost until another successful Present
+    surface.resume.release();
     wait_for(surface.recorded);
+    worker.resize(0,0);
     worker.close();
+    assert(!worker.wide()); // draining a success after minimize cannot restore visibility
     assert((surface.sources == std::vector<unsigned>{3,4,4,4,4}));
     assert(surface.retired && surface.drained && surface.closed && !worker.running());
     const auto stats = host_presentation::boundary.snapshot();
     assert(stats.presents == 4 && stats.failed == 1);
+    namespace timing=ps2::session_timing;
+    const auto visible=timing::session.snapshot(timing::Metric::source_to_present);
+    assert(visible.samples==1 && visible.worst[0].frame==4 && visible.worst[0].epoch==2);
+    assert(visible.worst[0].duration()>=std::chrono::milliseconds(7));
+    assert(timing::session.snapshot(timing::Metric::source_handoff).samples==3);
 }
 } // namespace latest
 
@@ -343,6 +374,30 @@ int main() {
         const auto failure=worker.take_failed_acquisition();
         assert(failure && failure->image.status==status && !failure->image.texture);
         assert(worker.can_update() && !worker.take_failed_acquisition() && !worker.take_image());
+    }
+    // A failed acquire counts once, before the next admission. Timeout
+    // retains visible geometry. Lost and occluded both revoke it.
+    {
+        ps2::renderer::gpu::SurfaceControl recovery;
+        unsigned failures{},revocations{};
+        const auto initial=host_presentation::boundary.snapshot();
+        for (auto status:{At1VkSurfaceGetCurrentTextureStatus_Timeout,
+                          At1VkSurfaceGetCurrentTextureStatus_Occluded,
+                          At1VkSurfaceGetCurrentTextureStatus_Lost}) {
+            acquisition_status=status;
+            worker.acquire(surface);
+            entered.acquire();
+            proceed.release();
+            wakes.acquire();
+            auto collect=[&] {
+                return recovery.consume_failure(worker,[&]{++failures;},[&]{++revocations;});
+            };
+            assert(collect() && !collect());
+            const auto stats=host_presentation::boundary.snapshot();
+            assert(stats.failed==initial.failed+failures && stats.presents==initial.presents);
+            assert(revocations==failures-1);
+        }
+        assert(failures==3 && recovery.take()==ps2::renderer::gpu::SurfaceRecovery::surface);
     }
     acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
     worker.acquire(surface);

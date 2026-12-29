@@ -1,38 +1,42 @@
 #pragma once
-#include "iop/cdvdfsv.hpp"
 
-namespace ps2::iop::kernel::cdvdfsv {
+#include "iop/cdvd.hpp"
+#include "iop/cdvd_read_ahead.hpp"
+#include "iop/read_publication.hpp"
 
-// An installed read can have an external owner, recorded in job.d. Only
-// direct EE reads can claim one. Other reads use the mounted disc.
+namespace ps2::iop::kernel::cdvd {
+
+// All scheduled consumers share one speculative host read. An owned movie
+// keeps its source token in the guest job even if the credit is unavailable.
 template<class Adapter>
-struct InstalledMedia {
-    static auto find(const std::string &name, int) { return disc::find(name); }
-    static std::uint32_t layer1_start() { return 0; }
-    static bool seek() { return true; }
-    static std::uint64_t retry_cycles() { return kSlice; }
+struct Installed {
+    inline static ReadAhead<Adapter> ahead;
 
-    static void issue(Job job, ReadSource source) {
+    static constexpr bool installed() { return true; }
+    static auto find(const std::string &name, int) { return disc::find(name); }
+    static constexpr std::uint32_t layer1_start() { return 0; }
+    static void prefetch(std::uint32_t, std::uint32_t) {}
+    static void reset() { ahead.reset(); }
+
+    static void prepare(Job &job, ReadSource source) {
         if (job.kind == kJobFsvRead && source == ReadSource::disc)
             job.d = Adapter::claim(job.a, job.b, job.c);
-        // First check at the next unmasked IOP dispatch.
-        schedule(now(), job);
-        if (!job.d) return stage_disc_read(job);
+        if (!job.d) return ahead.begin(job);
         if (const auto *owner = Adapter::owner(job.d, job.a, job.b, job.c))
-            stage_disc_read(job, Adapter::source(*owner, job.a, job.b));
+            ahead.begin(job, Adapter::source(*owner, job.a, job.b));
     }
 
     static bool publish_owned(const Job &job, std::size_t bytes, auto sink) {
         constexpr std::uint32_t read_error = 0x30; // SCECdErREAD
         const auto *owner = Adapter::owner(job.d, job.a, job.b, job.c);
         if (!owner) {
-            discard_disc_read(job);
+            if (ahead.matches(job)) ahead.reset();
             if (!Adapter::canceled(job.d)) set_disc_error(read_error);
         } else if (bytes) {
-            if (!movie_read_ready(job)) return false;
+            if (!ahead.ready(job)) return false;
             std::unique_ptr<std::uint8_t[]> data;
             try {
-                data = await_disc_read(job);
+                data = ahead.take(job);
                 if (!data) {
                     data = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
                     Adapter::source(*owner, job.a, job.b).read(data.get());
@@ -48,17 +52,18 @@ struct InstalledMedia {
     }
 
     static bool publish(const Job &job) {
-        if (job.kind == kJobFsvIopRead) {
-            complete_iop_disc_read(job);
+        const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
+        if (job.kind != kJobFsvRead) {
+            if (auto data = ahead.take(job)) publish_read(job.c, data.get(), bytes);
+            else read_disc_to_iop(job.a, job.b, job.c);
             return true;
         }
-        const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
         const auto sink = ee_sink(job);
         if (job.d) return publish_owned(job, bytes, sink);
-        if (auto data = await_disc_read(job)) sink(0, data.get(), bytes);
+        if (auto data = ahead.take(job)) sink(0, data.get(), bytes);
         else if (bytes) disc::read_sectors(job.a, job.b, sink);
         return true;
     }
 };
 
-} // namespace ps2::iop::kernel::cdvdfsv
+} // namespace ps2::iop::kernel::cdvd

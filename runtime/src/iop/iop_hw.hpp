@@ -11,9 +11,8 @@ namespace ps2::iop::hw {
 void state(ps2::state::Stream &s);
 
 void reset();
-// What an IOP reset (SIF command 0x80000003) clears of the IOP side: interrupts, DMA channels, USB. The sound chip keeps its memory
-// and voices, the pads and the memory card their state (the console does not reset them either); only the tick it had queued is
-// scheduled again.
+// SIF command 0x80000003 resets interrupts, DMA, USB and the SIO2 bus.
+// SPU memory and voices, attached controllers and the mounted card survive.
 void soft_reset();
 void raise_interrupt(unsigned line);
 void set_interrupt_mask(unsigned line, bool enabled);

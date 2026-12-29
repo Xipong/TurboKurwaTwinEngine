@@ -1,5 +1,3 @@
-#pragma once
-
 // No game data: exercise the real SIFCMD imports through a synthetic IOP module.
 #include "iop_module_fixture.hpp"
 #include "iop/kernel.hpp"
@@ -15,12 +13,11 @@ void check(bool ok, const char *message) {
 }
 }
 
-int check_sif_commands(iop_fixture::Exports exports) {
+int main() {
     namespace iop = ps2::iop;
     namespace kernel = ps2::iop::kernel;
     iop::reset();
-    const std::vector<unsigned> ordinals = exports == iop_fixture::Exports::dynamic
-        ? std::vector<unsigned>{12, 13, 28, 29} : std::vector<unsigned>{12};
+    const std::vector<unsigned> ordinals{12, 13, 28, 29};
     const iop_fixture::Imports imports[]{{0, "sifcmd", ordinals}};
     const int id = iop::load_module_buffer(iop_fixture::module(0x80, 0x60, imports), "sifcmd-test.irx", "");
     check(id > 0, "synthetic IOP module loads");

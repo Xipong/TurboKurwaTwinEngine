@@ -4,7 +4,9 @@
 
 namespace ps2::vu {
 
+void serialize_vu1(ps2::state::Stream &s);
 void reset();
+void start_cmsar1(std::uint32_t address);
 std::uint64_t program_generation();
 void kick(int unit, std::uint32_t address);
 std::uint32_t itop();

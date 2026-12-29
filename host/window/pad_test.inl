@@ -163,6 +163,16 @@ void check_wheel_motion() {
 }
 
 void check_binding_file() {
+    check(keymap::is_reserved(SDL_SCANCODE_F2) && keymap::is_reserved(SDL_SCANCODE_F5) &&
+          keymap::is_reserved(SDL_SCANCODE_F8) && keymap::is_reserved(SDL_SCANCODE_F9) &&
+          keymap::is_reserved(SDL_SCANCODE_F11) && !keymap::is_reserved(SDL_SCANCODE_F10),
+          "shared shortcuts stay reserved while adjacent F10 remains assignable");
+    auto changed = keymap::defaults();
+    changed.inputs[keymap::Start] = {SDL_SCANCODE_F10};
+    changed.inputs[keymap::L3] = {SDL_SCANCODE_Y};
+    const auto file = keymap::edited_file_text("start = P\r\n# keep\r\nl3 = X\r\n", changed, {keymap::Start, keymap::L3});
+    check(file.find("= F10\r\n# keep\r\nl3") != std::string::npos && file.ends_with("= Y\r\n"),
+          "two edited bindings retain the comment and line endings");
     const std::string unknown = "jump=J\r\nx=A\r\npause=P\r\nkeycard=K\r\n";
     const auto edited = keymap::with_inputs("cross=F\r\n" + unknown, keymap::Cross, {SDL_SCANCODE_U});
     auto config = keymap::defaults();
@@ -223,6 +233,19 @@ void connect_first_pad() {
         check(buttons(a) == 0 && a[5] == 0x80 && a[6] == 0x80 && a[7] == 0x80 && a[8] == 0x80, "at rest: buttons %04X, sticks %02X %02X %02X %02X",
               buttons(a), a[5], a[6], a[7], a[8]);
     }
+
+    // F8 clears the EE mailbox without releasing the physical stick. The
+    // same SDL sample must be published again even with no new motion event.
+    axis(0, SDL_CONTROLLER_AXIS_RIGHTX, 24576);
+    const auto held = poll_state(0);
+    ps2::reset_native_input();
+    ps2::latch_pads_now();
+    const auto reset = poll_state(0);
+    pump();
+    const auto resumed = poll_state(0);
+    check(held[5] > 128 && reset[1] == 0x79 && reset[5] == 128 && !buttons(reset) &&
+          resumed[5] == held[5] && resumed[6] == 128, "held stick is sampled again after guest reset");
+    axis(0, SDL_CONTROLLER_AXIS_RIGHTX, 0);
 }
 
 void check_controllers(Expect primary, Expect secondary, bool (*overlay_visible)() = nullptr) {

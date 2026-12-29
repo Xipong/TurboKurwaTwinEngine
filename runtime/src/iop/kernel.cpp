@@ -1,6 +1,6 @@
 #include "kernel.hpp"
 #include "kernel_events.hpp"
-#include "iop/kernel_profile.hpp"
+#include "ee/kernel.hpp"
 
 #include "iop/iop_hw.hpp"
 #include "iop/io.hpp"
@@ -642,7 +642,7 @@ void deliver_interrupts() {
         const std::uint32_t result = call_guest(handler.handler, handler.arg);
         if (result == 0 && line < 32) hw::set_interrupt_mask(static_cast<unsigned>(line), false);
         if (line == 0x24 || line == 0x28)
-            kernel_profile::voice_transfer_complete();
+            ps2::kernel::wake_voice_transfer();
     }
 }
 
@@ -941,9 +941,7 @@ void state(ps2::state::Stream &s) {
         s.fields(t.entry, t.stack, t.stack_size, t.gp, t.attr, t.option);
         s.fields(t.wakeups, t.wait, t.wait_id, t.order, t.context);
         s.fields(t.rpc_queue, t.rpc_server);
-        s.fields(t.event_bits, t.event_mode, t.event_result);
-        if constexpr (kernel_profile::mailbox_destination) s.pod(t.message_out);
-        s.pod(t.suspended);
+        s.fields(t.event_bits, t.event_mode, t.event_result, t.message_out, t.suspended);
     });
     s.map(g_modules, [&s](Module &m) {
         s.pod(m.id);
@@ -953,7 +951,7 @@ void state(ps2::state::Stream &s) {
     s.map(g_libraries);
     s.map(g_used);
     s.map(g_interrupts);
-    g_events.state(s, kernel_profile::job_ids, kernel_profile::chronological_jobs, g_jobs);
+    g_events.state(s, g_jobs);
     s.fields(g_current, g_next_thread, g_next_module, g_order, g_switch);
     s.fields(g_kernel_top, g_event_seq, g_now, g_target, g_ee_remainder);
     s.fields(g_suspended, g_nested_done, g_return_stub, g_exit_stub);

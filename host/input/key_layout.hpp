@@ -81,6 +81,9 @@ std::string keys_text(const Config &config, int action);   // "Left Mouse", "Spa
 // keys.ini text with the line of `action` set to the keys in `config` (other lines, comments included, untouched; the line is added at the end when missing)
 std::string with_inputs(const std::string &file_text, int action, const std::vector<int> &inputs);
 
+// Commit the selected lines together, retaining all unrelated user settings.
+std::string edited_file_text(std::string text, const Config &effective, const std::vector<int> &changed);
+
 Config defaults();
 
 // Reads the text of a key file on top of `config` (which starts as defaults()). Every problem becomes a line in `problems`; the

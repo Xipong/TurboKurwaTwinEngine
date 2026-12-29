@@ -8,10 +8,6 @@
 
 namespace iop_fixture {
 
-// Request optional HLE exports explicitly. A missing import in a loader
-// that promises one must fail the test, not silently reduce its coverage.
-enum class Exports { installed, dynamic };
-
 struct Imports {
     std::uint32_t offset;
     std::string_view library;

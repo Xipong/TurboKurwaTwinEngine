@@ -4,6 +4,7 @@
 // ps2savetest binaries. Every mount runs in its own child process.
 #include "iop/card_filesystem.hpp"
 #include "iop/sio2.hpp"
+#include "ps2/sio2_ports.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/os.hpp"
@@ -344,6 +345,11 @@ int run_child(const std::string &mode, const std::string &card) {
         card_packet({0x81, 0x82, 0, 0, 0}, 5);
         if (card_page(4000) != Bytes(512, 0xff)) return 1;
         card_page(4000, Bytes(512, 0x37));
+        // An IOP reboot while the writer is busy preserves the mounted
+        // card's page selection and the edits made after the snapshot.
+        card_packet({0x81, 0x23, 4000 & 255, 4000 >> 8, 0, 0, 0, 0, 0}, 9);
+        ps2::iop::sio2::soft_reset();
+        if (card_packet({0x81, 0x43, 1}, 7)[4] != 0x37) return 1;
         ps2::iop::sio2::reset();
         if (!ps2::memory_card_image(second, true) || second[kMarkerAt] != 0x37 || !whole(second)) return 1;
         if (ps2::save_memory_card_after_crash(nullptr) != 1 || read_file(path.parent_path() / "card.crash.ps2") != second) return 1;
@@ -383,11 +389,31 @@ fs::path fresh_folder() {
     return dir;
 }
 
-// The adapter checks whether a rejected mount may use a separate card
-// and how to preserve a damaged image without a usable backup.
-void check_unusable(const fs::path &card, const std::string &what, const Bytes &earlier = {});
-void check_damaged(const fs::path &card, const Bytes &damage);
-void game_folders();
+void check_unusable(const fs::path &card, const std::string &what, const Bytes &earlier = {}) {
+    check(child("no-card", card) == 0, what + ": no card is mounted");
+    const auto fresh = card.parent_path() / "card.fresh.ps2";
+    if (earlier.empty()) check(!fs::exists(fresh), what + ": no substitute file");
+    else check(read_file(fresh) == earlier, what + ": the alternate file stays untouched");
+}
+
+void check_damaged(const fs::path &card, const Bytes &damage) {
+    check(child("no-card", card) == 0, "damaged, no backup: no card is mounted");
+    check(read_file(card) == damage && !fs::exists(card.parent_path() / "card.fresh.ps2"),
+          "damaged, no backup: original unchanged and no substitute file");
+}
+
+void game_folders() {
+    auto &options = ps2::g_options;
+    const fs::path base = fs::absolute(g_work).lexically_normal();
+    const auto folder = [] { return ps2::os::path(ps2::quick_folder("states")); };
+    options.user_data_dir = ps2::os::utf8(base / "user");
+    check(folder() == base / "user" / "states", "states use the selected user directory");
+    options.memcard_path = ps2::os::utf8(base / "external" / "play.ps2");
+    check(folder() == base / "user" / "states", "selecting a card cannot redirect quick files");
+    options.quick_dir = ps2::os::utf8(base / "quick");
+    check(folder() == base / "quick" / "states", "an explicit quick directory overrides the profile");
+    options = {};
+}
 
 void bad_card(const char *what, const Bytes &content) {
     const auto card = fresh_folder() / "card.ps2";
@@ -621,6 +647,16 @@ void guard_cases() {
     }
     {
         const auto dir = fresh_folder(), card = dir / "card.ps2";
+        const auto backup = dir / "card.backups/card_latest.ps2";
+        fs::create_directory(backup.parent_path());
+        const Bytes damaged{1, 2, 3};
+        write_file(backup, damaged);
+        write_file(card, {});
+        check(child("no-card", card) == 0 && fs::file_size(card) == 0 && read_file(backup) == damaged,
+              "empty card with no usable backup is not silently replaced");
+    }
+    {
+        const auto dir = fresh_folder(), card = dir / "card.ps2";
         fs::create_directory(dir / "card.ps2.lock");
         check(child("no-card", card) == 0 && !fs::exists(card), "unusable lock: no unlocked writes");
     }
@@ -702,31 +738,149 @@ void file_cases() {
     check(!fs::exists(dir / "state.p2s.tmp"), "normal write: no temporary file is left");
 }
 
-// Assemble the wire bytes independently of the SIO2 writer. Each adapter
-// provides its control-bank order, pad records and DMA length unit.
-void serial_checkpoint(const std::array<std::uint32_t, 8> &controls, const Bytes &pads, std::uint32_t block_size) {
+int run_pc_child(const std::string &mode, const std::string &card) {
+    ps2::g_options.memcard_path = card;
+    ps2::os::cut_before_publish = mode == "pc-card-cut";
+    ps2::g_options.user_data_dir = ps2::os::utf8(ps2::os::path(card).parent_path());
+    ps2::iop::sio2::reset();
+    Bytes image;
+    const bool present = ps2::iop::sio2::card_image(image, true);
+    if (mode == "pc-card-none") return present ? 1 : 0;
+    if (!present) return 1;
+    if (mode == "pc-card-blank") return image == Bytes(kCardBytes, 0xFF) ? 0 : 1;
+    if (mode == "pc-card-save" || mode == "pc-card-read")
+        return guest_card_child(mode == "pc-card-save");
+    return whole(image) && image[0] == 'S' ? 0 : 1;
+}
+
+void pc_card_cases() {
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        check(child("pc-card-init", card) == 0 && whole(read_file(card)), "PC: new default is formatted and published on first mount");
+        check(child("pc-card-save", card) == 0 && child("pc-card-read", card) == 0, "PC: SIO2 guest filesystem save, close, relaunch and read");
+        const Bytes saved = read_file(card);
+        check(child("pc-card-init", card) == 0 && read_file(card) == saved, "PC: mounting an existing save cannot seed over it");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", custom = dir / "custom.ps2";
+        check(child("pc-card-blank", custom) == 0 && !fs::exists(custom), "PC: a custom card is not seeded at a non-default path");
+        const Bytes blank(kCardBytes, 0xFF);
+        write_file(card, blank);
+        check(child("pc-card-blank", card) == 0 && read_file(card) == blank, "PC: existing erased card is not seeded");
+        write_file(card, {});
+        check(child("pc-card-blank", card) == 0 && fs::file_size(card) == 0, "PC: existing zero-byte card is not seeded");
+        const Bytes good = valid_card(79);
+        fs::create_directory(dir / "card.backups");
+        write_file(dir / "card.backups/card_test.ps2", good);
+        write_file(card, {1, 2, 3});
+        check(child("pc-card-init", card) == 0 && read_file(card) == good, "PC: existing damage follows normal backup recovery");
+        const auto damaged = files_starting(dir, "card.damaged-");
+        check(damaged.size() == 1 && read_file(damaged.front()) == Bytes({1, 2, 3}), "PC: damaged original is kept");
+    }
+    for (bool cut : {false, true}) {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", stage = dir / "card.ps2.tmp";
+        const Bytes damaged{4, 8, 15, 16, 23, 42}, good = valid_card(82);
+        fs::create_directory(dir / "card.backups");
+        write_file(dir / "card.backups/card_latest.ps2", good);
+        write_file(card, damaged);
+        if (cut) {
+            check(child("pc-card-cut", card) == 3 && read_file(card) == damaged,
+                  "PC recovery: interruption before publishing the replacement keeps the current card live");
+        } else {
+            fs::create_directory(stage);  // the restored card cannot be published yet
+            check(child("pc-card-init", card) == 0 && read_file(card) == damaged,
+                  "PC recovery: mount the good backup without removing the current card on publish failure");
+            fs::remove(stage);
+        }
+        const auto asides = files_starting(dir, "card.damaged-");
+        const Bytes earlier{9, 8, 7};
+        check(asides.size() == 1 && read_file(asides.front()) == damaged &&
+              ps2::os::replace_file(ps2::os::utf8(asides.front()), earlier.data(), earlier.size()),
+              "PC recovery: preserve the evidence before publication");
+        check(child("pc-card-init", card) == 0 && read_file(card) == good,
+              "PC recovery: relaunch retries and publishes the good backup once storage is writable");
+        const auto after = files_starting(dir, "card.damaged-");
+        check(asides.size() == 1 && read_file(asides.front()) == earlier &&
+              std::any_of(after.begin(), after.end(), [&](const auto &p){ return read_file(p) == damaged; }),
+              "PC recovery: a retry cannot overwrite a different damaged archive");
+    }
+    for (const char *name : {"card.backups", "card.crash.ps2", "card.fresh.ps2", "card.ps2.tmp", "card.damaged-observed.ps2"}) {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", artifact = dir / name;
+        const Bytes old{10, 20, 30};
+        write_file(artifact, old);
+        check(child("pc-card-none", card) == 0 && !fs::exists(card) && read_file(artifact) == old,
+              std::string("PC: missing card + ") + name + " neither seeds nor changes recovery evidence");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        ps2::os::FileLock owner;
+        bool busy = false;
+        std::string why;
+        check(owner.take(ps2::os::utf8(dir / "card.ps2.lock"), busy, why, true) &&
+              child("pc-card-none", card) == 0 && !fs::exists(card), "PC: second process cannot seed while card lock is held");
+        owner.release();
+        {
+            check(child("pc-card-cut", card) == 3 && !fs::exists(card), "PC: cut before publish leaves no partial default card");
+            const auto staged = files_starting(dir, "card.ps2.pc-init-");
+            check(staged.size() == 1 && whole(read_file(staged.front())), "PC: interrupted staging file is whole but not the live card");
+            check(child("pc-card-init", card) == 0 && staged.size() == 1 && read_file(card) == read_file(staged.front()),
+                  "PC: relaunch safely seeds after an interrupted first launch");
+            const Bytes winning{1, 9, 3};
+            write_file(card, winning);
+            check(!ps2::os::create_file_once(card, "lost race", 9, why) && read_file(card) == winning &&
+                  files_starting(dir, "card.ps2.pc-init-") == staged, "PC: publication fails rather than replacing a concurrent winner");
+        }
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", other = dir / "other";
+        std::error_code ec;
+        fs::create_symlink(other, card, ec);
+        if (!ec) {
+            std::string why;
+            check(child("pc-card-none", card) == 0 && !ps2::os::create_file_once(card, "no", 2, why) &&
+                  fs::is_symlink(fs::symlink_status(card)) && !fs::exists(other), "PC: dangling symlink is not a missing entry");
+            const Bytes linked = valid_card(80);
+            write_file(other, linked);
+            check(child("pc-card-none", card) == 0 && read_file(other) == linked, "PC: existing card symlink is not used or changed");
+            fs::remove(card);
+            fs::create_symlink(other, dir / "card.ps2.lock");
+            check(child("pc-card-none", card) == 0 && read_file(other) == linked && !fs::exists(card), "PC: lock symlink target is untouched");
+        } else std::fprintf(stderr, "SKIP: cannot create card symlink: %s\n", ec.message().c_str());
+    }
+}
+
+// Hardware register order, two 12-byte pads and two DMA descriptors
+// (armed byte, MADR, byte length, block count). No host input is serialized.
+void serial_checkpoint() {
     namespace sio = ps2::iop::sio2;
-    const auto dma = 123 + pads.size();
-    Bytes image(dma + 2 * 16 + 8 + 1);  // Two DMA records, 64-bit card address and terminator.
+    constexpr auto dma = 123 + 2 * 12;
+    Bytes image(dma + 2 * 13 + 8 + 1);
     std::memcpy(image.data(), "sio2", 4);
     const auto word = [&](std::size_t at, std::uint32_t value) {
         std::memcpy(image.data() + at, &value, 4);
     };
     word(8, (4u << 8) | (9u << 18));
-    for (unsigned i = 0; i < controls.size(); ++i) word(72 + 4 * i, controls[i]);
+    for (unsigned port = 0; port < 4; ++port) {
+        word(72 + 8 * port, 0x100 + port);
+        word(76 + 8 * port, 0x104 + port);
+    }
     word(112, 3);
     image[116] = 1;
     image[117] = 0x4c;  // A mode query still waiting for its fourth byte.
-    std::copy(pads.begin(), pads.end(), image.begin() + 123);
+    const std::uint8_t pad[]{0x41, 0, 0, 255, 255, 3, 255, 255, 255, 255, 255, 255};
+    for (auto offset : {123, 135}) std::copy_n(pad, 12, image.begin() + offset);
     image[dma] = 1;
-    word(dma + 4, 0x1200);
-    word(dma + 8, block_size);
-    word(dma + 12, 2);
+    word(dma + 1, 0x1200);
+    word(dma + 5, 48);
+    word(dma + 9, 2);
     image.back() = 0x55;
     sio::reset();
-    ps2::state::Reader restore(image.data(), image.size());
-    sio::state(restore);
-    restore.require_end();
+    const auto restore = [&] {
+        ps2::state::Reader saved(image.data(), image.size());
+        sio::state(saved);
+        saved.require_end();
+    };
+    restore();
     ps2::state::Writer saved;
     sio::state(saved);
     check(saved.out == image, "SIO2 checkpoint preserves byte layout");
@@ -736,29 +890,83 @@ void serial_checkpoint(const std::array<std::uint32_t, 8> &controls, const Bytes
     sio::write(0x1f808260, 1);
     for (unsigned expected : {0xffu, 0x41u, 0x5au, 0u, 0u, 0u, 7u, 0u, 0u})
         check(sio::read(0x1f808264) == expected, "SIO2 resumes partial mode query");
+    word(dma + 5, 49);
+    bool rejected = false;
+    try { restore(); } catch (const std::runtime_error &) { rejected = true; }
+    check(rejected, "SIO2 refuses a partial DMA word");
+    sio::reset();
+}
+
+// A guest remaps the motors so the first byte drives the large motor and
+// the third byte drives the small one. The mapping survives F8, while a
+// previously held pedal and active vibration must not leak into the new tick.
+void serial_motors() {
+    namespace sio = ps2::iop::sio2;
+    const auto packet = [](const Bytes &bytes) {
+        sio::write(0x1f808268, 0xc);
+        sio::write(0x1f808200, (unsigned(bytes.size()) << 8) | (21u << 18));
+        for (auto b : bytes) sio::write(0x1f808260, b);
+        Bytes reply(21);
+        for (auto &b : reply) b = sio::read(0x1f808264);
+        return reply;
+    };
+    sio::publish(0, {.buttons = 0x4000, .cross = 73, .square = 91, .connected = true});
+    packet({1, 0x4f, 0, 0xff, 0xff, 3});
+    packet({1, 0x4d, 0, 1, 255, 0, 255, 255, 255});
+    const Bytes poll{1, 0x42, 0, 0xde, 0, 1, 0, 0, 0};
+    const auto before = packet(poll);
+    check(before[1] == 0x79 && before[15] == 73 && !before[16] && sio::rumble(0) == 0xde01,
+          "SIO2 pressure follows pressed buttons and guest motor mapping");
+    ps2::state::Writer state;
+    sio::state(state);
+    packet({1, 0x4d, 0, 0, 1, 255, 255, 255, 255});
+    packet({1, 0x42, 0, 1, 37, 0, 0, 0, 0});
+    check(sio::rumble(0) == 0x2501, "SIO2 uses the current mapping before load");
+    ps2::state::Reader restore(state.out.data(), state.out.size());
+    sio::state(restore);
+    restore.require_end();
+    check(!sio::rumble(0), "SIO2 load stops both motors");
+    const auto after = packet(poll);
+    check(after[1] == 0x79 && after[4] == 0xff && !after[15] && sio::rumble(0) == 0xde01,
+          "SIO2 load restores mode and mapping without replaying a pressed pedal");
+    sio::publish(0, {});
+    check(!sio::rumble(0) && !sio::drive_motors(0, true, 255), "disconnect silences the motors");
+    sio::publish(0, {.connected = true});
     sio::reset();
 }
 
 // A recognizable state prefix with a complete zeroed EE image but no final
 // tag used to overwrite live registers and RAM before the reader failed.
+void write_resource_prefix(ps2::state::Writer &);
+
 void damaged_state() {
-    Bytes image(ps2::kRamSize + ps2::kScratchpadSize + sizeof(ps2::Cpu) + 4096);
-    std::memcpy(image.data(), "PS2STATE", 8);
-    std::memcpy(image.data() + 8, &ps2::state::current_version, 4);
-    std::memcpy(image.data() + 12, "at1res", 6);
-    constexpr std::size_t reserved_bytes = 4 + 64 + 64 * 6 * 4;
-    std::memcpy(image.data() + 20 + reserved_bytes, "ee", 2);
+    ps2::state::Writer writer;
+    writer.tag("PS2STATE");
+    auto version = ps2::state::current_version;
+    writer.pod(version);
+    write_resource_prefix(writer);
+    writer.tag("ee");
+    auto &image = writer.out;
+    const auto header = image.size();
+    image.resize(header + ps2::kRamSize + ps2::kScratchpadSize + sizeof(ps2::Cpu));
     ps2::g_cpu.pc = 0x123450;
     ps2::g_ram[0] = 0xA1;
     ps2::g_spr[0] = 0xB2;
-    for (const auto size : {std::size_t{4096}, image.size()}) {
+    const auto reject = [&](std::size_t size) {
         check(!ps2::load_state(image.data(), size) && ps2::g_cpu.pc == 0x123450 &&
               ps2::g_ram[0] == 0xA1 && ps2::g_spr[0] == 0xB2,
               "truncated or unterminated save refused before replacing the EE");
-    }
+    };
+    reject(4096);
+    reject(image.size());
+    // An apparent end tag must not let a partial RAM image through.
+    constexpr char end[8] = "end";
+    std::memcpy(image.data() + image.size() - sizeof end, end, sizeof end);
+    reject(image.size());
 }
 
-int run_save_tests(int argc, char **argv, void (*extra_cases)()) {
+int run_save_tests(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]).starts_with("pc-card-")) return run_pc_child(argv[1], argv[2]);
     if (argc == 3 && std::string(argv[1]).find("card") != std::string::npos) return run_child(argv[1], argv[2]);
     if (argc == 3 && std::string(argv[1]) == "cut-file") return run_child(argv[1], argv[2]);
     g_self = fs::absolute(argv[0]).string();
@@ -777,7 +985,9 @@ int run_save_tests(int argc, char **argv, void (*extra_cases)()) {
     card_cases();
     guard_cases();
     damaged_state();
-    extra_cases();
+    pc_card_cases();
+    serial_checkpoint();
+    serial_motors();
     file_cases();
     std::printf("save files: %d of %d checks passed, %d failed\n", checks - failed, checks, failed);
     if (!failed) fs::remove_all(g_work, error);

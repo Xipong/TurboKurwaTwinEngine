@@ -1,10 +1,10 @@
 #pragma once
 
-#include "ps2/os.hpp"
 #include "ps2/state_stream.hpp"
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -26,7 +26,6 @@ struct Dma {
 };
 
 // Hardware order: 16 SEND3 descriptors, then one CTRL1/CTRL2 pair per port.
-// The consumer encodes the transport in its own checkpoint layout.
 inline constexpr unsigned kDescriptors=16;
 struct Transport {
     std::array<std::uint32_t,kDescriptors+8> config{};
@@ -35,23 +34,20 @@ struct Transport {
     std::deque<std::uint8_t> out;
     Pad pads[2];
     Dma dma[2];
-};
 
-// The mounted owner retains both locks until shutdown. An adapter may
-// select another path only after the requested path has been locked.
-enum class CardFile { missing, empty, good, unusable, damaged, empty_with_backups };
-struct CardMount {
-    os::FileLock &owner, &alternate;
-    std::string file,why;
-    std::vector<std::uint8_t> data;
-    CardFile status=CardFile::missing;
-    bool verified=true;
-
-    CardMount(os::FileLock &primary,os::FileLock &secondary) :owner(primary),alternate(secondary) {}
-    bool open(const std::string &named,bool no_links=false);
-    bool preserve_damaged();
-    bool open_alternate(const std::string &path);
-    std::string sibling(const char *tag) const;
+    void state(ps2::state::Stream &s) {
+        s.fields(config, index, stat);
+        s.vec(in);
+        s.deque(out);
+        for (auto &p : pads)
+            s.fields(p.mode, p.config, p.locked, p.poll_mask, p.motors);
+        for (auto &d : dma) {
+            s.fields(d.armed, d.madr, d.block_bytes, d.blocks);
+            // BCR supplies a 16-bit word count and a 16-bit block count.
+            if (d.block_bytes % 4 || d.block_bytes > 4 * 0xffffu || d.blocks > 0xffffu)
+                throw std::runtime_error("invalid SIO2 DMA length");
+        }
+    }
 };
 
 } // namespace ps2::iop::sio2

@@ -13,11 +13,24 @@ namespace host_window {
 
 SDL_Window *g_window = nullptr;
 
+// Windowed and scripted input use the same keyboard profile and log policy.
+void initialize_bindings() {
+    const auto pad_log = ps2::os::env("PS2_PAD_LOG");
+    g_pad_log = !pad_log.empty() && pad_log != "0";
+    g_keys_path = ps2::os::env("PS2_KEYS");
+    if (g_keys_path.empty()) g_keys_path = ps2::os::utf8(ps2::os::path(ps2::g_options.user_data_dir) / "keys.ini");
+    if (const std::string word = ps2::os::env("PS2_LOOK"); !word.empty()) {
+        for (int i = 0; i < keymap::kLookCount; ++i)
+            if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;
+        if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges or 0 to 5, ignored\n", word.c_str());
+    }
+    load_keys();
+}
+
 static bool initialize_desktop(bool (*prepare_resources)(const char *) = nullptr,
                                void (*prepare_input)() = nullptr) {
-    const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG");
+    const std::string script = ps2::os::env("PS2_PAD_SCRIPT");
     configure_audio_notices();
-    g_pad_log = !pad_log.empty() && pad_log != "0";
     if (!script.empty()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 #ifdef _WIN32
     SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
@@ -36,15 +49,8 @@ static bool initialize_desktop(bool (*prepare_resources)(const char *) = nullptr
         if (SDL_RWops *file = SDL_RWFromFile(db.c_str(), "rb")) std::fprintf(stderr, "[pad] %d button layouts from %s\n", SDL_GameControllerAddMappingsFromRW(file, 1), db.c_str());
     }
     if (!script.empty()) load_pad_script(script);
-    g_keys_path = ps2::os::env("PS2_KEYS");
-    if (g_keys_path.empty()) g_keys_path = ps2::quick_folder("keys.ini");
-    if (const std::string word = ps2::os::env("PS2_LOOK"); !word.empty()) {
-        for (int i = 0; i < keymap::kLookCount; ++i)
-            if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;
-        if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges or 0 to 5, ignored\n", word.c_str());
-    }
     if (prepare_input) prepare_input();
-    load_keys();
+    initialize_bindings();
     return true;
 }
 

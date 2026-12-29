@@ -1,5 +1,6 @@
 #include "sio2.hpp"
-#include "iop/sio2_bindings.hpp"
+#include "iop/sio2_device.hpp"
+#include "ps2/sio2_ports.hpp"
 
 #include "iop/iop_hw.hpp"
 #include "iop/iop.hpp"
@@ -43,7 +44,7 @@ struct Card {
     bool looked = false;  // the card file was looked at (once per run: a game resets the IOP several times while it boots)
     std::string file;     // path locked by the mount owner
     std::string crash_file;  // where the card goes after a crash (never over `file`)
-    os::FileLock owner,alternate;
+    os::FileLock owner;
     // Set only when the previous on-disk card has a verified or newly published backup.
     std::optional<std::chrono::steady_clock::time_point> backup_time;
     card::Image data;
@@ -115,7 +116,7 @@ void log_pad_command(int port, std::uint8_t cmd, const std::vector<std::uint8_t>
 
 void controller(int port, std::size_t at, std::uint32_t out_size) {
     const auto &in = bus.in;
-    const auto &input = bindings::sample(port);
+    const auto &input = sample(port);
     if (!input.connected || in.empty() || in[0] != 0x01) {
         no_device();
         return;
@@ -155,7 +156,7 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
             if (p.motors[i] == 0x00) small = in[3 + i] & 1u;
             if (p.motors[i] == 0x01) large = in[3 + i];
         }
-        bindings::drive_motors(port, small != 0, large);
+        drive_motors(port, small != 0, large);
         break;
     }
     case 0x43:
@@ -186,7 +187,7 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
         break;
     case 0x4D:
         for (std::size_t i = 0; i < 6 && 3 + i < in.size(); ++i) p.motors[i] = in[3 + i];
-        bindings::drive_motors(port, false, 0);
+        drive_motors(port, false, 0);
         break;
     case 0x4F:
         if (in.size() > 5) std::copy_n(in.data() + 3, 3, p.poll_mask);
@@ -221,10 +222,12 @@ bool exists(const std::string &file) {
 }
 
 
+enum class CardFile { missing, empty, good, unusable, damaged };
+
 // Reads a card file into `data` only when it is a whole card: 16384 pages of 512 bytes data + 16 bytes spare (ECC), 8650752 bytes,
 // that passes card_problem; `why` says what is wrong otherwise. unusable: the file cannot be read at all (a folder, a file another
 // program holds open). damaged: it was read, but is the wrong size (a raw image without the spare bytes, a bigger card, a file cut
-// short) or its pages do not fit their ECC; a damaged file of the right size is still put into `data`, for a copy. empty: 0 bytes.
+// short) or its pages do not fit their ECC. empty: 0 bytes.
 CardFile read_card_file(const std::string &file, std::vector<std::uint8_t> &data, std::string &why) {
     namespace fs = std::filesystem;
     const fs::path p = os::path(file);
@@ -258,8 +261,9 @@ CardFile read_card_file(const std::string &file, std::vector<std::uint8_t> &data
         return CardFile::unusable;
     }
     why = card_problem(got.data(), got.size());
+    if (!why.empty()) return CardFile::damaged;
     data.swap(got);
-    return why.empty() ? CardFile::good : CardFile::damaged;
+    return CardFile::good;
 }
 
 // ---- backups ----
@@ -414,75 +418,85 @@ bool restore_backup(const std::string &named, bool empty, std::vector<std::uint8
     return false;
 }
 
-} // namespace
-
-std::string CardMount::sibling(const char *tag) const { return beside(file,tag); }
-
-bool CardMount::open(const std::string &named,bool no_links) {
-    bool busy=false;
-    if(!owner.take(named+".lock",busy,why,no_links)) {
-        std::fprintf(stderr,"[mc] cannot lock %s (%s); no card is mounted\n",named.c_str(),
-                     busy ? "already in use" : why.c_str());
-        return false;
+// Even a dangling recovery link or unreadable directory is evidence against a clean install. Leave all such files to the
+// existing recovery workflow. Our own abandoned staging names can be ignored, but are never reused or removed on startup.
+bool no_card_history(const std::filesystem::path &card) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    for (fs::directory_iterator it(card.parent_path(), error), end; !error && it != end; it.increment(error)) {
+        std::string name = os::utf8(it->path().filename());
+#ifdef _WIN32
+        for (char &c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+#endif
+        if (name.starts_with("card.") && name != "card.ps2.lock" && !name.starts_with("card.ps2.pc-init-")) return false;
     }
-    file=named;
-    status=read_card_file(file,data,why);
-    const bool lost=status==CardFile::empty && !list_backups(file).empty();
-    if(status==CardFile::damaged || lost) {
-        if(restore_backup(file,lost,data))status=CardFile::good;
-        else if(lost) {
-            why="empty file";
-            status=CardFile::empty_with_backups;
-        }
-    }
-    return true;
+    return !error;
 }
-
-bool CardMount::preserve_damaged() {
-    if(status!=CardFile::damaged || data.size()!=kCardBytes)return false;
-    const auto aside=keep_damaged(file,why);
-    if(aside.empty()) {
-        std::fprintf(stderr,"[mc] cannot preserve the damaged card (%s); no card is mounted\n",why.c_str());
-        return false;
-    }
-    std::fprintf(stderr,"[mc] using the damaged card as is; the original is kept as %s.\n",aside.c_str());
-    verified=false;
-    return true;
-}
-
-bool CardMount::open_alternate(const std::string &path) {
-    bool busy=false;
-    if(!alternate.take(path+".lock",busy,why)) {
-        std::fprintf(stderr,"[mc] cannot lock alternate card; no card is mounted: %s\n",path.c_str());
-        return false;
-    }
-    file=path;
-    data.clear();
-    status=read_card_file(file,data,why);
-    if(status==CardFile::unusable || status==CardFile::damaged) {
-        std::fprintf(stderr,"[mc] cannot mount %s (%s); nothing is written\n",file.c_str(),why.c_str());
-        return false;
-    }
-    return true;
-}
-
-namespace {
 
 void load_card() {
     Card &c = g_card;
     std::lock_guard hold(c.lock);
-    if(c.present || c.looked || g_options.memcard_path.empty())return;
-    c.looked=true;
-    CardMount mount(c.owner,c.alternate);
-    if(!bindings::mount_card(mount,g_options.memcard_path))return;
-    c.file=std::move(mount.file);
+    const auto &named = g_options.memcard_path;
+    if (c.present || c.looked || named.empty()) return;
+    c.looked = true;
+
+    const auto &profile = g_options.user_data_dir;
+    const auto target = os::path(named);
+    const bool is_default = !profile.empty() && target.is_absolute() &&
+                            target == os::path(profile) / "card.ps2";
+    if (is_default && (!os::path_without_links(target) || !os::path_without_links(os::path(named + ".lock")))) {
+        std::fprintf(stderr, "[mc] default card or lock path cannot be used safely; no card is mounted: %s\n", named.c_str());
+        return;
+    }
+    bool busy = false;
+    std::string why;
+    if (!c.owner.take(named + ".lock", busy, why, is_default)) {
+        std::fprintf(stderr, "[mc] cannot lock %s (%s); no card is mounted\n", named.c_str(),
+                     busy ? "already in use" : why.c_str());
+        return;
+    }
+    // A previous recovery file may contain independent progress. Never
+    // redirect writes to it when the requested image fails admission.
+    const auto fresh = beside(named, "fresh");
+    if (exists(fresh))
+        std::fprintf(stderr, "[mc] note: %s holds saves separate from %s.\n", fresh.c_str(), named.c_str());
+
+    std::vector<std::uint8_t> data;
+    auto status = read_card_file(named, data, why);
+    if (status == CardFile::unusable) {
+        std::fprintf(stderr, "[mc] cannot read %s (%s); no card is mounted\n", named.c_str(), why.c_str());
+        return;
+    }
+    const bool lost = status == CardFile::empty && !list_backups(named).empty();
+    if (status == CardFile::damaged || lost) {
+        if (!restore_backup(named, lost, data)) {
+            std::fprintf(stderr, "[mc] damaged card %s (%s) could not be restored; no card is mounted\n",
+                         named.c_str(), lost ? "empty file" : why.c_str());
+            return;
+        }
+        status = CardFile::good;
+    }
+    if (is_default && status == CardFile::missing) {
+        if (!os::path_without_links(target) || !no_card_history(target)) {
+            std::fprintf(stderr, "[mc] default card is missing, but its path or neighboring card files need attention; no card is created: %s\n", named.c_str());
+            return;
+        }
+        data = card::formatted_card();
+        if (!os::create_file_once(target, data.data(), data.size(), why)) {
+            std::fprintf(stderr, "[mc] cannot safely create the default card; no card is mounted: %s (%s)\n", named.c_str(), why.c_str());
+            return;
+        }
+        status = CardFile::good;
+        std::fprintf(stderr, "[mc] created an empty formatted card: %s\n", named.c_str());
+    }
+    c.file = named;
     c.crash_file = beside(c.file, "crash");
     if (exists(c.crash_file))
         std::fprintf(stderr, "[mc] note: %s holds the card as it was when the program crashed on an earlier run; %s is the last card written normally.\n",
                      c.crash_file.c_str(), c.file.c_str());
-    const bool blank=mount.status==CardFile::missing || mount.status==CardFile::empty;
-    if(blank)mount.data.assign(kCardBytes,0xff);
-    c.data = card::Image(std::move(mount.data),mount.verified);
+    const bool blank = status == CardFile::missing || status == CardFile::empty;
+    if (blank) data.assign(kCardBytes, 0xff);
+    c.data = card::Image(std::move(data), true);
     c.present = true;
     std::fprintf(stderr, "[mc] card in slot 1: %s%s\n", c.file.c_str(), blank ? " (new, unformatted)" : "");
 }
@@ -639,16 +653,21 @@ void run_transfer() {
 
 }
 
-void reset() {
+void soft_reset() {
+    // Reboot discards the IOP's transport state. Devices stay connected.
     bus.config.fill(0);
     bus.index = 0;
     bus.stat = 0;
     bus.in.clear();
     bus.out.clear();
+    bus.dma[0] = bus.dma[1] = Dma{};
+}
+
+void reset() {
+    soft_reset();
     bus.pads[0] = Pad{};
     bus.pads[1] = Pad{};
-    bindings::reset_ports();
-    bus.dma[0] = bus.dma[1] = Dma{};
+    for (unsigned port = 0; port < ports.size(); ++port) drive_motors(port, false, 0);
     // Reset transport registers, not the mounted image, writer or file lock.
     {
         const std::lock_guard hold(g_card.lock);
@@ -1030,10 +1049,14 @@ void arm_dma(int channel, std::uint32_t madr, std::uint32_t block_words, std::ui
 
 void state(ps2::state::Stream &s) {
     s.tag("sio2");
-    bindings::transport_state(s,bus);
+    bus.state(s);
     const std::lock_guard hold(g_card.lock);
     s.size(g_card.address);
     s.pod(g_card.term);
+    if (g_card.address > kCardBytes) throw std::runtime_error("invalid SIO2 card address");
+    // A restored packet resumes with its saved protocol and motor map.
+    // Live buttons and rumble belong to the next hardware sample.
+    if (s.loading()) neutralize_ports();
 }
 
 }

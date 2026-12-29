@@ -1,6 +1,8 @@
 #pragma once
 
 #include "controller_button_state.hpp"
+#include "ps2/sio2_ports.hpp"
+#include <optional>
 #include "window/game_controller.hpp"
 #include <algorithm>
 #include <string>
@@ -112,7 +114,10 @@ inline ControllerSample sample_controller(SDL_GameController *pad, PortGate &con
     return {true, physical};
 }
 
-inline void log_pad(int port, const auto &sample, const char *extra = "") {
+inline void log_pad(int port, const ps2::PadSample &sample) {
+    static std::optional<ps2::PadSample> last[2];
+    if (last[port] == sample) return;
+    last[port] = sample;
     const auto &[rx, ry, lx, ly] = sample.axes;
     const auto pressed = sample.buttons;
     static const char *const labels[] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
@@ -120,8 +125,8 @@ inline void log_pad(int port, const auto &sample, const char *extra = "") {
     std::string names;
     for (int i = 0; i < 16; ++i)
         if (pressed & (1u << i)) names += std::string(" ") + labels[i];
-    std::fprintf(stderr, "[pad] frame %llu port %d buttons %04X%s, left stick %u %u, right stick %u %u, l2 %u r2 %u%s\n",
+    std::fprintf(stderr, "[pad] frame %llu port %d buttons %04X%s, left stick %u %u, right stick %u %u, l2 %u r2 %u cross %u square %u\n",
                  static_cast<unsigned long long>(ps2::frames_run()), port + 1, pressed, names.empty() ? " none" : names.c_str(),
-                 lx, ly, rx, ry, pressed & (1u << 8) ? sample.l2 : 0, pressed & (1u << 9) ? sample.r2 : 0, extra);
+                 lx, ly, rx, ry, sample.pressure(10), sample.pressure(11), sample.pressure(6), sample.pressure(7));
 }
 } // namespace host_input

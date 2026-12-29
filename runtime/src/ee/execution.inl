@@ -16,8 +16,6 @@ std::string card_note(const std::filesystem::path &state_file);
 }
 
 namespace {
-constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-
 void tune_render_owner() {
     static thread_local bool tuned = false;
     if (!tuned) {
@@ -29,10 +27,24 @@ void tune_render_owner() {
 
 // What the game's controller port gets: the pad state of one port as the host tells it. The host (window thread) writes g_pad_in at any
 // time; the emulation takes it over once per frame (latch_pads), so a run is the same however the host's timing falls. The recording
-// (quick_keys.inc) notes what was taken over.
+// (quick_replay.inl) notes what was taken over.
 std::mutex g_pad_lock;
 PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
+
+// Producers and the frame latch hold g_pad_lock. Compare against the live
+// mailbox, never an SDL-side cache that cannot observe an EE reset.
+bool publish_pad_locked(int port, const PadSample &sample, bool force = false) {
+    if (!force && g_pad_in[port] == sample) return false;
+    g_pad_in[port] = sample;
+    g_pad_dirty |= 1u << port;
+    return true;
+}
+
+void neutralize_input_locked() {
+    for (auto &pad : g_pad_in) pad = PadSample{.connected = pad.connected};
+    g_pad_dirty = 3;
+}
 
 void set_axis_locked(int port, int axis, std::uint8_t value) {
     auto &previous = g_pad_in[port].axes[axis];
@@ -210,7 +222,7 @@ void publish_vblank() {
     if constexpr (requires { Hooks::frame_output(); }) Hooks::frame_output();
     hw::vblank_start();
     iop::vblank(true);
-    schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
+    schedule(hw::kEventIopVblankEnd, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
     kernel::on_vblank_start();
     if constexpr (requires { Hooks::publish_cadence(); }) Hooks::publish_cadence();
     if (!halted()) ee::finish_frame(g_frames, g_options.max_frames, replay_status() == 0, Hooks{}, halt);
@@ -275,6 +287,7 @@ void schedule(int event, std::uint64_t at, std::function<void()> action) {
     g_events.schedule(event, at, std::move(action));
 }
 
+void cancel_event(int event) { g_events.cancel(event); }
 std::uint64_t scheduled_at(int event) { return g_events.scheduled_at(event); }
 
 void halt(const std::string &reason) {
@@ -310,7 +323,7 @@ std::uint64_t frames_run() { return g_observed_frame.load(std::memory_order_rela
 namespace {
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
-    if (id == hw::kEventVblankEnd + 100) return [] { iop::vblank(false); };
+    if (id == hw::kEventIopVblankEnd) return [] { iop::vblank(false); };
     if (id >= hw::kEventCount) return kernel::alarm_action(id - hw::kEventCount);
     return hw::event_action(id, at);
 }

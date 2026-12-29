@@ -563,6 +563,7 @@ inline int configure(Launch &launch, const std::string &user_dir, const char *ar
         std::fprintf(stderr, "[user-data] not a directory: %s\n", ps2::os::utf8(data_dir).c_str());
         return 1;
     }
+    launch.machine.user_data_dir = ps2::os::utf8(data_dir);
     if (!launch.options.apply_timing(data_dir, launch.window, launch.machine.max_frames, capture)) return usage();
     install_card_handlers();
     start_log(data_dir / "logs", launch.window, finish);

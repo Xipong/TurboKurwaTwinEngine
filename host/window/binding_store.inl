@@ -67,7 +67,7 @@ static bool load_bindings(bool create_if_missing) {
     remember_keys_time();
     std::fprintf(stderr, "[keys] %s: %s%zu problem%s\n", g_keys_path.c_str(), have ? "read, " : "defaults, ", problems.size(),
                  problems.size() == 1 ? "" : "s");
-    refresh_binding_cursor();
+    refresh_cursor();
     return true;
 }
 

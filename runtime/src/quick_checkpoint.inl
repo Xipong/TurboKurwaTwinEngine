@@ -60,7 +60,7 @@ LoadResult restore_quick_state(MachineCheckpoint layout, const std::vector<std::
         return LoadResult::failed;
     }
     try {
-        MachineCheckpoint::prepare_file_load();
+        prepare_file_load();
     } catch (const std::exception &error) {
         why = error.what();
         return LoadResult::failed;

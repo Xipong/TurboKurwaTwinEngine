@@ -1,4 +1,5 @@
 #include "ps2/vif_unit.hpp"
+#include "ps2/state_stream.hpp"
 
 using namespace ps2::vif;
 
@@ -37,4 +38,23 @@ int main() {
     u.stalled = true;
     u.pending.resize(17);
     if (!fifo_full(u,0) || fifo_full(u,1)) return 8;
+
+    // A held MSCAL belongs to the stream being saved. A load must neither
+    // lose that command nor inherit one from the replaced machine.
+    for (bool held : {false, true}) {
+        Unit source;
+        source.vu_pending = held;
+        source.vu_addr = 0x120;
+        source.pending = {0x30000000u, 42};
+        ps2::state::Writer saved;
+        serialize_unit(saved, source);
+        Unit restored;
+        restored.vu_pending = !held;
+        restored.vu_addr = 0x80;
+        ps2::state::Reader reader(saved.out.data(), saved.out.size());
+        serialize_unit(reader, restored);
+        reader.require_end();
+        if (restored.vu_pending != held || (held && restored.vu_addr != source.vu_addr)
+            || restored.pending != source.pending) return 9;
+    }
 }

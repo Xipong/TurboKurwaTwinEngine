@@ -16,7 +16,7 @@ inline int usage(const char *program, const char *specific) {
         "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
         "              [--press frame:button[+button][:frames]]... [--axis frame:axis:value[:frames]]...\n"
         "              [--window] [--fullscreen] [--classic | --widescreen]\n"
-        "              [--save-state frame:file] [--load-state file|newest] [--rtc seconds]\n"
+        "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--rtc seconds]\n"
         "              [--record file] [--no-record] [--replay file [--replay-continue]]\n"
         "              %s\n%s", program, specific, host_options::usage);
     return 2;
@@ -57,6 +57,10 @@ struct Launch {
             else if (a == "--classic") machine.widescreen = false;
             else if (a == "--trace-io") machine.trace_io = true;
             else if (a == "--trace-threads") machine.trace_threads = true;
+            else if (a == "--quick-dir" && i + 1 < argc) {
+                if (!machine.quick_dir.empty() || !argv[i+1][0]) return false;
+                machine.quick_dir = argv[++i];
+            }
             else if (a == "--memcard" && i + 1 < argc) machine.memcard_path = argv[++i];
             else if (a == "--trace-iop") machine.trace_iop_modules = true;
             else if (a == "--trace-iop-hle") machine.trace_iop_hle = true;

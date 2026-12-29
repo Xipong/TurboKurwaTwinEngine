@@ -104,37 +104,24 @@ void retry_bind(std::uint32_t client, std::uint32_t server) {
     }
 }
 
+// Both SIFMAN and SIFCMD complete the copy in the submitting call. The
+// callback runs in interrupt context at the next unmasked IOP dispatch.
+void queue_dma_callback(std::uint32_t callback, std::uint32_t data) {
+    if (callback)
+        iop::kernel::schedule(iop::kernel::now(), iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
+}
+
 void install_iop_side() {
     iop::kernel::register_job(iop::kernel::kJobSifDmaCallback, [](const iop::kernel::Job &j) { iop::kernel::call_guest(j.a, j.b); });
-    iop::kernel::register_job(iop::kernel::kJobSifBindRetry, [](const iop::kernel::Job &j) {
-        // Only a restored retry without a saved deadline may recreate a bind.
-        // A stale event in a live session must not resurrect a finished call.
-        if (j.c)
-            g_iop_binds.try_emplace(j.a, IopBind{j.b, iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindTimeoutUsec), true});
-        retry_bind(j.a, j.b);
-    });
-    if constexpr (kTiming.reply_usec) {
-        iop::kernel::register_job(iop::kernel::kJobSifReply, [](const iop::kernel::Job &) {
-            if (g_hle_replies.empty()) return;
-            const Call c = g_hle_replies.front();
-            g_hle_replies.pop_front();
-            reply_call(c);
-        });
-    }
+    iop::kernel::register_job(iop::kernel::kJobSifBindRetry, [](const iop::kernel::Job &j) { retry_bind(j.a, j.b); });
     g_loop_stub = iop::kernel::hle_stub(rpc_loop);
     g_finish_stub = iop::kernel::hle_stub(rpc_finish);
-    if constexpr (kSifLibraryVersion) {
-        g_exec_stub = iop::kernel::hle_stub(exec_finish);
-        g_boot_loop_stub = g_loop_stub;
-        g_stubs_shifted = false;
-    } else {
-        iop::kernel::kernel_alloc(8);  // preserve the packet addresses of the resident RPC library
-    }
+    g_exec_stub = iop::kernel::hle_stub(exec_finish);
     // The EE sends completion DMA to the request packet's pkt_addr. It must
     // never alias the caller's SifRpcClientData_t, whose buf field lives at +20.
     g_packets.base = iop::kernel::kernel_alloc(kIopRpcPacketCount * kIopRpcPacketSize);
 
-    if constexpr (kSifLibraryVersion) iop::kernel::register_hle_library("sifman", kSifLibraryVersion);
+    iop::kernel::register_hle_library("sifman", 0x0101);
     def("sifman", 4, "sceSifDma2Init", fixed_result<0>);
     def("sifman", 5, "sceSifInit", fixed_result<0>);
     def("sifman", 6, "sceSifSetDChain", fixed_result<0>);
@@ -166,28 +153,26 @@ void install_iop_side() {
             }
         }
         c.r[2] = g_iop_dma_id++;
-        if (callback) iop::kernel::schedule(iop::kernel::now() + kTiming.callback_cycles, iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
+        queue_dma_callback(callback, data);
         if (interrupt) pump();
     };
     def("sifman", 7, "sceSifSetDma", [](iop::Cpu &c) { set_dma(c, 0, 0); });
-    def("sifman", 8, "sceSifDmaStat", [](iop::Cpu &c) { c.r[2] = static_cast<std::uint32_t>(-1); });
+    def("sifman", 8, "sceSifDmaStat", [](iop::Cpu &c) { c.r[2] = static_cast<std::uint32_t>(dma_stat(arg(c, 0))); });
     def("sifman", 29, "sceSifCheckInit", fixed_result<1>);
     def("sifman", 32, "sceSifSetDmaIntr", [](iop::Cpu &c) { set_dma(c, arg(c, 2), arg(c, 3)); });
-    def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = smflag(); });
+    def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = g_smflag; });
     def("sifman", 24, "sceSifSetSMFlag", [](iop::Cpu &c) { g_smflag |= arg(c, 0); c.r[2] = 0; });
 
-    if constexpr (kSifLibraryVersion) {
-        iop::kernel::register_hle_library("sifcmd", kSifLibraryVersion);
-        def("sifcmd", 4, "sceSifInitCmd", [](iop::Cpu &c) { c.r[2] = 0; });
-        def("sifcmd", 6, "sceSifGetSreg", [](iop::Cpu &c) { c.r[2] = g_sreg[arg(c, 0) & 31u]; });
-        def("sifcmd", 7, "sceSifSetSreg", [](iop::Cpu &c) { g_sreg[arg(c, 0) & 31u] = arg(c, 1); c.r[2] = 0; });
-        def("sifcmd", 8, "sceSifSetCmdBuffer", [](iop::Cpu &c) { c.r[2] = 0; });
-        def("sifcmd", 10, "sceSifAddCmdHandler", [](iop::Cpu &c) {
-            g_cmd_handlers[arg(c, 0)] = CmdHandler{arg(c, 1), arg(c, 2)};
-            c.r[2] = 0;
-        });
-        def("sifcmd", 11, "sceSifRemoveCmdHandler", [](iop::Cpu &c) { g_cmd_handlers.erase(arg(c, 0)); c.r[2] = 0; });
-    }
+    iop::kernel::register_hle_library("sifcmd", 0x0101);
+    def("sifcmd", 4, "sceSifInitCmd", [](iop::Cpu &c) { c.r[2] = 0; });
+    def("sifcmd", 6, "sceSifGetSreg", [](iop::Cpu &c) { c.r[2] = g_sreg[arg(c, 0) & 31u]; });
+    def("sifcmd", 7, "sceSifSetSreg", [](iop::Cpu &c) { g_sreg[arg(c, 0) & 31u] = arg(c, 1); c.r[2] = 0; });
+    def("sifcmd", 8, "sceSifSetCmdBuffer", [](iop::Cpu &c) { c.r[2] = 0; });
+    def("sifcmd", 10, "sceSifAddCmdHandler", [](iop::Cpu &c) {
+        g_cmd_handlers[arg(c, 0)] = CmdHandler{arg(c, 1), arg(c, 2)};
+        c.r[2] = 0;
+    });
+    def("sifcmd", 11, "sceSifRemoveCmdHandler", [](iop::Cpu &c) { g_cmd_handlers.erase(arg(c, 0)); c.r[2] = 0; });
     static constexpr auto send_cmd = [](iop::Cpu &c) {
         const std::uint32_t cid = arg(c, 0), packet = arg(c, 1);
         const std::uint32_t src = arg(c, 3), dst = arg(c, 4), extra = arg(c, 5);
@@ -207,7 +192,7 @@ void install_iop_side() {
         c.r[2] = 1;
     };
     def("sifcmd", 12, "sceSifSendCmd", send_cmd);
-    if constexpr (kSifLibraryVersion) def("sifcmd", 13, "isceSifSendCmd", send_cmd);
+    def("sifcmd", 13, "isceSifSendCmd", send_cmd);
     def("sifcmd", 14, "sceSifInitRpc", fixed_result<0>);
     def("sifcmd", 15, "sceSifBindRpc", [](iop::Cpu &c) {
         const std::uint32_t client = arg(c, 0), server = arg(c, 1), mode = arg(c, 2);
@@ -297,7 +282,7 @@ void install_iop_side() {
         if (auto *host = active_host(id)) host->active = false;
         if (iop::kernel::g_trace_modules) std::fprintf(stderr, "[sif] server 0x%08X registered (func 0x%08X buf 0x%08X)\n", id, s.func, s.buf);
         complete_pending_bind(id);
-        on_registered(id);
+        ps2::kernel::wake_sif_server(id);
         c.r[2] = 0;
     });
     def("sifcmd", 19, "sceSifSetRpcQueue", [](iop::Cpu &c) {
@@ -311,26 +296,24 @@ void install_iop_side() {
         g_queue_threads[qd] = static_cast<int>(thread_id);
         c.r[2] = 0;
     });
-    if constexpr (kSifLibraryVersion) {
-        // A server with its own event loop takes a request by handle
-        // and returns to the caller of sceSifExecRequest.
-        def("sifcmd", 20, "sceSifGetNextRequest", [](iop::Cpu &c) {
-            auto &queue = g_requests[arg(c, 0)];
-            if (queue.empty()) { c.r[2] = 0; return; }
-            const std::uint32_t handle = 0x00100000u + 0x40u * ++g_next_handle;
-            g_taken[handle] = std::move(queue.front());
-            queue.pop_front();
-            c.r[2] = handle;
-        });
-        def("sifcmd", 21, "sceSifExecRequest", [](iop::Cpu &c) {
-            iop::kernel::Thread *t = iop::kernel::current();
-            const auto it = g_taken.find(arg(c, 0));
-            if (!t || it == g_taken.end()) { c.r[2] = 0; return; }
-            const Request request = std::move(it->second);
-            g_taken.erase(it);
-            start_request(c, *t, request, g_exec_stub);
-        });
-    }
+    // A server with its own event loop takes a request by handle
+    // and returns to the caller of sceSifExecRequest.
+    def("sifcmd", 20, "sceSifGetNextRequest", [](iop::Cpu &c) {
+        auto &queue = g_requests[arg(c, 0)];
+        if (queue.empty()) { c.r[2] = 0; return; }
+        const std::uint32_t handle = 0x00100000u + 0x40u * ++g_next_handle;
+        g_taken[handle] = std::move(queue.front());
+        queue.pop_front();
+        c.r[2] = handle;
+    });
+    def("sifcmd", 21, "sceSifExecRequest", [](iop::Cpu &c) {
+        iop::kernel::Thread *t = iop::kernel::current();
+        const auto it = g_taken.find(arg(c, 0));
+        if (!t || it == g_taken.end()) { c.r[2] = 0; return; }
+        const Request request = std::move(it->second);
+        g_taken.erase(it);
+        start_request(c, *t, request, g_exec_stub);
+    });
     def("sifcmd", 22, "sceSifRpcLoop", [](iop::Cpu &c) {
         iop::kernel::Thread *t = iop::kernel::current();
         if (t) t->rpc_queue = arg(c, 0);
@@ -348,17 +331,11 @@ void install_iop_side() {
         c.r[2] = 0;
     });
     def("sifcmd", 25, "sceSifRemoveRpcQueue", [](iop::Cpu &c) { g_queue_threads.erase(arg(c, 0)); c.r[2] = 0; });
-    if constexpr (kSifLibraryVersion) {
-        auto send_cmd_intr = [](iop::Cpu &c) {
-            const std::uint32_t callback = arg(c, 6), data = arg(c, 7);
-            send_cmd(c);
-            // PADMAN waits on a semaphore signalled by this DMA completion before
-            // it starts another poll. Use the same deferred interrupt-context job
-            // as sceSifSetDmaIntr; the packet and its extra data are already copied.
-            if (c.r[2] && callback)
-                iop::kernel::schedule(iop::kernel::now() + kTiming.callback_cycles, iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
-        };
-        def("sifcmd", 28, "sceSifSendCmdIntr", send_cmd_intr);
-        def("sifcmd", 29, "isceSifSendCmdIntr", send_cmd_intr);
-    }
+    auto send_cmd_intr = [](iop::Cpu &c) {
+        const std::uint32_t callback = arg(c, 6), data = arg(c, 7);
+        send_cmd(c);
+        if (c.r[2]) queue_dma_callback(callback, data);
+    };
+    def("sifcmd", 28, "sceSifSendCmdIntr", send_cmd_intr);
+    def("sifcmd", 29, "isceSifSendCmdIntr", send_cmd_intr);
 }

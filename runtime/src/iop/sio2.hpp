@@ -18,6 +18,7 @@ namespace ps2::iop::sio2 {
 void state(ps2::state::Stream &s);
 
 void reset();
+void soft_reset();
 std::uint32_t read(std::uint32_t a);
 void write(std::uint32_t a, std::uint32_t v);
 void arm_dma(int channel, std::uint32_t madr, std::uint32_t block_words, std::uint32_t blocks);

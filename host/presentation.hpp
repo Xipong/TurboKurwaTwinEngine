@@ -16,7 +16,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#include "ps2/at1_session_timing.hpp"
+#include "ps2/at1_hitch_history.hpp"
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
@@ -45,15 +45,31 @@ inline thread_local SourceStamp source_stamp;
 // must not let graphics queue latency become part of the animation clock.
 template<class Token>
 ps2::scene_source::SourceFrame<Token> source_frame(std::uint64_t token, std::uint32_t epoch,
-                                                  std::int64_t game_ns, bool pal) noexcept {
+                                                  std::int64_t game_ns, bool pal, Clock::time_point ready = Clock::now()) noexcept {
     using namespace std::chrono;
     const auto &stamp = source_stamp;
     const bool paced = stamp.token == token && stamp.period > Clock::duration::zero();
-    const auto edge = paced && stamp.deadline != Clock::time_point{} ? stamp.deadline : Clock::now();
+    const auto edge = paced && stamp.deadline != Clock::time_point{} ? stamp.deadline : ready;
     const auto period = paced ? duration_cast<nanoseconds>(stamp.period)
                               : nanoseconds(host_simulation::Clock::period(1'000'000'000, pal));
     return {static_cast<Token>(token), epoch, game_ns,
-            duration_cast<nanoseconds>(edge.time_since_epoch()).count(), period.count()};
+            duration_cast<nanoseconds>(edge.time_since_epoch()).count(), period.count(),
+            duration_cast<nanoseconds>(ready.time_since_epoch()).count()};
+}
+
+// Carry the real EE timestamp through FIFO handoff, even if a different
+// thread owns presentation and the source has been waiting behind GPU work.
+template<class Token>
+ps2::session_timing::SourceReceipt ready_receipt(const ps2::scene_source::SourceFrame<Token> &frame) {
+    if (frame.ready_ns <= 0) return {};
+    const auto at = Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+        std::chrono::nanoseconds(frame.ready_ns)));
+    return ps2::session_timing::session.ready(frame.token, frame.epoch, at);
+}
+
+inline void source_published(std::uint64_t token, std::uint32_t epoch) {
+    ps2::session_timing::session.published(token, epoch);
+    ps2::hitch_history::observe(ps2::hitch_history::Counter::source_publish, token);
 }
 
 inline bool parse_limit(const char *text, int &fps) {

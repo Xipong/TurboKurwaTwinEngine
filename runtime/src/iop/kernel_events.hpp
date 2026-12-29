@@ -4,7 +4,6 @@
 #include "ps2/state_stream.hpp"
 
 #include <algorithm>
-#include <span>
 #include <stdexcept>
 
 namespace ps2::iop::kernel {
@@ -16,54 +15,17 @@ struct Event {
     bool hardware() const { return job.kind == kJobSpuTick || job.kind == kJobDmaDone; }
 };
 
-// Job ordinals belong to the save format. Translation is confined to this
-// boundary, so every device schedules and consumes the same in-memory jobs.
+// Hardware must remain runnable even if a soft job is masked on restore.
+// Store each heap in place, including the original insertion sequence.
 class ScheduledJobs : public EventQueue<Event> {
 public:
-    void state(ps2::state::Stream &s, std::span<const JobKind> ids, bool chronological,
-               const JobHandler (&handlers)[kJobCount]) {
-        // Layouts without a bind ordinal store retries as a tagged reply.
-        // Translate only here. The live scheduler always has separate jobs.
-        const bool shared_reply = std::find(ids.begin(), ids.end(), kJobSifBindRetry) == ids.end();
-        constexpr std::uint32_t bind_tag = 1;
-        auto transfer = [&](Event &event) {
-            Job wire = event.job;
-            if (s.saving()) {
-                if (shared_reply && wire.kind == kJobSifBindRetry)
-                    wire = Job{kJobSifReply, bind_tag, wire.a, wire.b};
-                const auto id = std::find(ids.begin(), ids.end(), wire.kind);
-                if (id == ids.end()) throw std::runtime_error("unrepresentable scheduled IOP job");
-                wire.kind = static_cast<std::uint32_t>(id - ids.begin());
-            }
-            s.fields(event.at, event.seq, wire);
-            if (s.loading()) {
-                if (wire.kind >= ids.size()) throw std::runtime_error("invalid scheduled IOP ordinal");
-                wire.kind = ids[wire.kind];
-                if (shared_reply && wire.kind == kJobSifReply && wire.a == bind_tag)
-                    wire = Job{kJobSifBindRetry, wire.b, wire.c, 1}; // deadline omitted from checkpoint
-                if (wire.kind >= kJobCount || !handlers[wire.kind])
-                    throw std::runtime_error("invalid scheduled IOP job");
-                event.job = wire;
-            }
-        };
-        if (chronological) {
-            Heap events;
-            if (s.saving()) {
-                auto pending = *this;
-                while (pending.next()) events.push_back(pending.pop());
-            }
-            s.vec(events, transfer);
-            if (s.loading()) {
-                clear();
-                for (auto event : events) push(event);
-            }
-            return;
-        }
-        // Keep the actual heaps and tie breakers, including on rollback.
+    void state(ps2::state::Stream &s, const JobHandler (&handlers)[kJobCount]) {
         for (Heap *heap : {&hardware_, &software_}) {
             s.vec(*heap, [&](Event &event) {
-                transfer(event);
-                if (s.loading() && &heap_for(event) != heap)
+                s.fields(event.at, event.seq, event.job);
+                if (event.job.kind >= kJobCount || !handlers[event.job.kind])
+                    throw std::runtime_error("invalid scheduled IOP job");
+                if (&heap_for(event) != heap)
                     throw std::runtime_error("invalid scheduled IOP queue");
             });
             if (s.loading() && !std::is_heap(heap->begin(), heap->end(), Later{}))

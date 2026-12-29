@@ -1,5 +1,7 @@
 // A media adapter resolves a disc file and supplies the console's ROM
 // territory. Cursor, ROM bytes and transfer publication share one path.
+#include "iop/io.hpp"
+#include "iop/io_media.hpp"
 #include "disc/transfer.hpp"
 #include "iop/file_cursor.hpp"
 #include "iop/kernel.hpp"
@@ -20,12 +22,14 @@ constexpr int kBadFd = -9;
 constexpr int kTooMany = -24;
 
 struct File : FileCursor {
+    std::string name;
     DiscFile source;
     std::uint32_t size = 0;
     bool in_memory = false;
     decltype(rom_version('J')) version{};
 
     bool bind(const std::string &path) {
+        name = path;
         in_memory = path == romver_name;
         if (!in_memory) return source.bind(path, size);
         version = rom_version(rom_region());
@@ -142,6 +146,31 @@ void reset() {
     g_devices.clear();
 }
 
+void state(ps2::state::Stream &s) {
+    s.tag("files");
+    const auto count = s.count(g_devices.size(), kMaxDevices);
+    std::vector<Device> devices;
+    if (s.loading()) devices.resize(count);
+    for (auto &device : s.loading() ? devices : g_devices) {
+        s.str(device.name, 256);
+        s.pod(device.address);
+    }
+    s.keyed_map(g_files, [&s](int fd, File &f) {
+        auto path = f.name;
+        s.str(path, max_path);
+        auto size = f.size;
+        s.fields(size, f.position);
+        if (s.loading()) {
+            f.validate(fd, size);
+            if (path != romver_name && device_of(path) != "cdrom")
+                throw std::runtime_error("invalid checkpoint file name");
+            if (!f.bind(path) || f.size != size)
+                throw std::runtime_error("checkpoint file missing or changed");
+        }
+    }, kFileLimit - kFirstFile);
+    if (s.loading()) g_devices.swap(devices);
+}
+
 }
 
 namespace ps2::iop {
@@ -181,7 +210,7 @@ std::uint32_t g_added_boot = 0, g_deleted_boot = 0;    // where this boot made t
 
 void install_io() {
     io::reset();
-    if constexpr (io::dynamic_drivers) register_hle_library("ioman", 0x0104);
+    register_hle_library("ioman", 0x0104);
     def("ioman", 4, "open", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::open(ram_string(arg(c, 0)), arg(c, 1))); });
     def("ioman", 5, "close", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::close(static_cast<int>(arg(c, 0)))); });
     def("ioman", 6, "read", [](Cpu &c) {
@@ -190,14 +219,14 @@ void install_io() {
         if (size > kRamSize) { bad_span("ioman read", arg(c, 1), size, "cut to 2 MiB"); size = kRamSize; }
         c.r[2] = static_cast<std::uint32_t>(io::read_to_iop(static_cast<int>(arg(c, 0)), arg(c, 1), size));
     });
-    if constexpr (io::dynamic_drivers) def("ioman", 7, "write", [](Cpu &c) {
+    def("ioman", 7, "write", [](Cpu &c) {
         if (arg(c, 0) == 1 || arg(c, 0) == 2) std::fprintf(stderr, "[iop-tty] %s", ram_string(arg(c, 1), arg(c, 2)).c_str());
         c.r[2] = static_cast<std::uint32_t>(io::write(static_cast<int>(arg(c, 0)), nullptr, arg(c, 2)));
     });
     def("ioman", 8, "lseek", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(io::seek(static_cast<int>(arg(c, 0)), static_cast<std::int32_t>(arg(c, 1)), static_cast<int>(arg(c, 2))));
     });
-    if constexpr (io::dynamic_drivers) def("ioman", 16, "getstat", [](Cpu &c) {
+    def("ioman", 16, "getstat", [](Cpu &c) {
         std::uint32_t mode = 0, size = 0;
         if (!io::stat(ram_string(arg(c, 0)), mode, size)) { c.r[2] = static_cast<std::uint32_t>(-2); return; }
         const std::uint32_t p = arg(c, 1);
@@ -228,7 +257,6 @@ void install_io() {
         io::g_devices.erase(it);
         c.r[2] = 0;
     });
-    if constexpr (!io::dynamic_drivers) return;
     // Unsupported IOMAN operations return the device error instead of
     // accidentally reporting success to guest code.
     struct Missing { std::uint32_t index; const char *name; bool path; };

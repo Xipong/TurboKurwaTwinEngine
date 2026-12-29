@@ -1,5 +1,6 @@
 #include "controller_button_state.hpp"
 #include "input/key_layout.hpp"
+#include "input/client_viewport.hpp"
 
 int main() {
     host_input::ControllerButtons pad;
@@ -52,5 +53,16 @@ int main() {
     if (keymap::pad_buttons(keys.resolve(state))) return 18;
     state.reset();
     if (keys.resolve(state).any()) return 19;
+    // At 125% DPI a second fit of the logical client admits the black
+    // column at x=109 and loses the last drawable column at x=961.
+    desktop_input::InputViewport view;
+    const auto fit = [](int w, int h, bool wide) { return ps2::native_video::fit(w, h, wide); };
+    constexpr desktop_input::WindowGeometry scaled{1071, 639, 1339, 799};
+    if (!view.update(scaled, false, true, fit)) return 20;
+    if (view.contains(109, 0) || !view.contains(110, 0) || !view.contains(961, 638) || view.contains(962, 638)) return 21;
+    if (view.update(scaled, false, true, fit) || view.revision != 1) return 22;
+    if (!view.update(scaled, false, false, fit) || view.revision != 2) return 23;
+    if (!view.update({1071, 639, 1071, 639}, false, true, fit) || !view.contains(109, 0) || view.contains(961, 0)) return 24;
+    if (!view.update({}, false, true, fit) || view.contains(0, 0)) return 25;
     return 0;
 }

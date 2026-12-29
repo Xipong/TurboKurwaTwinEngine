@@ -1,11 +1,9 @@
-#pragma once
-
 // A synthetic IRX imports the CDVD status and clock commands by ordinal.
-// Some drive profiles also expose the raw clock entry point (sceCdRC).
 #include "iop_module_fixture.hpp"
 #include "ee/hw.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -16,44 +14,41 @@ namespace iop = ps2::iop;
 namespace kernel = ps2::iop::kernel;
 namespace hw = ps2::hw;
 
-inline int failed = 0;
-inline void check(bool ok, const char *message) {
+int failed = 0;
+void check(bool ok, const char *message) {
     if (!ok) { ++failed; std::fprintf(stderr, "FAIL: %s\n", message); }
 }
 
 constexpr std::uint32_t kStack = 0x18400, kParam = 0x18100, kClock = 0x18200;
 
-enum class Imports { clock, clock_and_rc };
-
-inline std::vector<std::uint8_t> module(Imports profile) {
-    iop_fixture::Imports imports[]{{0, "cdvdman", {8, 24, 50}}};
-    if (profile == Imports::clock_and_rc) imports[0].ordinals.push_back(51);
+std::vector<std::uint8_t> module() {
+    iop_fixture::Imports imports[]{{0, "cdvdman", {8, 24, 50, 51, 56, 59, 60, 61, 64}}};
     return iop_fixture::module(0xA0, 0x80, imports);
 }
 
-inline std::uint32_t g_base = 0;
-inline std::uint32_t import(std::uint32_t offset) { return iop::ram32(g_base + offset) & 0x03FFFFFFu; }
+std::uint32_t g_base = 0;
+std::uint32_t import(std::uint32_t offset) { return iop::ram32(g_base + offset) & 0x03FFFFFFu; }
 
-inline std::uint32_t call(std::uint32_t offset, std::uint32_t a0, std::uint32_t a1 = 0) {
+std::uint32_t call(std::uint32_t offset, std::uint32_t a0, std::uint32_t a1 = 0) {
     iop::Cpu c{};
     c.r[4] = a0; c.r[5] = a1; c.r[29] = kStack; c.r[31] = 0x1000;
     iop::call_hle(c, import(offset));
     return c.r[2];
 }
-inline std::uint32_t get_error() { return call(0x14, 0); }
-inline std::uint32_t read_clock(std::uint32_t at) { return call(0x1C, at); }
-inline std::uint32_t cd_sc(std::uint32_t code, std::uint32_t param = 0) { return call(0x24, code, param); }
+std::uint32_t get_error() { return call(0x14, 0); }
+std::uint32_t read_clock(std::uint32_t at) { return call(0x1C, at); }
+std::uint32_t cd_sc(std::uint32_t code, std::uint32_t param = 0) { return call(0x24, code, param); }
 
-inline std::uint32_t cd_rc(std::uint32_t at) { return call(0x2C, at); }
+std::uint32_t cd_rc(std::uint32_t at) { return call(0x2C, at); }
 
-inline std::uint8_t byte(std::uint32_t at) { return *iop::ram_ptr(at); }
-inline bool bcd_in(std::uint8_t v, unsigned lo, unsigned hi) {
+std::uint8_t byte(std::uint32_t at) { return *iop::ram_ptr(at); }
+bool bcd_in(std::uint8_t v, unsigned lo, unsigned hi) {
     if ((v & 0xF) > 9 || (v >> 4) > 9) return false;
     const unsigned n = (v >> 4) * 10 + (v & 0xF);
     return n >= lo && n <= hi;
 }
 
-inline void check_clock(std::uint32_t (*read)(std::uint32_t), const char *message) {
+void check_clock(std::uint32_t (*read)(std::uint32_t), const char *message) {
     std::memset(iop::ram_ptr(kClock), 0xEE, 8);
     check(read(kClock) == 1, message);
     check(byte(kClock + 0) == 0, "the clock's status is 0 (read fine)");
@@ -65,7 +60,7 @@ inline void check_clock(std::uint32_t (*read)(std::uint32_t), const char *messag
     check((byte(kClock + 6) & 0x80) == 0, "the month's top bit is clear");
 }
 
-inline void check_rc() {
+void check_rc() {
     check_clock(cd_rc, "sceCdRC returns 1");
     check(cd_rc(0) == 0, "a null pointer is refused (answer 0)");
 
@@ -79,19 +74,18 @@ inline void check_rc() {
     check(same, "sceCdRC and sceCdReadClock give the same bytes");
 }
 
-inline int run(Imports profile) {
+int run() {
     iop::reset();
     hw::reset();
-    const int id = iop::load_module_buffer(module(profile), "driver.irx", "");
+    const int id = iop::load_module_buffer(module(), "driver.irx", "");
     check(id > 0, "synthetic IOP module loads");
     if (id <= 0) return 1;
     g_base = kernel::modules().at(id).base;
     iop::run(8192);
-    const auto last = profile == Imports::clock_and_rc ? 0x2Cu : 0x24u;
-    for (unsigned offset = 0x14; offset <= last; offset += 8)
+    for (unsigned offset = 0x14; offset <= 0x54u; offset += 8)
         check(iop::ram32(g_base + offset) >> 26 == iop::kHleOpcode, "the imports link to HLE");
     check_clock(read_clock, "sceCdReadClock returns 1");
-    if (profile == Imports::clock_and_rc) check_rc();
+    check_rc();
 
     // sceCdSC: the last error and the stream flag (codes -1, 0, 1, 2, -2)
     iop::set_ram32(kParam, 0x7777);
@@ -119,12 +113,32 @@ inline int run(Imports profile) {
     iop::set_ram32(kParam, 0);
     check(cd_sc(0xFFFFFFF6u, kParam) == 0, "and 0 when none runs");
 
+    check(cd_sc(2) == 2, "activate stream control flag");
+    check(call(0x34, 80, 8) == 1 && call(0x3C, 1000) == 1, "start an eight-bank stream");
+    check(call(0x44, 0) == 70, "StStat excludes the reader's bank");
+    iop::set_ram32(kParam, 0xBBBB);
+    check(call(0x54, kClock, kParam) == 1 && !iop::ram32(kParam) &&
+          std::memcmp(iop::ram_ptr(kClock), "SCPH-39001", 11) == 0, "model and success status");
+    ps2::state::Writer snapshot;
+    kernel::cdvd_state(snapshot);
+    kernel::cdvdfsv_state(snapshot);
+    cd_sc(0);
+    check(call(0x4C, 0) == 1 && call(0x44, 0) == 0, "stop the later stream");
+    call(0x34, 32, 4);
+    ps2::state::Reader restore(snapshot.out.data(), snapshot.out.size());
+    kernel::cdvd_state(restore);
+    kernel::cdvdfsv_state(restore);
+    restore.require_end();
+    check(cd_sc(0xFFFFFFFFu) == 2 && call(0x44, 0) == 70, "restore stream flag, banks and active state");
+
     // A code that cdvdman does not know gives 0, and the pointer stays untouched
     iop::set_ram32(kParam, 0x1234);
     check(cd_sc(0xFFFFFF00u, kParam) == 0 && iop::ram32(kParam) == 0x1234, "an unknown code gives 0 and leaves *param");
 
     if (failed) { std::fprintf(stderr, "%d check(s) failed\n", failed); return 1; }
-    std::puts(profile == Imports::clock_and_rc ? "cdvd sceCdSC and sceCdRC: ok" : "cdvd retail clock and status: ok");
+    std::puts("cdvd status, clock and stream: ok");
     return 0;
 }
 } // namespace cdvd_clock
+
+int main() { return cdvd_clock::run(); }

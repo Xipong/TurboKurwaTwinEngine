@@ -2,6 +2,7 @@
 
 #include "surface_programs.hpp"
 #include "surface_worker.hpp"
+#include <presentation.hpp>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -102,6 +103,17 @@ public:
     }
     bool acquired(const SurfaceWorker::Acquisition &result) {
         return acquired(result.image.status,std::chrono::duration<double,std::milli>(result.elapsed).count());
+    }
+
+    // A failed acquisition belongs to exactly one render turn, even if a
+    // resize is pending. It is not a displayed image or a spent rate slot.
+    bool consume_failure(SurfaceWorker &worker,auto &&before,auto &&revoke) {
+        const auto failure=worker.take_failed_acquisition();
+        if (!failure) return false;
+        before();
+        if (acquired(*failure)) revoke();
+        host_presentation::completed(false);
+        return true;
     }
 
     // A rejected Present has consumed the lease. A terminal result belongs

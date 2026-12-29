@@ -1,4 +1,3 @@
-#pragma once
 // Adapted from exoteric33/ps2-native-recomp 82b8f2f8.
 // MIT Copyright (c) 2026 Samir Nuri, exoteric33; see ../LICENSE.
 // No game data: an interrupt that is pending when the program turns interrupts back on is taken at once, as on the console, not at
@@ -119,11 +118,7 @@ void reuse_pending_alarm() {
     check(c.r[2].w[0] != id, "stale pending delivery did not consume the replacement alarm");
 }
 
-// Both layouts restore pending interrupts. A format that also records the
-// polled latch must preserve an acknowledged VBlank independently of pending.
-enum class SavedIntc { pending_only, pending_and_latch };
-
-void restore_latch(SavedIntc layout) {
+void restore_latch() {
     constexpr std::uint32_t stat = 0x1000F000u, vblank = 1u << 2, timer = 1u << 9;
     hw::write32(stat, ~0u);
     hw::intc_set_mask(9, true);
@@ -139,17 +134,16 @@ void restore_latch(SavedIntc layout) {
     ps2::state::Reader restore(saved.out.data(), saved.out.size());
     hw::state(restore);
     restore.require_end();
-    const auto visible = layout == SavedIntc::pending_and_latch ? (timer | vblank) : timer;
-    check(hw::intc_pending() == timer && hw::read32(stat) == visible,
-          "restore keeps the timer deliverable and only the status bits stored in this layout");
+    check(hw::intc_pending() == timer && hw::read32(stat) == (timer | vblank),
+          "restore keeps the timer pending and the acknowledged VBlank visible");
     hw::write32(stat, vblank);
     check(hw::read32(stat) == timer, "guest W1C clears only the restored latch it names");
-    ps2::state::Writer pending_only;
-    hw::state(pending_only);
+    ps2::state::Writer timer_only;
+    hw::state(timer_only);
     hw::intc_raise(2);
-    ps2::state::Reader legacy(pending_only.out.data(), pending_only.out.size());
-    hw::state(legacy);
-    legacy.require_end();
+    ps2::state::Reader read_timer(timer_only.out.data(), timer_only.out.size());
+    hw::state(read_timer);
+    read_timer.require_end();
     check(hw::read32(stat) == timer, "a save without extra latched bits does not inherit later interrupts");
     hw::write32(stat, timer);
     check(!hw::read32(stat) && !hw::intc_pending(), "clearing the timer clears its latch and pending interrupt");
@@ -157,7 +151,7 @@ void restore_latch(SavedIntc layout) {
 
 }  // namespace
 
-int check_ei_pending(SavedIntc layout) {
+int main() {
     ps2::Cpu &c = ps2::g_cpu;
     hw::reset();
     c.cop0[12] = kEie | kIe;
@@ -235,7 +229,7 @@ int check_ei_pending(SavedIntc layout) {
     hw::dmac_ack(17);
     check(!hw::intc_pending() && !hw::dmac_pending() && (hw::read32(0x1000E010u) & (1u << 17)),
           "out-of-range causes do not raise a valid interrupt or clear a DMAC mask bit");
-    restore_latch(layout);
+    restore_latch();
     release_wait_thread();
     reuse_pending_alarm();
     std::printf("ei pending: %d failed\n", failed);

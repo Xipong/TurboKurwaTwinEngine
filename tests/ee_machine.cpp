@@ -1,5 +1,6 @@
 #include "ee/boot_image.hpp"
 #include "ee/events.hpp"
+#include "ee/graphics_registers.hpp"
 #include "ps2/scripted_input.hpp"
 #include "ps2/state_stream.hpp"
 
@@ -7,6 +8,64 @@
 #include <string>
 
 using namespace ps2;
+
+namespace ps2 {
+static ee::Events devices;
+static std::uint64_t cycle;
+static unsigned gs_interrupts;
+std::uint64_t now() { return cycle; }
+void schedule(int id, std::uint64_t at, std::function<void()> action) { devices.schedule(id, at, std::move(action)); }
+void cancel_event(int id) { devices.cancel(id); }
+std::uint64_t scheduled_at(int id) { return devices.scheduled_at(id); }
+void hw::intc_raise(unsigned cause) { if (cause == 0) ++gs_interrupts; }
+}
+
+static int test_graphics() {
+    gs::GifControl gif;
+    gif.path3_masked = true;
+    gif.write(0x10, 1);
+    if (gif.read(0x20) != 3 || gif.read(0x20, 2) != 0x02000003 || gif.read(0x20, 17) != 0x10000003) return 14;
+    gs::PacketRegisters regs;
+    regs.vblank();
+    if (gs_interrupts || regs.read(0x1000) != 0x551b6008) return 15;
+    regs.write(0x1010, 0x7500);
+    if (gs_interrupts != 1) return 16;
+    regs.signal(0x60, 0xff000000abull);
+    regs.signal(0x62, 0xff000000cdull);
+    if (regs.read(0x1080) != 0xcd000000abull || !(regs.read(0x1000) & 1u)) return 17;
+    regs.signal(0x61, 0);
+    regs.signal(0x61, 0);
+    if (!gif.write(0, 1) || gif.read(0x20) || regs.read(0x1000) != 0x551b6009 ||
+        regs.read(0x1010) != 0x7500 || devices.next() != 1000) return 18;
+    const auto run = [](unsigned at) { cycle = at; devices.run_due(ps2::now); };
+    run(999);
+    if (regs.read(0x1000) & 2u) return 19;
+    run(1000);
+    run(2000);
+    if (gs_interrupts != 2 || !(regs.read(0x1000) & 2u)) return 20;
+    regs.write(0x1000, 2);
+    if (gs_interrupts != 3 || !(regs.read(0x1000) & 2u)) return 21;
+    regs.write(0x1000, 2);
+    if (regs.read(0x1000) != 0x551b6009) return 22;
+
+    // Reset while one FINISH is latched, one pending and two still timed.
+    for (int i = 0; i < 4; ++i) regs.signal(0x61, 0);
+    run(3000);
+    run(4000);
+    bool neighbor = false;
+    devices.schedule(hw::kEventTimer0, 5000, [&] { neighbor = true; });
+    if (!regs.write(0x1000, 0x202) || scheduled_at(hw::kEventGsFinish) != UINT64_MAX) return 23;
+    run(5000);
+    if (!neighbor || gs_interrupts != 4 || regs.read(0x1000) != 0x551b6000 || regs.read(0x1010) != 0x7500) return 24;
+    regs.signal(0x61, 0);
+    run(6000);
+    regs.write(0x1000, 2);
+    if (gs_interrupts != 5 || devices.next() != UINT64_MAX || regs.read(0x1000) != 0x551b6000) return 25;
+    regs.signal(0x61, 0);
+    regs.reset();
+    if (devices.next() != UINT64_MAX || regs.read(0x1000) != 0x551b4000 || regs.read(0x1010) != 0x7f00) return 26;
+    return 0;
+}
 
 static int test_events() {
     ee::HaltSignal halt;
@@ -131,6 +190,7 @@ static int test_scripted_input() {
 }
 
 int main() {
+    if (const auto result=test_graphics()) return result;
     if (const auto result=test_final_picture()) return result;
     if (const auto result=test_scripted_input()) return result;
     if (const auto result=test_events()) return result;

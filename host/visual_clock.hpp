@@ -31,6 +31,11 @@ public:
         period_ns_ = period_ns;
     }
 
+    template<class Token>
+    void publish(const ps2::scene_source::SourceFrame<Token> &frame) noexcept {
+        publish(frame.epoch,frame.time_ns,frame.host_time_ns,frame.period_ns);
+    }
+
     Sample sample(Clock::time_point now = Clock::now(), bool continuous = true) noexcept {
         if (!epoch_) return {};
         if (!running_ && last_) return last_;

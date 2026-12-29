@@ -3,6 +3,9 @@
 // Reboot with a queued SIF packet. Only the new module may publish after the handshake.
 #include "iop_reset_fixture.hpp"
 #include "iop_module_fixture.hpp"
+#include "iop/iop_hw.hpp"
+#include "ps2/sio2_ports.hpp"
+#include <stdexcept>
 
 namespace {
 constexpr std::uint32_t kRecv1 = 0x00100000, kRecv2 = 0x00110000;                       // the EE's receive buffers (before and after)
@@ -27,8 +30,49 @@ void ee_init_cmd(std::uint32_t receive) {
     check(ee_dma(sif::get_reg(2), 32) != 0, "INIT_CMD is accepted (SIF_REG_SUBADDR)");
 }
 
-int run_reboot(const std::vector<unsigned> &commands, auto reset) {
-    const iop_fixture::Imports imports[]{{0, "sifcmd", commands}};
+// Reboot with a queued PIO reply and pending SIO2 input/output DMA (channels 11 and 12).
+void reboot_with_sio_dma() {
+    namespace hw = iop::hw;
+    namespace sio = iop::sio2;
+    constexpr std::uint32_t send3 = 0x1F808200, ctrl = 0x1F808268, dicr2 = 0x1F801574;
+    constexpr std::uint32_t descriptor = 1u | (5u << 8) | (9u << 18); // second pad
+    constexpr std::uint32_t old_src = 0x50000, old_dst = 0x50010, src = 0x50020, dst = 0x50030;
+    auto arm = [](std::uint32_t in, std::uint32_t out) {
+        hw::write(0x1F801540, in, 4);
+        hw::write(0x1F801544, 0x10002, 4);
+        hw::write(0x1F801548, 0x01000201, 4);
+        hw::write(0x1F801550, out, 4);
+        hw::write(0x1F801554, 0x10003, 4);
+        hw::write(0x1F801558, 0x01000200, 4);
+    };
+    constexpr sio::Sample pad{.buttons = 0x4000, .axes = {17, 34, 51, 68}, .connected = true};
+    sio::publish(1, pad);
+    sio::drive_motors(1, true, 23);
+    hw::write(send3, descriptor, 4);
+    for (unsigned byte : {1u, 0x44u, 0u, 1u, 3u}) hw::write(0x1F808260, byte, 1); // analog
+    iop::set_ram32(old_src, 0x4401); // pending switch back to digital
+    iop::set_ram32(old_src + 4, 3);
+    iop::set_ram32(old_dst, 0xDEADC0DE);
+    arm(old_src, old_dst);
+
+    ee_iop_reset("");
+    check(sio::sample(1) == pad && sio::rumble(1) == 0x1701, "pad stays connected across reboot");
+    check(hw::read(send3, 4) == 0, "SIO2 descriptors reset");
+    hw::write(send3, descriptor, 4);
+    hw::write(ctrl, 1, 4);
+    check(iop::ram32(old_dst) == 0xDEADC0DE, "reboot cancels pending SIO2 DMA");
+
+    iop::set_ram32(src, 0x4201); // poll the same analog pad through fresh DMA
+    iop::set_ram32(src + 4, 0);
+    arm(src, dst);
+    hw::write(ctrl, 1, 4);
+    check((hw::read(dicr2, 4) & 0x30000000) == 0x30000000, "both fresh SIO2 channels complete");
+    check(iop::ram32(dst) == 0xFF5A73FF && iop::ram32(dst + 4) == 0x332211BF && (iop::ram32(dst + 8) & 0xFF) == 68,
+          "fresh poll returns the analog pad and no pre-reboot data");
+}
+
+int run_reboot(const char *image) {
+    const iop_fixture::Imports imports[]{{0, "sifcmd", {12, 13, 28, 29}}};
     const auto module = iop_fixture::module(0x80, 0x60, imports);
     iop::reset();
     const std::size_t base_threads = kernel::thread_count();
@@ -51,7 +95,13 @@ int run_reboot(const std::vector<unsigned> &commands, auto reset) {
     ee_iop_reset("", 0, 0x80000001u);
     check(kernel::modules().count(id) == 1, "a command other than 0x80000003 sent to address 0 leaves the modules alone");
 
-    reset(id);
+    bool rejected = false;
+    try {
+        ee_iop_reset("rom0:UDNL cdrom0:\\NFSUNDER\\IOPRP271.IMG;1");
+    } catch (const std::runtime_error &) { rejected = true; }
+    check(rejected && kernel::modules().count(id) == 1, "an unavailable image leaves loaded modules alone");
+
+    ee_iop_reset(image);
     check((sif::get_reg(4) & kAll) == kAll, "SIFINIT, CMDINIT and BOOTEND are up after reset");
     check(kernel::modules().empty(), "the game's modules are gone");
     check(kernel::thread_count() == base_threads, "the game's threads are gone");
@@ -70,6 +120,9 @@ int run_reboot(const std::vector<unsigned> &commands, auto reset) {
     sif::packet_processed();                                                  // iSifSetDChain at the end of the EE's interrupt handler
     iop::run(8192);
     check(ps2::ld32(kRecv2 + 8) == 0xBBBB0003u, "the old IOP's second command never arrives");
+
+    reboot_with_sio_dma();
+    check((sif::get_reg(4) & kAll) == kAll && kernel::modules().empty(), "an empty reset starts a fresh ROM session");
 
     std::printf("IOP reset: %d failed\n", failed);
     return failed ? 1 : 0;

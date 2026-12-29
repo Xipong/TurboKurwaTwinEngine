@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
-#include "kernel_adapter.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -34,6 +33,10 @@ struct Incarnation { std::uint64_t machine{}, thread{}; };
 Incarnation current_incarnation() noexcept;
 void on_vblank_start();
 void wake_idle();
+void wait_for_sif_server(Cpu &c, std::uint32_t sid);
+void wake_sif_server(std::uint32_t sid);
+void wait_for_voice_transfer(Cpu &c);
+void wake_voice_transfer();
 void dump();
 
 // Diagnostic display-buffer change counts. Neither call changes the native

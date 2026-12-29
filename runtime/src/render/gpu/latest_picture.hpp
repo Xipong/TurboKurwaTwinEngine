@@ -35,7 +35,7 @@ class LatestPictureWorker {
     };
     struct Receipt {
         PictureSubmission frame;
-        std::int64_t ready_ns;
+        session_timing::SourceReceipt source;
     };
 
     std::mutex mutex_;
@@ -81,7 +81,7 @@ class LatestPictureWorker {
         std::uint32_t current = epoch();
         bool dirty = false;
         std::uint64_t acknowledged = 0;
-        std::int64_t ready_ns = 0;
+        session_timing::SourceReceipt source;
         std::optional<Receipt> presenting;
 
         const auto collect = [&](bool drain) {
@@ -96,14 +96,17 @@ class LatestPictureWorker {
                 // Invalidation and visible geometry must be ordered together:
                 // an old completion must not restore a discarded aspect ratio.
                 std::lock_guard lock(mutex_);
-                result.stale = sample.epoch != epoch();
+                result.stale = sample.epoch != epoch() || !width_ || !height_;
                 if (result.shown()) wide_ = receipt.frame.wide;
+                else if (completion->status == At1VkStatus_SurfaceLost) wide_ = false;
             }
-            const auto ack = sample.source == acknowledged ? 0 : result.acknowledge(sample.source);
-            if (ack) acknowledged = ack;
-            host_presentation::completed(result.success(), ack, completion->returned);
-            if (sample.source) if (auto *journal = host_presentation::visual_journal())
-                journal->push(result.timed(sample, sample.epoch, sample.source, sample.epoch, receipt.ready_ns));
+            const auto requested = sample.source == acknowledged ? 0 : sample.source;
+            result.complete(requested);
+            if (requested) {
+                if (result.shown()) acknowledged = requested;
+                session_timing::session.acknowledged(receipt.source, result.shown(), completion->returned);
+            }
+            if (sample.source) result.report(sample, sample.epoch, receipt.source);
             dirty |= !result.success();
         };
         for (;;) {
@@ -123,18 +126,25 @@ class LatestPictureWorker {
                 if (presenting) surface.retire();
                 current = generation;
                 acknowledged = 0;
+                source = {};
                 display.reset();
                 dirty = bool(overlay);
             }
             collect(false);
             if (next && next->stamp.epoch == current) {
+                source = host_presentation::ready_receipt(next->stamp);
+                session_timing::session.received(source);
                 display.publish(std::move(*next));
-                ready_ns = surface_ns(host_presentation::Clock::now());
                 dirty = true;
             }
             if (!width || !height || !dirty || presenting) { wait(); continue; }
             surface.resize(width, height);
-            if (!surface.ready()) { wait(); continue; }
+            const auto state = surface.poll();
+            if (state == DrawableState::revoked) {
+                std::lock_guard lock(mutex_);
+                wide_ = false;
+            }
+            if (state != DrawableState::ready) { wait(); continue; }
             if (!boundary.ready()) {
                 const auto remaining = duration_cast<nanoseconds>(boundary.deadline() - host_presentation::Clock::now());
                 if (remaining > 0ns) {
@@ -163,7 +173,7 @@ class LatestPictureWorker {
                 submitted = *frame;
             }
             if (!submitted.sample.submission) continue;
-            presenting = Receipt{submitted, ready_ns};
+            presenting = Receipt{submitted, source};
             dirty = submitted.more_samples;
         }
         collect(true);
@@ -225,6 +235,7 @@ public:
         if (width == width_ && height == height_) return;
         width_ = width;
         height_ = height;
+        if (!width || !height) wide_ = false;
         redraw_ = true;
         signal();
     }

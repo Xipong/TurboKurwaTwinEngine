@@ -4,98 +4,79 @@ using namespace ps2::iop::kernel;
 using ps2::state::Reader;
 using ps2::state::Writer;
 
-// The same saved ordinal names different operations in the two layouts.
-constexpr JobKind split[] = {kJobNone, kJobAlarm, kJobDmaDone, kJobCount};
-constexpr JobKind ordered[] = {kJobNone, kJobDmaDone, kJobAlarm};
-
+namespace {
 JobHandler handlers[kJobCount]{};
 void complete(const Job &) {}
 
-int main() {
-    handlers[kJobNone] = handlers[kJobAlarm] = handlers[kJobDmaDone] = complete;
-    for (bool flat : {false, true}) {
-        const std::span<const JobKind> ids = flat ? std::span<const JobKind>(ordered) : std::span<const JobKind>(split);
-        ScheduledJobs pending;
-        pending.push({77, 3, {kJobAlarm, 9}});
-        pending.push({77, 4, {kJobDmaDone, 10}});
-        Writer checkpoint;
-        pending.state(checkpoint, ids, flat, handlers);
-        if (!pending.next() || pending.next()->seq != 3) return 1;
+void write_event(Writer &wire, std::uint64_t seq, Job job) {
+    std::uint64_t at = 77;
+    wire.fields(at, seq, job);
+}
 
-        // Verify bytes independently of the reader. A flat stream is ordered
-        // by insertion for equal deadlines. A split stream starts with DMA.
-        Writer wire;
-        auto event = [&](std::uint64_t seq, std::uint32_t kind, std::uint32_t value) {
-            std::uint64_t at = 77;
-            Job job{kind, value};
-            wire.fields(at, seq, job);
-        };
-        if (flat) {
-            wire.count(2);
-            event(3, 2, 9);
-            event(4, 1, 10);
-        } else {
-            wire.count(1);
-            event(4, 2, 10);
-            wire.count(1);
-            event(3, 1, 9);
-        }
-        if (checkpoint.out != wire.out) return 2;
-        Reader reader(wire.out.data(), wire.out.size());
-        ScheduledJobs restored;
-        restored.state(reader, ids, flat, handlers);
+bool rejected(Writer &wire) {
+    Reader reader(wire.out.data(), wire.out.size());
+    ScheduledJobs restored;
+    try {
+        restored.state(reader, handlers);
         reader.require_end();
-        if (!restored.next(false) || restored.pop(false).job.kind != kJobDmaDone) return 3;
-        if (restored.next(false) || !restored.next() || restored.pop().job.kind != kJobAlarm) return 4;
-        if (restored.next()) return 5;
+    } catch (const std::runtime_error &) { return true; }
+    return false;
+}
+}
 
-        // Neither a reserved slot nor an out-of-range ordinal may dispatch.
-        wire.out.clear();
-        wire.count(1);
-        event(3, 3, 9);
-        if (!flat) wire.count(0);
-        Reader bad(wire.out.data(), wire.out.size());
-        try {
-            restored.state(bad, ids, flat, handlers);
-            return 6;
-        } catch (const std::runtime_error &) {}
-    }
-    // A tagged bind and an ordinary reply share a saved ordinal but dispatch
-    // to different handlers. A standalone bind persists its original deadline.
-    constexpr JobKind tagged[] = {kJobNone, kJobSifReply};
-    constexpr JobKind separate[] = {kJobNone, kJobSifBindRetry};
-    handlers[kJobSifBindRetry] = handlers[kJobSifReply] = complete;
-    for (bool flat : {false, true}) {
-        const std::span<const JobKind> ids = flat ? tagged : separate;
-        ScheduledJobs pending;
-        pending.push({77, 3, {kJobSifBindRetry, 0x1234, 0x5678}});
-        if (flat) pending.push({77, 4, {kJobSifReply}});
-        Writer checkpoint;
-        pending.state(checkpoint, ids, flat, handlers);
+int main() {
+    for (auto kind : {kJobNone, kJobAlarm, kJobDmaDone, kJobSifBindRetry, kJobDeleteThread})
+        handlers[kind] = complete;
+    ScheduledJobs pending;
+    const Job alarm{kJobAlarm, 9}, dma{kJobDmaDone, 10};
+    const Job retry{kJobSifBindRetry, 0x1234, 0x5678, 0, 0x76543210};
+    const Job deletion{kJobDeleteThread, 7};
+    pending.push({77, 3, alarm});
+    pending.push({77, 4, dma});
+    pending.push({77, 5, retry});
+    pending.push({77, 6, deletion});
+    Writer checkpoint;
+    pending.state(checkpoint, handlers);
+    if (!pending.next() || pending.next()->seq != 3) return 1;
 
-        Writer wire;
-        if (!flat) wire.count(0); // hardware queue
-        wire.count(flat ? 2 : 1);
-        std::uint64_t at = 77, seq = 3;
-        Job bind = flat ? Job{1, 1, 0x1234, 0x5678} : Job{1, 0x1234, 0x5678};
-        wire.fields(at, seq, bind);
-        if (flat) {
-            Job reply{1};
-            ++seq;
-            wire.fields(at, seq, reply);
-        }
-        if (checkpoint.out != wire.out) return 7;
+    Writer wire;
+    wire.count(1);
+    write_event(wire, 4, dma);
+    wire.count(3);
+    write_event(wire, 3, alarm);
+    write_event(wire, 5, retry);
+    write_event(wire, 6, deletion);
+    if (checkpoint.out != wire.out) return 2;
+    for (bool masked : {false, true}) {
         Reader reader(wire.out.data(), wire.out.size());
         ScheduledJobs restored;
-        restored.state(reader, ids, flat, handlers);
+        restored.state(reader, handlers);
         reader.require_end();
         Writer resaved;
-        restored.state(resaved, ids, flat, handlers);
-        if (resaved.out != wire.out || !restored.next()) return 8;
-        const auto retry = restored.pop().job;
-        if (retry.kind != kJobSifBindRetry || retry.a != 0x1234 || retry.b != 0x5678 || retry.c != flat) return 9;
-        if (flat && (!restored.next() || restored.pop().job.kind != kJobSifReply)) return 10;
-        if (restored.next()) return 11;
+        restored.state(resaved, handlers);
+        if (resaved.out != wire.out) return 3;
+        if (masked) {
+            if (!restored.next(false) || restored.pop(false).job.kind != kJobDmaDone || restored.next(false)) return 4;
+        }
+        if (!restored.next() || restored.pop().job.kind != kJobAlarm) return 5;
+        if (!masked && (!restored.next() || restored.pop().job.kind != kJobDmaDone)) return 6;
+        if (!restored.next()) return 7;
+        auto bind = restored.pop().job;
+        if (bind.kind != kJobSifBindRetry || bind.a != retry.a || bind.b != retry.b ||
+            bind.c != retry.c || bind.d != retry.d) return 8;
+        if (!restored.next() || restored.pop().job.kind != kJobDeleteThread || restored.next()) return 9;
     }
-    return 0;
+    for (auto kind : {kJobCount, kJobHardTimer, kJobDmaDone}) {
+        Writer bad;
+        bad.count(0);
+        bad.count(1);
+        write_event(bad, 1, {kind});
+        if (!rejected(bad)) return 10; // out of range, unregistered or in the wrong heap
+    }
+    Writer unordered;
+    unordered.count(0);
+    unordered.count(2);
+    write_event(unordered, 2, alarm);
+    write_event(unordered, 1, retry);
+    if (!rejected(unordered)) return 11;
 }

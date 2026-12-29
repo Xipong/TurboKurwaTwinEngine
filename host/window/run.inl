@@ -25,6 +25,7 @@ int run_window(const std::function<int()> &emulate, const std::function<int()> &
     ps2::g_options.on_vblank = [] {
         WindowFrame frame;
         WindowDisplay::post(frame);
+        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, frame.source);
         frame.report();
     };
 
@@ -51,6 +52,7 @@ int run_window(const std::function<int()> &emulate, const std::function<int()> &
     if (!key_card_open()) SDL_Quit(); // A detached key-card dialog can still be inside SDL.
     passes.report();
     display.report();
+    ps2::hitch_history::write(stderr);
 
     // Threaded players bypass atexit. A discarded save must not be retried
     // there, and a timed-out writer may still refer to process-owned state.

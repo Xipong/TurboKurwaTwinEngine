@@ -11,6 +11,21 @@
 namespace ps2::diagnostics {
 using InputFields = std::array<unsigned long long, 8>;
 
+#ifdef _WIN32
+// The same source-frame interval gates SDL, guest and renderer observations.
+// Keep the existing QA variable and the owner's eight-field record schema.
+namespace input_response {
+using Number = unsigned long long;
+using ps2::os::qpc;
+inline const auto &range() {
+    static const auto window = SourceFrameRange<512>::from_environment("AT1_INPUT_RESPONSE_TRACE");
+    return window;
+}
+inline bool enabled() { return bool(range()); }
+inline bool includes(std::uint64_t frame) { return range().includes(frame); }
+}
+#endif
+
 template<auto &Names>
 class InputJournal {
     struct Record { unsigned tag; InputFields fields; };
@@ -18,6 +33,10 @@ class InputJournal {
     std::atomic<unsigned> used_{0};
 
 public:
+    static InputJournal &instance() {
+        static InputJournal value;
+        return value;
+    }
     void add(unsigned tag, InputFields fields) {
         const auto at = used_.fetch_add(1, std::memory_order_relaxed);
         if (at < records_.size()) records_[at] = {tag, fields};

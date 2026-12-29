@@ -100,8 +100,8 @@ public:
         if(!pending_.empty())drain(false,emit);
         append_sample(std::move(sample),emit);
     }
-    void sample(std::uint64_t frame,auto emit,unsigned slices = kSlices) {
-        accept(capture_frame_digest(frame,slices),emit);
+    void sample(std::uint64_t frame,auto emit) {
+        accept(capture_frame_digest(frame),emit);
     }
     void reset() {
         pending_.clear();

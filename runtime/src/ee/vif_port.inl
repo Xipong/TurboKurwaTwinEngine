@@ -9,6 +9,7 @@
 #include "ps2/vif_unit.hpp"
 
 #include <cstdlib>
+#include <stdexcept>
 
 namespace ps2::vif {
 namespace {
@@ -226,14 +227,19 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) { Device(unit).writ
 void flush(int unit) { Device(unit).flush(); }
 
 void state(ps2::state::Stream &s) {
-    if (s.saving()) flush(1);
     s.tag("vif");
+    // After the queue fence the EE owns the register image, but only the
+    // worker resolves MSCNT's TPC and observes an idle GIF releasing a start.
+    // Taking a checkpoint must not itself issue the deferred program.
+    if (s.saving() && Device::queued()) {
+        units[1].vu_pending = Device::worker_unit.vu_pending;
+        units[1].vu_addr = Device::worker_unit.vu_addr;
+    }
     for (auto &u : units) serialize_unit(s, u);
-    if constexpr (Device::has_vu1) {
-        // The extra copy is on the wire even in single-threaded runs, where
-        // it was never fed. Resume the worker from the authoritative EE copy.
-        serialize_unit(s, Device::worker_unit);
-        if (s.loading()) {
+    if (s.loading()) {
+        if (units[0].vu_pending || (!Device::has_vu1 && units[1].vu_pending))
+            throw std::runtime_error("invalid deferred VIF start");
+        if constexpr (Device::has_vu1) {
             Device::worker_unit = units[1];
             auto &history = Device::trace.history;
             history[0].resume(units[0]);

@@ -1,9 +1,10 @@
 #include "dmac.hpp"
 #include "ee/hw.hpp"
+#include "ee/vu1.hpp"
+#include "vu_micro.hpp"
+#include "ps2/cop2.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
-
-#include <stdexcept>
 
 namespace ps2 {
 
@@ -64,51 +65,12 @@ void mtperf(Cpu &c, std::uint32_t spec, std::uint32_t value) {
     else if (!(spec >> 1)) c.cop0[25] = value & kPccrWritable;
 }
 
-namespace {
-
-// vi24 is not a documented register, but the console reads back 0x0C0C after -1 is written to it.
-std::uint32_t g_vi24 = 0;
-
-
-}
-
-std::uint32_t cfc2(Cpu &c, std::uint32_t reg) {
-    Vu0Regs &v = c.vu0;
-    switch (reg) {
-    case 16: return v.status;
-    case 17: return v.mac;
-    case 18: return v.clip;
-    case 19: return 0x2E30u;
-    case 20: return v.r;
-    case 21: return v.i;
-    case 22: return v.q;
-    case 24: return g_vi24;
-    case 26: return v.tpc >> 3;
-    case 27: return v.cmsar0;
-    // VU0 runs synchronously. Native scene work has no guest vector busy bit.
-    case 29: return 0;
-    case 31:
-        throw std::runtime_error("Native scene received a retired VU1 register read");
-    default: return 0;
-    }
-}
+std::uint32_t cfc2(Cpu &c, std::uint32_t reg) { return cop2::read(c, reg); }
 
 void ctc2(Cpu &c, std::uint32_t reg, std::uint32_t value) {
-    Vu0Regs &v = c.vu0;
-    switch (reg) {
-    case 16: v.status = (v.status & 0x3Fu) | (value & 0xFC0u); break;
-    case 18: v.clip = value & 0xFFFFFFu; break;
-    case 20: v.r = value & 0x7FFFFFu; break;
-    case 21: v.i = value; break;
-    case 22: v.q = value; break;
-    case 24: g_vi24 = value & 0x0C0Cu; break;
-    case 27: v.cmsar0 = value & 0xFFFFu; break;
-    case 31:
-        throw std::runtime_error("Native scene received a retired VU1 start");
-    // MAC (17), the constant in 19, TPC (26) and VPU_STAT (29) are read only; the reserved registers
-    // (23, 25, 30) and FBRST (28) take no value.
-    default: break;
-    }
+    cop2::write(c, reg, value, [](std::uint32_t address) {
+        if constexpr (vu::kUnitCount > 1) vu::start_cmsar1(address);
+    });
 }
 
 bool vu0_busy(Cpu &) { return false; }

@@ -121,7 +121,9 @@ static void verify_independent_visual_clock() {
         assert(!visual.sample(wall(11*second)));
     }
     hp::VisualClock future;
-    future.publish(3,second,11*second,second/60);
+    const ps2::scene_source::SourceFrame<std::uint64_t> early{
+        42,3,second,11*second,second/60,11*second-second/60};
+    future.publish(early);
     assert(future.sample(wall(second-second/120)).time_ns==second-second/60-second/120);
     assert(future.sample(wall(second),false).time_ns==second);
 }

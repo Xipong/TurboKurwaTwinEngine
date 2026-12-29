@@ -1,6 +1,6 @@
-// The adapter supplies the installed module policy, import version,
-// scheduler parameters and the checkpoint layout. Include in one TU.
 #include "iop/sif.hpp"
+#include "iop/sif_protocol.hpp"
+#include "ee/kernel.hpp"
 #include "ee/hw.hpp"
 #include "iop/iop.hpp"
 #include "iop/io.hpp"
@@ -29,10 +29,6 @@
 namespace ps2::sif {
 
 namespace {
-
-void on_registered(std::uint32_t sid);
-bool prepare_reboot(const std::string &command);
-void invalid_reboot_length();
 
 // A copy between the two memories with a size the game chose, cut so it neither reads nor writes past either one (EE 32 MiB at
 // `ee`, IOP 2 MiB at `iop_address`). Real games never reach the end, so for them the size comes back unchanged.
@@ -125,7 +121,6 @@ std::map<std::uint32_t, int> g_queue_threads;
 struct CmdHandler {
     std::uint32_t handler, data;
 };
-std::deque<Call> g_hle_replies;
 std::map<std::uint32_t, CmdHandler> g_cmd_handlers;
 // What the EE sent the IOP during the run, for the summary in dump(): SIF commands by id, those no IOP handler took, and binds by
 // server id. Only for the log: not in save states, and an IOP reset does not clear them (the summary covers the whole run).
@@ -278,18 +273,12 @@ bool send_iop_bind(std::uint32_t client, std::uint32_t server) {
 }
 
 std::uint32_t g_loop_stub = 0, g_finish_stub = 0, g_exec_stub = 0;
-// Where this boot made the loop stub, and whether the three stubs (and the two ioman stubs) sit in the other arrangement now. A loaded
-// state does not boot again, so the stubs stay where the last state put them until the next load moves them.
-std::uint32_t g_boot_loop_stub = 0;
-bool g_stubs_shifted = false;
 // A server thread that runs its own loop (sceSifGetNextRequest, then sceSifExecRequest, then SleepThread) instead of sceSifRpcLoop: the
 // requests it has taken but not run yet (by handle), and where each thread goes on after the request it runs.
 std::map<std::uint32_t, Request> g_taken;
 std::map<int, std::uint32_t> g_exec_return;
 std::uint32_t g_next_handle = 0;
 std::uint32_t g_iop_dma_id = 1, g_ee_dma_id = 1;
-std::uint64_t g_ee_dma_done = 0;
-std::uint64_t g_boot_end = 0;
 
 // Where the EE address `a` lives on the host: the scratchpad (0x70000000..0x70003FFF) or main RAM, whatever segment the address
 // names. Both the sceSifSetDma list and its packet can live in scratchpad. Masking the address into
@@ -348,13 +337,11 @@ void deliver_request(std::uint32_t queue) {
     if (!th) return;
     if (th->waiting(iop::kernel::kWaitRpc, static_cast<int>(queue))) {
         iop::kernel::wake(*th, 0);
-        if constexpr (kTiming.reschedule_on_wake) iop::kernel::reschedule();
     } else if (th->rpc_queue != queue) {
         // The thread does not run sceSifRpcLoop: the library wakes it the way WakeupThread would (a thread that is not asleep yet
         // finds the wake-up when it goes to sleep), and it fetches the request with sceSifGetNextRequest.
         if (th->waiting(iop::kernel::kWaitSleep)) {
             iop::kernel::wake(*th, 0);
-            if constexpr (kTiming.reschedule_on_wake) iop::kernel::reschedule();
         } else {
             ++th->wakeups;
         }
@@ -436,15 +423,8 @@ void call(const Call &c) {
         ++g_ee_calls[sid];
         sync_iop();
         g_held_calls[sid] = c;
-        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
-            if constexpr (!kTiming.reply_usec) {
-                complete_call(sid);
-            } else if (auto held = g_held_calls.extract(sid)) {
-                g_hle_replies.push_back(held.mapped());
-                iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kTiming.reply_usec),
-                                      iop::kernel::Job{iop::kernel::kJobSifReply});
-            }
-        }
+        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size))
+            complete_call(sid);
         return;
     }
     const Server &s = *guest;
@@ -587,90 +567,100 @@ void command(std::uint32_t src, std::uint32_t size) {
     }
 }
 
-bool g_fileio_async = kFixedAsyncFileio;
+ModuleVersions g_services;
 std::uint32_t g_fileio_result = 0;
-char g_loadfile_version[4] = {'3', '0', '0', '0'};
 
-bool read_reboot_image(const std::string &image_path) {
+std::optional<ModuleVersions> read_reboot_image(const std::string &path) {
     std::vector<std::uint8_t> image;
-    if (!disc::read_file(image_path, kRebootImageLimit, image) || image.empty()) return false;
-    if constexpr (!kFixedAsyncFileio) {
-        for (std::size_t at = 0; at + 16 <= image.size() && image[at]; at += 16)
-            if (std::memcmp(&image[at], "FILEIO\0", 7) == 0) g_fileio_async = true;
-        // A FILEIO module older than 2.0 speaks the synchronous protocol, whatever else was found above (follows upstream 8ebb09b)
-        static const char kFileio[] = "PsIIfileio  ";
-        const auto fileio = std::search(image.begin(), image.end(), kFileio, kFileio + sizeof kFileio - 1);
-        if (image.end() - fileio >= static_cast<std::ptrdiff_t>(sizeof kFileio + 3)) {
-            const std::string version(fileio + sizeof kFileio - 1, fileio + sizeof kFileio + 3);
-            const bool digits = std::all_of(version.begin(), version.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
-            if (digits && version < "2000") g_fileio_async = false;
-            std::fprintf(stderr, "[sif] FILEIO from %s reports %s, %s protocol\n", image_path.c_str(), version.c_str(), g_fileio_async ? "asynchronous" : "synchronous");
-        }
-    }
-    static const char kTag[] = "PsIIloadfile";
-    const auto it = std::search(image.begin(), image.end(), kTag, kTag + sizeof kTag - 1);
-    if (image.end() - it < static_cast<std::ptrdiff_t>(sizeof kTag + 3)) return false;
-    std::memcpy(g_loadfile_version, &*(it + sizeof kTag - 1), 4);
-    std::fprintf(stderr, "[sif] LOADFILE from %s reports %.4s\n", image_path.c_str(), g_loadfile_version);
-    return true;
-}
-
-// Expose the same boot flags to both CPUs. A synchronous installation
-// becomes visible as soon as the modules have been registered.
-std::uint32_t smflag() {
-    if (!g_boot_end) return g_smflag;
-    if (iop::kernel::now() < g_boot_end) return g_smflag & ~kSmflagUp;
-    g_boot_end = 0;
-    g_smflag |= kSmflagUp;
-    return g_smflag;
+    if (!disc::read_file(path, 16u << 20, image) || image.empty()) return {};
+    return module_versions({reinterpret_cast<const char *>(image.data()), image.size()});
 }
 
 void reboot(std::uint32_t src, std::uint32_t size) {
     const auto available = std::min(size, ee_room(src));
     if (available < 24 || ee_read<std::uint32_t>(src + 8) != 0x80000003u) return;
     const auto length = ee_read<std::uint32_t>(src + 16);
-    if (length > available - 24 || length > 80) return invalid_reboot_length();
+    if (length > available - 24 || length > 80)
+        throw std::runtime_error("Invalid IOP reboot command length");
     const auto *text = reinterpret_cast<const char *>(ee_ptr(src, 24 + length) + 24);
-    const std::string command(text, std::find(text, text + length, '\0'));
-    if (prepare_reboot(command)) {
-        const auto mainaddr = g_mainaddr, msflag = g_msflag, ee_recv = g_ee_recv;
-        iop::soft_reset();
-        g_mainaddr = mainaddr;
-        g_msflag = msflag;
-        g_ee_recv = ee_recv;
+    std::string_view command(text, length);
+    command = command.substr(0, command.find('\0'));
+    constexpr std::string_view loader = "rom0:UDNL";
+    if (command == loader) command = {};
+    else if (command.starts_with("rom0:UDNL ")) command.remove_prefix(loader.size() + 1);
+    else if (!command.empty()) throw std::runtime_error("Invalid IOP reboot command");
+
+    // Validate the replacement before changing the live module table,
+    // descriptors or queues. An empty reset boots the ROM services.
+    ModuleVersions modules;
+    if (const auto start = command.find_first_not_of(' '); start != command.npos) {
+        const std::string path(command.substr(start));
+        const auto image = read_reboot_image(path);
+        if (!image) throw std::runtime_error("Cannot initialize IOP module image: " + path);
+        modules = *image;
+        std::fprintf(stderr, "[sif] LOADFILE from %s reports %.4s, FILEIO %s\n", path.c_str(),
+                     modules.loadfile.data(), modules.async_fileio ? "asynchronous" : "synchronous");
     }
-    if constexpr (kTiming.boot_usec) g_boot_end = iop::kernel::now() + iop::kernel::usec_to_cycles(kTiming.boot_usec);
+
+    // Only the EE registers survive a reboot. Both CPUs observe SIFINIT,
+    // CMDINIT and BOOTEND as soon as the new services are installed.
+    const auto mainaddr = g_mainaddr, msflag = g_msflag, ee_recv = g_ee_recv;
+    iop::soft_reset();
+    g_mainaddr = mainaddr;
+    g_msflag = msflag;
+    g_ee_recv = ee_recv;
+    g_services = modules;
 }
 
 #include "sif_rpc.inl"
 #include "sif_services.inl"
 
-// The guest packet and queue order is shared. Only endpoint indexing,
-// redundant request sizes and optional command registrations vary on disk.
-void state_request(ps2::state::Stream &s, Request &r, bool repeat_size) {
-    s.pod(r.call);
-    if (repeat_size) {
-        auto size = r.call.send_size;
-        s.pod(size);
-        if (size != r.call.send_size) throw std::runtime_error("inconsistent SIF request size");
+void state_servers(ps2::state::Stream &s) {
+    if (s.count(g_hle_servers.size()) != g_hle_servers.size())
+        throw std::runtime_error("HLE RPC server count mismatch");
+    for (auto &[id, host] : g_hle_servers) {
+        auto saved_id = id;
+        s.pod(saved_id);
+        if (saved_id != id) throw std::runtime_error("HLE RPC server mismatch");
+        s.pod(host.active);
     }
-    s.bounded_vec(r.data, iop::kRamSize);
+    s.vec(g_guest_servers);
+    if (s.loading()) {
+        std::set<std::uint32_t> endpoints;
+        for (const auto &server : g_guest_servers)
+            if (!endpoints.insert(server.sd).second) throw std::runtime_error("duplicate SIF endpoint");
+    }
 }
 
-void state_transport(ps2::state::Stream &s, auto servers, auto request, auto commands) {
+} // namespace
+
+void state(ps2::state::Stream &s) {
+    s.tag("sif");
+    s.fields(g_mainaddr, g_msflag, g_smflag, g_services.loadfile, g_services.async_fileio);
+    s.map(g_iop_binds, [&s](IopBind &bind) { s.fields(bind.server, bind.deadline, bind.reported); });
     s.fields(g_ee_recv, g_data_addr, g_processed);
     s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
-    servers(s);
+    state_servers(s);
     s.map(g_binds);
     s.map(g_held_calls);
+    const auto request = [&s](Request &r) {
+        s.pod(r.call);
+        s.bounded_vec(r.data, iop::kRamSize);
+        // Servers without an input buffer don't receive a data copy.
+        if (!r.data.empty() && r.data.size() != quadword_bytes(r.call.send_size))
+            throw std::runtime_error("inconsistent SIF request size");
+    };
     s.map(g_requests, [&](std::deque<Request> &queue) { s.deque(queue, request); });
     s.map(g_queue_threads);
-    commands(s);
+    s.map(g_cmd_handlers);
     s.pod(g_sreg);
     s.map(g_iop_clients);
     s.fields(g_packets.id, g_packets.base, g_packets.next, g_packets.busy, g_packets.reply);
-}
-
+    // Return stubs are installed by the current boot. A manual RPC loop
+    // can checkpoint after claiming a request or while executing one.
+    s.fields(g_iop_dma_id, g_ee_dma_id, g_fileio_result, g_next_handle);
+    s.map(g_taken, request);
+    s.map(g_exec_return);
 }
 
 void reset() {
@@ -678,8 +668,6 @@ void reset() {
     g_smflag = kSmflagUp;
     g_ee_recv = g_data_addr = 0;
     g_processed = true;
-    g_boot_end = g_ee_dma_done = 0;
-    g_hle_replies.clear();
     g_taken.clear();
     g_exec_return.clear();
     g_next_handle = 0;
@@ -696,7 +684,7 @@ void reset() {
     std::memset(g_sreg, 0, sizeof g_sreg);
     g_iop_dma_id = g_ee_dma_id = 1;
     g_packets = {};
-    g_fileio_async = kFixedAsyncFileio;
+    g_services = {};
     g_fileio_result = 0;
 }
 
@@ -705,7 +693,7 @@ std::uint32_t get_reg(std::uint32_t reg) {
     case 1: return g_mainaddr;
     case 2: return kCmdBuffer;
     case 3: return g_msflag;
-    case 4: return smflag();
+    case 4: return g_smflag;
     case 0x80000000u: return 0;
     case 0x80000002u: return 1;
     default: return 0;
@@ -719,7 +707,6 @@ void set_reg(std::uint32_t reg, std::uint32_t value) {
 
 std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
     if (!count) count = 1;
-    std::uint64_t bytes = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint32_t base = transfers + i * 16;
         const std::uint32_t src_address = ee_read<std::uint32_t>(base);
@@ -727,7 +714,6 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
         const bool src_in_spr = (src_address >> 14) == (kScratchpadBase >> 14);
         const std::uint32_t dst = ee_read<std::uint32_t>(base + 4);
         const std::uint32_t size = ee_read<std::uint32_t>(base + 8) & 0x7FFFFFFFu;
-        bytes += size;
         if (dst == kRpcRecvAddr) g_data_addr = src;
         else if (dst == 0) reboot(src_address, size);
         else if (dst == kCmdBuffer) command(src_address, size);
@@ -742,14 +728,12 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
             g_packets.complete(dst);
         }
     }
-    if constexpr (kTiming.dma.timed())
-        g_ee_dma_done = kTiming.dma.completion(g_ee_dma_done, now(), bytes);
     return g_ee_dma_id++;
 }
 
-int dma_stat(std::uint32_t id) {
-    return g_ee_dma_done ? dma_status(id, g_ee_dma_id, now(), g_ee_dma_done) : -1;
-}
+// The list has been copied before sceSifSetDma returns its ID. Pending
+// server replies and unread SIF0 packets do not keep that transfer busy.
+int dma_stat(std::uint32_t) { return -1; }
 
 void packet_processed() {
     g_processed = true;

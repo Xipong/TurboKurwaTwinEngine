@@ -28,6 +28,8 @@ struct Producer : DeviceRamBytes {
 };
 }
 
+#include "ram_transfers.hpp"
+
 int main() {
     using namespace ps2;
     auto device = std::make_shared<Producer>();
@@ -46,4 +48,5 @@ int main() {
     if (ld32(32) != 123 || deferred_ram::pending.load()) return 5;
     constexpr std::array<std::uint8_t, 12> original{1,2,3,4,0x11,0x22,0x33,0x44,9,10,11,12};
     if (!std::ranges::equal(saved->resolve(), original)) return 6;
+    return check_ram_transfers();
 }

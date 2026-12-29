@@ -1,8 +1,32 @@
 #pragma once
 #include "ps2/cpu.hpp"
+#include <bit>
 #include <cstdint>
 
 namespace ps2::kernel {
+enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
+enum WaitType : int { kWaitNone, kWaitSleep, kWaitSema, kWaitVoiceTransfer, kWaitSifServer };
+
+inline bool waiting_for_device(const auto &thread) {
+    return (thread.status == kWait || thread.status == kWaitSuspend) &&
+           (thread.wait == kWaitVoiceTransfer || thread.wait == kWaitSifServer);
+}
+
+// Keep the full unsigned SIF service ID in the scheduler's signed ID slot.
+constexpr int server_wait_id(std::uint32_t sid) { return std::bit_cast<int>(sid); }
+
+// The return value permits a fast exit when no device waiters remain.
+// A different registered service must not consume anyone else's wakeup.
+inline bool wake_device_waiters(auto &threads, WaitType type, int id, auto release) {
+    bool pending = false;
+    for (auto &[key, thread] : threads) {
+        if (!waiting_for_device(thread)) continue;
+        if (thread.wait == type && thread.wait_id == id) release(thread);
+        else pending = true;
+    }
+    return pending;
+}
+
 // The console profile uses screen type in bits 1..2 and the extended
 // language flag, version and language number only for nonzero languages.
 constexpr std::uint32_t console_profile(bool wide, unsigned language) noexcept {

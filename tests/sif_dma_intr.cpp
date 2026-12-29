@@ -127,12 +127,10 @@ int main() {
     check(iop_dma(kSifDmaIntO, 0x55555555u), "a third INT_O transfer, the channel still stopped");
     check(!ee_takes_interrupt(), "it waits");
     ps2::state::Writer out;
-    out.set_version(ps2::state::current_version);
     sif::state(out);
     sif::packet_processed();
     check(ee_takes_interrupt(), "it comes when the channel runs");
     ps2::state::Reader in(out.out.data(), out.out.size());
-    in.set_version(ps2::state::current_version);
     sif::state(in);
     in.require_end();
     sif::packet_processed();
@@ -144,13 +142,17 @@ int main() {
     const std::uint32_t callback = kernel::hle_stub([](iop::Cpu &c) { ++calls; check(c.r[4] == 0x5150u, "the callback gets its argument"); });
     check(iop_dma(kSifDmaIntO, 0x66666666u, true, callback), "sceSifSetDmaIntr with INT_O returns an id");
     check(ee_takes_interrupt(), "sceSifSetDmaIntr with INT_O raises the interrupt too");
-    iop::run(8192);
-    check(calls == 1, "and its callback runs once");
+    check(calls == 0 && ps2::ld32(kEeData) == 0x66666666u, "DMA data arrives before a deferred callback");
+    iop::run(iop::kClockDivider);
+    check(calls == 1, "the first IOP dispatch runs the callback once");
     sif::packet_processed();
     check(iop_dma(0, 0x77777777u, true, callback), "sceSifSetDmaIntr without INT_O");
     check(!ee_takes_interrupt(), "does not interrupt the EE");
+    check(calls == 1, "the callback never reenters the submitting call");
+    iop::run(iop::kClockDivider);
+    check(calls == 2, "the next dispatch completes DMA without INT_O");
     iop::run(8192);
-    check(calls == 2, "its callback runs as before");
+    check(calls == 2, "no duplicate interrupt after advancing the clock");
 
     std::printf("SIF DMA interrupt: %d failed\n", failed);
     return failed ? 1 : 0;

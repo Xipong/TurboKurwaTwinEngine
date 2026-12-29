@@ -56,7 +56,7 @@ bool fileio_old_layout(std::uint32_t method, std::uint32_t args, std::uint32_t s
 // FILEIO can receive both synchronous and asynchronous packets during
 // one session. Only the latter carry a three-word completion header.
 bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t) {
-    const bool async = kFixedAsyncFileio || (g_fileio_async && !fileio_old_layout(method, args, size));
+    const bool async = g_services.async_fileio && !fileio_old_layout(method, args, size);
     const auto base = args + (async ? 12u : 0u);
     const auto word = [base](std::uint32_t offset) { return ee_read<std::uint32_t>(base + offset); };
     if (async) store_ram<std::uint32_t>(ret, 1);
@@ -68,7 +68,7 @@ bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t size, s
             return true;
         }
         g_fileio_result = ee_read<std::uint32_t>(args);
-        copy_to_ram(ret, g_loadfile_version, 4);
+        copy_to_ram(ret, g_services.loadfile.data(), 4);
         return true;
     case 0: {
         const auto path = ee_text(base + (async ? 8u : 4u));
@@ -261,7 +261,7 @@ void install_servers() {
             return true;
         }
         if (method == 0xFF) {
-            copy_to_ram(ret, g_loadfile_version, 4);
+            copy_to_ram(ret, g_services.loadfile.data(), 4);
             return true;
         }
         std::fprintf(stderr, "[loadfile] method %u\n", method);

@@ -1,5 +1,3 @@
-// Included once by the IOP library adapter. The adapter binds its installed
-// export table and checkpoint representation. All handlers live here.
 #include "iop/kernel.hpp"
 
 #include "iop/iop_hw.hpp"
@@ -280,13 +278,24 @@ void send_mbx(Cpu &c, int id, std::uint32_t message, bool from_interrupt) {
     m.messages.push_back(message);
 }
 
+// timrman exposes a single counter through both the compare/IRQ registers
+// and the callback API. Their queued callbacks have separate generations.
 struct HardTimer {
-    std::uint32_t compare = 0, handler = 0, common = 0, source = 1, prescale = 1;
+    std::uint32_t source = 1, prescale = 1;
+    std::uint32_t compare = 0, handler = 0, common = 0;
     bool running = false;
     std::uint64_t generation = 0;
+    std::uint32_t irq_compare = 0, mode = 0, line = 14, reached = 0;
+    std::uint64_t irq_generation = 0;
+    std::uint64_t start = 0;
+    std::uint32_t initial = 0;
+
+    void set_counter(std::uint32_t ticks) {
+        start = now();
+        initial = ticks;
+    }
 };
 std::map<std::uint32_t, HardTimer> g_hard_timers;
-std::map<std::uint32_t, std::uint64_t> g_hard_timer_start;
 
 std::uint64_t timer_cycles(const HardTimer &t, std::uint32_t ticks) {
     const std::uint64_t per_tick = (t.source & 4u) ? 2343u : std::max<std::uint32_t>(t.prescale, 1u);
@@ -300,28 +309,20 @@ void arm_hard_timer(std::uint32_t id);
 // again with the repeat bit (bit 6). Lines: the 16-bit timers use 4 to 6, the 32-bit ones 14 to 16 (the IOP's root counters).
 // The call numbers and mode bits are those of ps2sdk's timrman (iop/kernel/include/timrman.h, AFL-2.0); Zone of the Enders' IOP_MAIN.IRX
 // uses a 5 ms timer this way (compare 0x2D000, mode 0x158) to wake its worker thread.
-struct IrqTimer {
-    std::uint32_t compare = 0, mode = 0, source = 1, prescale = 1, line = 14;
-    std::uint64_t generation = 0;
-};
-std::map<std::uint32_t, IrqTimer> g_irq_timers;
-// The "compare value reached" flag (0x800) of the timers' mode register, which GetTimerStatus returns and clears. Kept apart from
-// IrqTimer so that struct, and with it the save-state layout, stays as it was; a flag that was set at the moment of a save is lost.
-std::map<std::uint32_t, std::uint32_t> g_irq_timer_reached;
 std::uint32_t g_irq_timers_16 = 0, g_irq_timers_32 = 0;
 
 void arm_irq_timer(std::uint32_t id) {
-    IrqTimer &t = g_irq_timers[id];
-    const std::uint64_t generation = ++t.generation;
-    if (!(t.mode & 0x10u) || !t.compare) return;
-    const std::uint64_t per_tick = (t.source & 4u) ? 2343u : std::max<std::uint32_t>(t.prescale, 1u);
-    schedule(now() + static_cast<std::uint64_t>(t.compare) * per_tick, Job{kJobHardTimer, id | 0x80000000u, static_cast<std::uint32_t>(generation), static_cast<std::uint32_t>(generation >> 32)});
+    HardTimer &t = g_hard_timers.at(id);
+    const std::uint64_t generation = ++t.irq_generation;
+    if (!(t.mode & 0x10u) || !t.irq_compare) return;
+    schedule(now() + timer_cycles(t, t.irq_compare), Job{kJobHardTimer, id | 0x80000000u,
+             static_cast<std::uint32_t>(generation), static_cast<std::uint32_t>(generation >> 32)});
 }
 
 void fire_irq_timer(std::uint32_t id, std::uint64_t generation) {
-    const auto it = g_irq_timers.find(id);
-    if (it == g_irq_timers.end() || it->second.generation != generation) return;
-    g_irq_timer_reached[id] |= 0x800u;
+    const auto it = g_hard_timers.find(id);
+    if (it == g_hard_timers.end() || it->second.irq_generation != generation) return;
+    it->second.reached = 0x800u;
     hw::raise_interrupt(it->second.line);
     if (it->second.mode & 0x40u) arm_irq_timer(id);
 }
@@ -329,8 +330,8 @@ void fire_irq_timer(std::uint32_t id, std::uint64_t generation) {
 std::uint32_t hard_timer_counter(std::uint32_t id) {
     const auto it = g_hard_timers.find(id);
     if (it == g_hard_timers.end()) return 0;
-    const std::uint64_t start = g_hard_timer_start.try_emplace(id, now()).first->second;
-    return static_cast<std::uint32_t>((now() - start) / timer_cycles(it->second, 1));
+    const auto &timer = it->second;
+    return timer.initial + static_cast<std::uint32_t>((now() - timer.start) / timer_cycles(timer, 1));
 }
 
 void fire_hard_timer(std::uint32_t id, std::uint64_t generation) {
@@ -379,26 +380,19 @@ Thread *target_thread(Cpu &c) {
     return t;
 }
 
-// The installed import table omits optional IRX exports whose state
-// (mailboxes, timer registers, borrowed module IDs) cannot be checkpointed.
-// Keep their original relative ordering in the dynamic loader.
-void dynamic_export(const char *library, std::uint32_t ordinal, const char *name, HleFunction fn) {
-    if constexpr (has_dynamic_modules) def(library, ordinal, name, fn);
-}
-
 void install_sysmem() {
     def("sysmem", 4, "AllocSysMemory", [](Cpu &c) { c.r[2] = alloc(arg(c, 1), static_cast<int>(arg(c, 0)), arg(c, 2)); });
     def("sysmem", 5, "FreeSysMemory", [](Cpu &c) { free(arg(c, 0)); c.r[2] = 0; });
-    dynamic_export("sysmem", 6, "QueryMemSize", [](Cpu &c) { c.r[2] = kRamSize; });
-    dynamic_export("sysmem", 7, "QueryMaxFreeMemSize", [](Cpu &c) { c.r[2] = free_max(); });
-    dynamic_export("sysmem", 8, "QueryTotalFreeMemSize", [](Cpu &c) { c.r[2] = free_total(); });
-    dynamic_export("sysmem", 9, "QueryBlockTopAddress", [](Cpu &c) { c.r[2] = arg(c, 0); });
-    dynamic_export("sysmem", 10, "QueryBlockSize", fixed_result<0>);
+    def("sysmem", 6, "QueryMemSize", [](Cpu &c) { c.r[2] = kRamSize; });
+    def("sysmem", 7, "QueryMaxFreeMemSize", [](Cpu &c) { c.r[2] = free_max(); });
+    def("sysmem", 8, "QueryTotalFreeMemSize", [](Cpu &c) { c.r[2] = free_total(); });
+    def("sysmem", 9, "QueryBlockTopAddress", [](Cpu &c) { c.r[2] = arg(c, 0); });
+    def("sysmem", 10, "QueryBlockSize", fixed_result<0>);
     def("sysmem", 14, "Kprintf", [](Cpu &c) { print(format(c, arg(c, 0), 1)); c.r[2] = 0; });
 }
 
 void install_loadcore() {
-    dynamic_export("loadcore", 4, "FlushIcache", fixed_result<0>);
+    def("loadcore", 4, "FlushIcache", fixed_result<0>);
     def("loadcore", 5, "FlushDcache", fixed_result<0>);
     def("loadcore", 6, "RegisterLibraryEntries", [](Cpu &c) {
         const std::uint32_t table = arg(c, 0);
@@ -406,8 +400,8 @@ void install_loadcore() {
         c.r[2] = 0;
     });
     def("loadcore", 7, "ReleaseLibraryEntries", fixed_result<0>);
-    dynamic_export("loadcore", 12, "QueryBootMode", fixed_result<0>);
-    dynamic_export("loadcore", 27, "SetRebootTimeLibraryHandlingMode", fixed_result<0>);
+    def("loadcore", 12, "QueryBootMode", fixed_result<0>);
+    def("loadcore", 27, "SetRebootTimeLibraryHandlingMode", fixed_result<0>);
 }
 
 void install_intrman() {
@@ -472,7 +466,7 @@ void install_thbase() {
             start_thread(t->id, arg(c, 1));
         }
     });
-    dynamic_export("thbase", 7, "StartThreadArgs", [](Cpu &c) {
+    def("thbase", 7, "StartThreadArgs", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
         unlink_waiter(*t);
@@ -480,7 +474,7 @@ void install_thbase() {
         c.r[2] = 0;
     });
     def("thbase", 8, "ExitThread", exit_thread);
-    dynamic_export("thbase", 9, "ExitDeleteThread", [](Cpu &c) {
+    def("thbase", 9, "ExitDeleteThread", [](Cpu &c) {
         Thread *t = current();
         const int id = t ? t->id : 0;
         exit_thread(c);
@@ -494,9 +488,9 @@ void install_thbase() {
         }
     };
     def("thbase", 10, "TerminateThread", terminate);
-    dynamic_export("thbase", 11, "iTerminateThread", terminate);
-    dynamic_export("thbase", 12, "DisableDispatchThread", fixed_result<0>);
-    dynamic_export("thbase", 13, "EnableDispatchThread", fixed_result<0>);
+    def("thbase", 11, "iTerminateThread", terminate);
+    def("thbase", 12, "DisableDispatchThread", fixed_result<0>);
+    def("thbase", 13, "EnableDispatchThread", fixed_result<0>);
     auto change_priority = [](Cpu &c) {
         if (auto *t = target_thread(c)) {
             const int prio = static_cast<int>(arg(c, 1));
@@ -505,7 +499,7 @@ void install_thbase() {
         }
     };
     def("thbase", 14, "ChangeThreadPriority", change_priority);
-    dynamic_export("thbase", 15, "iChangeThreadPriority", change_priority);
+    def("thbase", 15, "iChangeThreadPriority", change_priority);
     auto rotate = [](Cpu &c) {
         Thread *t = current();
         if (t && (arg(c, 0) == 0 || static_cast<int>(arg(c, 0)) == t->priority)) {
@@ -514,8 +508,8 @@ void install_thbase() {
         }
         c.r[2] = 0;
     };
-    dynamic_export("thbase", 16, "RotateThreadReadyQueue", rotate);
-    dynamic_export("thbase", 17, "iRotateThreadReadyQueue", rotate);
+    def("thbase", 16, "RotateThreadReadyQueue", rotate);
+    def("thbase", 17, "iRotateThreadReadyQueue", rotate);
     auto release_wait = [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t) {
@@ -525,17 +519,17 @@ void install_thbase() {
         }
         c.r[2] = t ? 0u : static_cast<std::uint32_t>(kErrorUnknownThread);
     };
-    dynamic_export("thbase", 18, "ReleaseWaitThread", release_wait);
-    dynamic_export("thbase", 19, "iReleaseWaitThread", release_wait);
+    def("thbase", 18, "ReleaseWaitThread", release_wait);
+    def("thbase", 19, "iReleaseWaitThread", release_wait);
     def("thbase", 20, "GetThreadId", [](Cpu &c) { c.r[2] = current() ? static_cast<std::uint32_t>(current()->id) : 0u; });
-    dynamic_export("thbase", 21, "CheckThreadStack", [](Cpu &c) { c.r[2] = 0x1000; });
+    def("thbase", 21, "CheckThreadStack", [](Cpu &c) { c.r[2] = 0x1000; });
     auto refer = [](Cpu &c) {
         if (auto *t = target_thread(c); t && arg(c, 1))
             write_words(arg(c, 1), t->attr, t->option, t->status, t->entry, t->stack, t->stack_size, t->gp,
                         t->init_priority, t->priority, t->waiting() ? sdk_wait_type(t->wait) : 0, t->wait_id, t->wakeups);
     };
     def("thbase", 22, "ReferThreadStatus", refer);
-    dynamic_export("thbase", 23, "iReferThreadStatus", refer);
+    def("thbase", 23, "iReferThreadStatus", refer);
     def("thbase", 24, "SleepThread", [](Cpu &c) {
         Thread *t = current();
         c.r[2] = 0;
@@ -548,15 +542,15 @@ void install_thbase() {
             else ++t->wakeups;
         }
     };
-    dynamic_export("thbase", 25, "WakeupThread", wakeup);
+    def("thbase", 25, "WakeupThread", wakeup);
     def("thbase", 26, "iWakeupThread", wakeup);
     auto cancel_wakeup = [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         c.r[2] = t ? static_cast<std::uint32_t>(t->wakeups) : static_cast<std::uint32_t>(kErrorUnknownThread);
         if (t) t->wakeups = 0;
     };
-    dynamic_export("thbase", 27, "CancelWakeupThread", cancel_wakeup);
-    dynamic_export("thbase", 28, "iCancelWakeupThread", cancel_wakeup);
+    def("thbase", 27, "CancelWakeupThread", cancel_wakeup);
+    def("thbase", 28, "iCancelWakeupThread", cancel_wakeup);
     // SuspendThread / ResumeThread (and the i- variants for interrupt handlers). ps2sdk's own thread manager only has stubs that
     // return KE_ERROR here, so the behaviour is that of the console's thread manager as its documentation describes it: a ready or
     // running thread becomes SUSPEND, a waiting one WAIT-SUSPEND (it stays suspended when the wait ends); a dormant thread gives
@@ -589,10 +583,10 @@ void install_thbase() {
         else if (t->status == kWaitSuspend) t->status = kWait;
         else c.r[2] = static_cast<std::uint32_t>(-415);
     };
-    dynamic_export("thbase", 29, "SuspendThread", suspend);
-    dynamic_export("thbase", 30, "iSuspendThread", suspend);
-    dynamic_export("thbase", 31, "ResumeThread", resume);
-    dynamic_export("thbase", 32, "iResumeThread", resume);
+    def("thbase", 29, "SuspendThread", suspend);
+    def("thbase", 30, "iSuspendThread", suspend);
+    def("thbase", 31, "ResumeThread", resume);
+    def("thbase", 32, "iResumeThread", resume);
     def("thbase", 33, "DelayThread", [](Cpu &c) {
         c.r[2] = 0;
         Thread *t = current();
@@ -607,13 +601,13 @@ void install_thbase() {
     def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
     auto set_alarm = [](Cpu &c) {
         const auto delay = read_clock(arg(c, 0));
-        schedule(now() + std::max<std::uint64_t>(1, delay), alarm_job(arg(c, 1), arg(c, 2)));
+        schedule(now() + std::max<std::uint64_t>(1, delay), Job{kJobAlarm, arg(c, 1), arg(c, 2)});
         c.r[2] = 0;
     };
-    dynamic_export("thbase", 35, "SetAlarm", set_alarm);
+    def("thbase", 35, "SetAlarm", set_alarm);
     def("thbase", 36, "iSetAlarm", set_alarm);
     auto cancel_alarm = [](Cpu &c) {
-        cancel_alarm_jobs(arg(c, 0), arg(c, 1));
+        cancel_alarms(arg(c, 0), arg(c, 1));
         c.r[2] = 0;
     };
     def("thbase", 37, "CancelAlarm", cancel_alarm);
@@ -625,12 +619,12 @@ void install_thbase() {
         write32(arg(c, 2), static_cast<std::uint32_t>(usec % 1000000u));
         c.r[2] = 0;
     });
-    dynamic_export("thbase", 41, "GetSystemStatusFlag", fixed_result<0>);
-    dynamic_export("thbase", 43, "GetSystemTimeLow", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(now()); });
+    def("thbase", 41, "GetSystemStatusFlag", fixed_result<0>);
+    def("thbase", 43, "GetSystemTimeLow", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(now()); });
 
     // 42 GetThreadCurrentPriority: KE_ILLEGAL_CONTEXT inside an interrupt handler, else the running thread's current priority
     // (thbase.c). With no thread running the idle thread is meant, whose priority is 127 (CreateThread refuses anything above 126).
-    dynamic_export("thbase", 42, "GetThreadCurrentPriority", [](Cpu &c) {
+    def("thbase", 42, "GetThreadCurrentPriority", [](Cpu &c) {
         if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
         const Thread *t = current();
         c.r[2] = static_cast<std::uint32_t>(t ? t->priority : 127);
@@ -639,7 +633,7 @@ void install_thbase() {
     // 44 ReferSystemStatus(info, size): size below sizeof(iop_sys_status_t) (0x40) gives KE_ERROR; else `size` bytes are zeroed and
     // status (0 in a thread, 3 with interrupts disabled, 4 in an interrupt handler), systemLowTimerWidth (32), idleClocks, kernelClocks,
     // comesOutOfIdleCount and threadSwitchCount are filled (thbase.c). This kernel keeps no clock statistics, so those stay 0.
-    dynamic_export("thbase", 44, "ReferSystemStatus", [](Cpu &c) {
+    def("thbase", 44, "ReferSystemStatus", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0), size = arg(c, 1);
         if (size < 0x40u) { c.r[2] = static_cast<std::uint32_t>(-1); return; }
         for (std::uint32_t i = 0; i < std::min(size, kRamSize); i += 4) write32(p + i, 0);
@@ -653,7 +647,7 @@ void install_thbase() {
     // running thread), KE_ILLEGAL_SIZE (-432) when size is below sizeof(iop_thread_run_status_t) (0x2C). Layout (thbase.h):
     // status, currentPriority, waitType, waitId, wakeupCount, regContext, runClocks (lo, hi), intrPreemptCount, threadPreemptCount,
     // releaseCount. The register context and the run statistics are not kept here and read 0.
-    dynamic_export("thbase", 45, "ReferThreadRunStatus", [](Cpu &c) {
+    def("thbase", 45, "ReferThreadRunStatus", [](Cpu &c) {
         if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
         const int id = static_cast<int>(arg(c, 0));
         const std::uint32_t p = arg(c, 1), size = arg(c, 2);
@@ -675,7 +669,7 @@ void install_thbase() {
     // thread). The console's thread manager fills a new stack with 0xFF and returns how much of it was never touched. This kernel
     // does not fill stacks (a game can depend on what is in there), so it returns the room that is left below the thread's stack
     // pointer: the same figure at the moment of the call, never smaller than the console's lowest-ever figure.
-    dynamic_export("thbase", 46, "GetThreadStackFreeSize", [](Cpu &c) {
+    def("thbase", 46, "GetThreadStackFreeSize", [](Cpu &c) {
         if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
         const int id = static_cast<int>(arg(c, 0));
         Thread *t = id < 0 ? nullptr : thread(id);
@@ -693,7 +687,7 @@ void install_thbase() {
     // DormantThread (xthbase.h); any other value is the id of a semaphore, event flag, mailbox, variable or fixed pool and lists the
     // threads waiting on it, KE_ILLEGAL_TYPE (-431) when it is none of those (thbase.c). Object ids here are small numbers, so the
     // first nine objects of a game share their id with a TMID_ type; the type wins, as the ids of the console are far above 9.
-    dynamic_export("thbase", 47, "GetThreadmanIdList", [](Cpu &c) {
+    def("thbase", 47, "GetThreadmanIdList", [](Cpu &c) {
         if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
         const int type = static_cast<int>(arg(c, 0));
         const std::uint32_t buf = arg(c, 1), count_at = arg(c, 3);
@@ -754,7 +748,7 @@ void install_thsemap() {
             else queue_wait(c, kWaitSema, static_cast<int>(arg(c, 0)), s->waiters);
         }
     });
-    dynamic_export("thsemap", 9, "PollSema", [](Cpu &c) {
+    def("thsemap", 9, "PollSema", [](Cpu &c) {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
         if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
         if (it->second.count > 0) { --it->second.count; c.r[2] = 0; }
@@ -772,8 +766,8 @@ void install_thsemap() {
         write32(p + 20, static_cast<std::uint32_t>(it->second.waiters.size()));
         c.r[2] = 0;
     };
-    dynamic_export("thsemap", 11, "ReferSemaStatus", refer);
-    dynamic_export("thsemap", 12, "iReferSemaStatus", refer);
+    def("thsemap", 11, "ReferSemaStatus", refer);
+    def("thsemap", 12, "iReferSemaStatus", refer);
 }
 
 void install_thevent() {
@@ -806,8 +800,8 @@ void install_thevent() {
         c.r[2] = take_event(it->second, arg(c, 1), arg(c, 2), arg(c, 3))
             ? 0u : static_cast<std::uint32_t>(kErrorEventCondition);
     };
-    dynamic_export("thevent", 11, "PollEventFlag", poll);
-    dynamic_export("thevent", 12, "iPollEventFlag", poll);
+    def("thevent", 11, "PollEventFlag", poll);
+    def("thevent", 12, "iPollEventFlag", poll);
     auto refer = [](Cpu &c) {
         auto it = g_events.find(static_cast<int>(arg(c, 0)));
         if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
@@ -820,7 +814,7 @@ void install_thevent() {
         c.r[2] = 0;
     };
     def("thevent", 13, "ReferEventFlagStatus", refer);
-    dynamic_export("thevent", 14, "iReferEventFlagStatus", refer);
+    def("thevent", 14, "iReferEventFlagStatus", refer);
 }
 
 void install_thmsgbx() {
@@ -1007,13 +1001,13 @@ void install_thvpool() {
 }
 
 void install_sysclib() {
-    dynamic_export("sysclib", 4, "setjmp", [](Cpu &c) {
+    def("sysclib", 4, "setjmp", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0);
         const int regs[12] = {31, 29, 30, 16, 17, 18, 19, 20, 21, 22, 23, 28};
         for (int i = 0; i < 12; ++i) write32(p + 4u * static_cast<std::uint32_t>(i), c.r[regs[i]]);
         c.r[2] = 0;
     });
-    dynamic_export("sysclib", 5, "longjmp", [](Cpu &c) {
+    def("sysclib", 5, "longjmp", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0), value = arg(c, 1);
         const int regs[12] = {31, 29, 30, 16, 17, 18, 19, 20, 21, 22, 23, 28};
         for (int i = 0; i < 12; ++i) c.r[regs[i]] = read32(p + 4u * static_cast<std::uint32_t>(i));
@@ -1021,8 +1015,8 @@ void install_sysclib() {
         c.npc = c.pc + 4;
         c.r[2] = value ? value : 1u;
     });
-    dynamic_export("sysclib", 6, "_toupper", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(std::toupper(static_cast<int>(arg(c, 0) & 0xFF))); });
-    dynamic_export("sysclib", 7, "_tolower", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(std::tolower(static_cast<int>(arg(c, 0) & 0xFF))); });
+    def("sysclib", 6, "_toupper", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(std::toupper(static_cast<int>(arg(c, 0) & 0xFF))); });
+    def("sysclib", 7, "_tolower", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(std::tolower(static_cast<int>(arg(c, 0) & 0xFF))); });
     def("sysclib", 8, "look_ctype_table", [](Cpu &c) {
         const int ch = static_cast<int>(arg(c, 0) & 0xFF);
         std::uint32_t t = 0;
@@ -1035,7 +1029,7 @@ void install_sysclib() {
         if (std::isxdigit(ch)) t |= 64;
         c.r[2] = t;
     });
-    dynamic_export("sysclib", 10, "memchr", [](Cpu &c) {
+    def("sysclib", 10, "memchr", [](Cpu &c) {
         const auto start = arg(c, 0), count = arg(c, 2);
         if (std::uint64_t{phys(start)} + count <= 0x00800000u) {
             const auto offset = native_memory::find({g_ram, kRamSize}, ram_offset(start), count,
@@ -1070,7 +1064,7 @@ void install_sysclib() {
         else for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
     };
     def("sysclib", 12, "memcpy", [](Cpu &c) { watch_copy("memcpy", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
-    dynamic_export("sysclib", 13, "memmove", [](Cpu &c) { watch_copy("memmove", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
+    def("sysclib", 13, "memmove", [](Cpu &c) { watch_copy("memmove", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
     def("sysclib", 14, "memset", [](Cpu &c) {
         watch_copy("memset", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]);
         if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
@@ -1081,13 +1075,13 @@ void install_sysclib() {
         }
         c.r[2] = arg(c, 0);
     });
-    dynamic_export("sysclib", 15, "bcmp", [](Cpu &c) {
+    def("sysclib", 15, "bcmp", [](Cpu &c) {
         const std::uint32_t a = arg(c, 0), b = arg(c, 1), n = arg(c, 2);
         if (ram_fits(a, n) && ram_fits(b, n)) { c.r[2] = std::memcmp(ram_ptr(a), ram_ptr(b), n) ? 1u : 0u; return; }
         bad_span("sysclib bcmp", a, n, "compared round to the start");
         c.r[2] = native_memory::compare({g_ram, kRamSize}, ram_offset(a), ram_offset(b), std::min(n, kRamSize)) != 0;
     });
-    dynamic_export("sysclib", 16, "bcopy", [](Cpu &c) { copy(arg(c, 1), arg(c, 0), arg(c, 2)); });
+    def("sysclib", 16, "bcopy", [](Cpu &c) { copy(arg(c, 1), arg(c, 0), arg(c, 2)); });
     def("sysclib", 17, "bzero", [](Cpu &c) { fill_ram("sysclib bzero", arg(c, 0), 0, arg(c, 1)); });
     def("sysclib", 19, "sprintf", [](Cpu &c) {
         const std::string s = format(c, arg(c, 1), 2);
@@ -1099,14 +1093,14 @@ void install_sysclib() {
         copy_ram_string("sysclib strcat", arg(c, 0) + static_cast<std::uint32_t>(length), arg(c, 1));
         c.r[2] = arg(c, 0);
     });
-    dynamic_export("sysclib", 21, "strchr", [](Cpu &c) {
+    def("sysclib", 21, "strchr", [](Cpu &c) {
         for (std::uint32_t p = arg(c, 0);; ++p) {
             const std::uint8_t ch = read8(p);
             if (ch == (arg(c, 1) & 0xFF)) { c.r[2] = p; return; }
             if (!ch) { c.r[2] = 0; return; }
         }
     });
-    dynamic_export("sysclib", 22, "strcmp", [](Cpu &c) {
+    def("sysclib", 22, "strcmp", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(native_memory::compare_strings({g_ram, kRamSize},
             ram_offset(arg(c, 0)), ram_offset(arg(c, 1)), 4096));
     });
@@ -1114,7 +1108,7 @@ void install_sysclib() {
         copy_ram_string("sysclib strcpy", arg(c, 0), arg(c, 1));
         c.r[2] = arg(c, 0);
     });
-    dynamic_export("sysclib", 25, "index", [](Cpu &c) {
+    def("sysclib", 25, "index", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 0), 4096);
         const auto pos = s.find(static_cast<char>(arg(c, 1)));
         c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
@@ -1122,7 +1116,7 @@ void install_sysclib() {
     def("sysclib", 27, "strlen", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(ram_string_length(arg(c, 0), 65536));
     });
-    dynamic_export("sysclib", 28, "strncat", [](Cpu &c) {
+    def("sysclib", 28, "strncat", [](Cpu &c) {
         const std::string a = ram_string(arg(c, 0), 4096), b = ram_string(arg(c, 1), arg(c, 2));
         put_ram("sysclib strncat", arg(c, 0) + static_cast<std::uint32_t>(a.size()), b.c_str(), b.size() + 1);
         c.r[2] = arg(c, 0);
@@ -1152,17 +1146,17 @@ void install_sysclib() {
         }
         c.r[2] = dst;
     });
-    dynamic_export("sysclib", 32, "strrchr", [](Cpu &c) {
+    def("sysclib", 32, "strrchr", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 0), 4096);
         const auto pos = s.rfind(static_cast<char>(arg(c, 1)));
         c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
     });
-    dynamic_export("sysclib", 34, "strstr", [](Cpu &c) {
+    def("sysclib", 34, "strstr", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 0), 4096), n = ram_string(arg(c, 1), 4096);
         const auto pos = s.find(n);
         c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
     });
-    dynamic_export("sysclib", 35, "strtok", [](Cpu &c) {
+    def("sysclib", 35, "strtok", [](Cpu &c) {
         std::uint32_t p = arg(c, 0) ? arg(c, 0) : g_strtok_next;
         const std::string delim = ram_string(arg(c, 1), 256);
         const auto is_delim = [&delim](std::uint8_t ch) { return ch && delim.find(static_cast<char>(ch)) != std::string::npos; };
@@ -1189,19 +1183,19 @@ void install_sysclib() {
         if (arg(c, 1)) write32(arg(c, 1), arg(c, 0) + static_cast<std::uint32_t>(end - s.c_str()));
         c.r[2] = static_cast<std::uint32_t>(v);
     });
-    dynamic_export("sysclib", 38, "strtoul", [](Cpu &c) {
+    def("sysclib", 38, "strtoul", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 0), 256);
         char *end = nullptr;
         const unsigned long long v = std::strtoull(s.c_str(), &end, static_cast<int>(arg(c, 2)));
         if (arg(c, 1)) write32(arg(c, 1), arg(c, 0) + static_cast<std::uint32_t>(end - s.c_str()));
         c.r[2] = static_cast<std::uint32_t>(v);
     });
-    dynamic_export("sysclib", 40, "_wmemcopy", [](Cpu &c) { copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
-    dynamic_export("sysclib", 41, "_wmemset", [](Cpu &c) {
+    def("sysclib", 40, "_wmemcopy", [](Cpu &c) { copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
+    def("sysclib", 41, "_wmemset", [](Cpu &c) {
         for (std::uint32_t i = 0; i < std::min(arg(c, 2), kRamSize); i += 4) write32(arg(c, 0) + i, arg(c, 1));
         c.r[2] = arg(c, 0);
     });
-    dynamic_export("sysclib", 42, "vsprintf", [](Cpu &c) {
+    def("sysclib", 42, "vsprintf", [](Cpu &c) {
         auto list = arg(c, 2);
         const auto out = format_words(arg(c, 1), [&] {
             const auto v = read32(list);
@@ -1219,8 +1213,8 @@ void install_stdio() {
         print(s);
         c.r[2] = static_cast<std::uint32_t>(s.size());
     });
-    dynamic_export("stdio", 6, "putchar", [](Cpu &c) { print(std::string(1, static_cast<char>(arg(c, 0)))); c.r[2] = arg(c, 0); });
-    dynamic_export("stdio", 7, "puts", [](Cpu &c) { print(ram_string(arg(c, 0), 4096) + "\n"); c.r[2] = 0; });
+    def("stdio", 6, "putchar", [](Cpu &c) { print(std::string(1, static_cast<char>(arg(c, 0)))); c.r[2] = arg(c, 0); });
+    def("stdio", 7, "puts", [](Cpu &c) { print(ram_string(arg(c, 0), 4096) + "\n"); c.r[2] = 0; });
 }
 
 // The start arguments a game hands over as (length, pointer); empty when they do not lie inside IOP memory.
@@ -1342,13 +1336,13 @@ void install_vblank() {
     };
     def("vblank", 4, "WaitVblankStart", [](Cpu &c) { wait(c, 0); });
     def("vblank", 5, "WaitVblankEnd", [](Cpu &c) { wait(c, 1); });
-    dynamic_export("vblank", 6, "WaitVblank", [](Cpu &c) { wait(c, 0); });
-    dynamic_export("vblank", 7, "WaitNonVblank", [](Cpu &c) { wait(c, 1); });
-    dynamic_export("vblank", 8, "RegisterVblankHandler", [](Cpu &c) {
+    def("vblank", 6, "WaitVblank", [](Cpu &c) { wait(c, 0); });
+    def("vblank", 7, "WaitNonVblank", [](Cpu &c) { wait(c, 1); });
+    def("vblank", 8, "RegisterVblankHandler", [](Cpu &c) {
         g_vblank_handlers.push_back(VblankHandler{static_cast<int>(arg(c, 0)), arg(c, 2), arg(c, 3)});
         c.r[2] = 0;
     });
-    dynamic_export("vblank", 9, "ReleaseVblankHandler", [](Cpu &c) {
+    def("vblank", 9, "ReleaseVblankHandler", [](Cpu &c) {
         g_vblank_handlers.erase(std::remove_if(g_vblank_handlers.begin(), g_vblank_handlers.end(), [&](const VblankHandler &h) {
             return h.edge == static_cast<int>(arg(c, 0)) && h.handler == arg(c, 1);
         }), g_vblank_handlers.end());
@@ -1358,54 +1352,51 @@ void install_vblank() {
 
 void install_timrman() {
     def("timrman", 4, "AllocHardTimer", [](Cpu &c) {
-        if constexpr (has_dynamic_modules) {
-            IrqTimer &t = g_irq_timers[g_next_hard_timer];
-            t.source = arg(c, 0);
-            t.prescale = arg(c, 2);
-            t.line = arg(c, 1) == 16 ? 4 + (g_irq_timers_16++ % 3) : 14 + (g_irq_timers_32++ % 3);
-        }
+        auto &t = g_hard_timers[g_next_hard_timer];
+        t.source = arg(c, 0);
+        t.prescale = arg(c, 2);
+        t.line = arg(c, 1) == 16 ? 4 + (g_irq_timers_16++ % 3) : 14 + (g_irq_timers_32++ % 3);
+        t.set_counter(0);
         c.r[2] = g_next_hard_timer++;
     });
-    dynamic_export("timrman", 5, "ReferHardTimer", fixed_result<1>);
+    def("timrman", 5, "ReferHardTimer", fixed_result<1>);
     def("timrman", 6, "FreeHardTimer", [](Cpu &c) {
         const auto id = arg(c, 0);
         g_hard_timers.erase(id);
-        g_hard_timer_start.erase(id);
-        g_irq_timers.erase(id);
-        g_irq_timer_reached.erase(id);
         c.r[2] = 0;
     });
-    dynamic_export("timrman", 7, "SetTimerMode", [](Cpu &c) {
-        if (const auto it = g_irq_timers.find(arg(c, 0)); it != g_irq_timers.end()) {
+    def("timrman", 7, "SetTimerMode", [](Cpu &c) {
+        if (const auto it = g_hard_timers.find(arg(c, 0)); it != g_hard_timers.end()) {
             it->second.mode = arg(c, 1);
-            g_hard_timer_start[arg(c, 0)] = now();
+            it->second.set_counter(0);
             arm_irq_timer(arg(c, 0));
         }
         c.r[2] = 0;
     });
     // GetTimerStatus: the mode register, with the flag that the counter reached the compare value; reading clears the flag
     // (follows upstream 309e03f; the mode bits are those of ps2sdk's timrman.h, AFL-2.0)
-    dynamic_export("timrman", 8, "GetTimerStatus", [](Cpu &c) {
-        const auto it = g_irq_timers.find(arg(c, 0));
-        c.r[2] = it == g_irq_timers.end() ? 0u : it->second.mode | g_irq_timer_reached[arg(c, 0)];
-        g_irq_timer_reached[arg(c, 0)] = 0;
-    });
-    dynamic_export("timrman", 9, "SetTimerCounter", [](Cpu &c) {
+    def("timrman", 8, "GetTimerStatus", [](Cpu &c) {
         const auto it = g_hard_timers.find(arg(c, 0));
-        if (it != g_hard_timers.end()) g_hard_timer_start[arg(c, 0)] = now() - std::min<std::uint64_t>(now(), static_cast<std::uint64_t>(arg(c, 1)) * timer_cycles(it->second, 1));
+        if (it == g_hard_timers.end()) { c.r[2] = 0; return; }
+        c.r[2] = it->second.mode | it->second.reached;
+        it->second.reached = 0;
+    });
+    def("timrman", 9, "SetTimerCounter", [](Cpu &c) {
+        const auto it = g_hard_timers.find(arg(c, 0));
+        if (it != g_hard_timers.end()) it->second.set_counter(arg(c, 1));
         c.r[2] = 0;
     });
-    dynamic_export("timrman", 10, "GetTimerCounter", [](Cpu &c) { c.r[2] = hard_timer_counter(arg(c, 0)); });
-    dynamic_export("timrman", 11, "SetTimerCompare", [](Cpu &c) {
-        if (const auto it = g_irq_timers.find(arg(c, 0)); it != g_irq_timers.end()) {
-            it->second.compare = arg(c, 1);
+    def("timrman", 10, "GetTimerCounter", [](Cpu &c) { c.r[2] = hard_timer_counter(arg(c, 0)); });
+    def("timrman", 11, "SetTimerCompare", [](Cpu &c) {
+        if (const auto it = g_hard_timers.find(arg(c, 0)); it != g_hard_timers.end()) {
+            it->second.irq_compare = arg(c, 1);
             arm_irq_timer(arg(c, 0));
         }
         c.r[2] = 0;
     });
-    dynamic_export("timrman", 16, "GetHardTimerIntrCode", [](Cpu &c) {
-        const auto it = g_irq_timers.find(arg(c, 0));
-        c.r[2] = it == g_irq_timers.end() ? 14u : it->second.line;
+    def("timrman", 16, "GetHardTimerIntrCode", [](Cpu &c) {
+        const auto it = g_hard_timers.find(arg(c, 0));
+        c.r[2] = it == g_hard_timers.end() ? 14u : it->second.line;
     });
     def("timrman", 20, "SetTimerHandler", [](Cpu &c) {
         HardTimer &t = g_hard_timers[arg(c, 0)];
@@ -1423,7 +1414,7 @@ void install_timrman() {
     });
     def("timrman", 23, "StartHardTimer", [](Cpu &c) {
         g_hard_timers[arg(c, 0)].running = true;
-        if constexpr (has_dynamic_modules) g_hard_timer_start[arg(c, 0)] = now();
+        g_hard_timers[arg(c, 0)].set_counter(0);
         arm_hard_timer(arg(c, 0));
         c.r[2] = 0;
     });
@@ -1442,8 +1433,8 @@ std::uint32_t dma_register(std::uint32_t ch, std::uint32_t reg) {
 std::uint32_t g_dma_direction[16];
 
 void install_dmacman() {
-    dynamic_export("dmacman", 16, "dmac_set_dpcr2", fixed_result<0>);
-    dynamic_export("dmacman", 17, "dmac_get_dpcr2", fixed_result<0>);
+    def("dmacman", 16, "dmac_set_dpcr2", fixed_result<0>);
+    def("dmacman", 17, "dmac_get_dpcr2", fixed_result<0>);
     def("dmacman", 28, "sceSetSliceDMA", [](Cpu &c) {
         const std::uint32_t ch = arg(c, 0) & 15u;
         write32(dma_register(ch, 0), arg(c, 1));
@@ -1512,12 +1503,8 @@ void install_libraries() {
     g_vblank_handlers.clear();
     for (auto &queue : g_vblank_waiters) queue.clear();
     std::fill_n(g_dma_direction, std::size(g_dma_direction), 0u);
-    reset_alarm_jobs();
     g_hard_timers.clear();
-    g_irq_timers.clear();
-    g_irq_timer_reached.clear();
     g_irq_timers_16 = g_irq_timers_32 = 0;
-    g_hard_timer_start.clear();
     g_vpls.clear();
     g_next_object = 1;
     g_rotate_order = 1ull << 40;
@@ -1525,56 +1512,52 @@ void install_libraries() {
     g_next_hard_timer = 1;
     register_job(kJobHardTimer, [](const Job &j) { fire_hard_timer(j.a, j.b | (static_cast<std::uint64_t>(j.c) << 32)); });
     register_job(kJobAlarm, [](const Job &j) {
-        const auto alarm = take_alarm(j);
-        if (!alarm) return;
-        if (const auto again = call_guest(alarm->a, alarm->b))
-            schedule(now() + again, alarm_job(alarm->a, alarm->b));
+        if (const auto again = call_guest(j.a, j.b))
+            schedule(now() + again, j);
     });
-    if constexpr (has_dynamic_modules) register_job(kJobDeleteThread, [](const Job &j) { delete_thread(static_cast<int>(j.a)); });
+    register_job(kJobDeleteThread, [](const Job &j) { delete_thread(static_cast<int>(j.a)); });
     register_job(kJobDelayWake, [](const Job &j) {
         auto *t = waiter(static_cast<int>(j.a), kWaitDelay, 0);
         const auto order = j.b | (std::uint64_t{j.c} << 32);
         if (t && (!order || order == t->order)) wake(*t, 0);
     });
-    if constexpr (has_dynamic_modules) {
-        register_hle_library("sysmem", 0x0101);
-        register_hle_library("loadcore", 0x0101);
-        register_hle_library("intrman", 0x0102);
-        register_hle_library("thbase", 0x0101);
-        register_hle_library("thsemap", 0x0101);
-        register_hle_library("thevent", 0x0101);
-        register_hle_library("thmsgbx", 0x0101);
-        register_hle_library("thfpool", 0x0101);
-        register_hle_library("thvpool", 0x0101);
-        register_hle_library("sysclib", 0x0103);
-        register_hle_library("stdio", 0x0102);
-        register_hle_library("modload", 0x0102);
-        register_hle_library("vblank", 0x0101);
-        register_hle_library("timrman", 0x0101);
-        register_hle_library("dmacman", 0x0101);
-        register_hle_library("heaplib", 0x0101);
-        register_hle_library("secrman", 0x0101);
-    }
+    register_hle_library("sysmem", 0x0101);
+    register_hle_library("loadcore", 0x0101);
+    register_hle_library("intrman", 0x0102);
+    register_hle_library("thbase", 0x0101);
+    register_hle_library("thsemap", 0x0101);
+    register_hle_library("thevent", 0x0101);
+    register_hle_library("thmsgbx", 0x0101);
+    register_hle_library("thfpool", 0x0101);
+    register_hle_library("thvpool", 0x0101);
+    register_hle_library("sysclib", 0x0103);
+    register_hle_library("stdio", 0x0102);
+    register_hle_library("modload", 0x0102);
+    register_hle_library("vblank", 0x0101);
+    register_hle_library("timrman", 0x0101);
+    register_hle_library("dmacman", 0x0101);
+    register_hle_library("heaplib", 0x0101);
+    register_hle_library("secrman", 0x0101);
     install_sysmem();
     install_loadcore();
     install_intrman();
     install_thbase();
     install_thsemap();
     install_thevent();
-    if (has_dynamic_modules) install_thmsgbx();
-    if (has_dynamic_modules) install_thfpool();
-    if (has_dynamic_modules) install_thvpool();
+    install_thmsgbx();
+    install_thfpool();
+    install_thvpool();
     install_sysclib();
     install_stdio();
-    if (has_dynamic_modules) install_modload();
+    install_modload();
     install_vblank();
     install_timrman();
     install_dmacman();
-    if (has_dynamic_modules) install_heaplib();
+    install_heaplib();
     install_misc();
 }
 
-void sync_objects(ps2::state::Stream &s) {
+void libs_state(ps2::state::Stream &s) {
     s.tag("ioplibs");
     s.map(g_semas, [&s](Sema &v) {
         s.fields(v.count, v.max, v.attr, v.option);
@@ -1584,6 +1567,30 @@ void sync_objects(ps2::state::Stream &s) {
         s.fields(v.bits, v.attr, v.option);
         s.deque(v.waiters);
     });
+    s.map(g_mbxs, [&s](Mbx &v) {
+        s.fields(v.attr, v.option);
+        s.deque(v.messages);
+        s.deque(v.waiters);
+    });
+    s.map(g_fpls, [&s](Fpl &v) {
+        s.fields(v.attr, v.option, v.block_size, v.blocks, v.base);
+        s.vec(v.free);
+        s.deque(v.waiters);
+    });
+    s.map(g_vpls, [&s](Vpl &v) {
+        s.fields(v.attr, v.option, v.base, v.size);
+        s.map(v.blocks);
+        s.deque(v.waiters);
+    });
+    s.map(g_heaps, [&s](std::set<std::uint32_t> &v) { s.set(v); });
+    s.vec(g_vblank_handlers);
+    for (auto &queue : g_vblank_waiters) s.vec(queue);
+    s.map(g_hard_timers, [&s](HardTimer &t) {
+        s.fields(t.source, t.prescale, t.compare, t.handler, t.common, t.running, t.generation);
+        s.fields(t.irq_compare, t.mode, t.line, t.reached, t.irq_generation, t.start, t.initial);
+    });
+    s.fields(g_irq_timers_16, g_irq_timers_32, g_next_hard_timer, g_next_object);
+    s.fields(g_rotate_order, g_strtok_next, g_dma_direction);
 }
 
 } // namespace ps2::iop::kernel

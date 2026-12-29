@@ -5,9 +5,7 @@
 #include <stdexcept>
 
 namespace {
-enum class InvalidLength { ignore, reject };
-
-void check_boot_flags(InvalidLength expected) {
+int check_boot_flags(const char *image) {
     iop::reset();
     iop::run(8192);
     check((sif::get_reg(4) & kAll) == kAll, "initial services ready");
@@ -26,36 +24,31 @@ void check_boot_flags(InvalidLength expected) {
         } catch (const std::runtime_error &) {
             rejected = true;
         }
-        check(rejected == (size == 24 && expected == InvalidLength::reject),
+        check(rejected == (size == 24),
               "only a complete header with a truncated argument may report a length error");
         check((sif::get_reg(4) & kAll) == kAll, "truncated reset cannot restart the IOP");
     }
-}
 
-// The vendor library's wait: 1 while BOOTEND is up.
-int vendor_sync() { return (sif::get_reg(4) & kBootEnd) ? 1 : 0; }
+    // Both ROM and image resets publish the installed endpoints before
+    // returning. A second reset must not inherit a deadline from the first.
+    const auto start = iop::kernel::now();
+    for (const char *command : {image, "", image}) {
+        ee_iop_reset(command);
+        check((sif::get_reg(4) & kAll) == kAll, "boot flags ready on the first poll");
+        check(iop::kernel::now() == start, "no virtual wait after synchronous boot");
+    }
 
-inline void reset_and_wait(const char *arg, const char *what) {
-    char text[160];
-    check((sif::get_reg(4) & kAll) == kAll, "the IOP is up before the reset");
-    ee_iop_reset(arg);
-    std::snprintf(text, sizeof text, "%s: SIFINIT, CMDINIT and BOOTEND are down right after the reset command", what);
-    check((sif::get_reg(4) & kAll) == 0, text);
-    std::snprintf(text, sizeof text, "%s: the vendor wait `while (f())` ends at its first poll", what);
-    check(vendor_sync() == 0, text);
-    std::uint32_t polls = 0;
-    while (!(sif::get_reg(4) & kBootEnd) && polls++ < 1000) iop::run(1000);   // while (!SifIopSync())
-    std::snprintf(text, sizeof text, "%s: BOOTEND comes back after the boot time", what);
-    check(polls > 0 && polls < 1000, text);
-    std::snprintf(text, sizeof text, "%s: SIFINIT, CMDINIT and BOOTEND are all up again", what);
-    check((sif::get_reg(4) & kAll) == kAll, text);
-}
+    bool rejected = false;
+    try {
+        ee_iop_reset("rom0:UDNL cdrom0:\\MODULES\\MISSING.IMG;1");
+    } catch (const std::runtime_error &) { rejected = true; }
+    check(rejected, "missing boot image cannot report a successful reboot");
+    check((sif::get_reg(4) & kAll) == kAll, "failed admission leaves the previous services ready");
 
-int check_restored_flags(auto before_load) {
     sif::set_reg(1, kPacket);
     ps2::state::Writer out;
     sif::state(out);
-    before_load();
+    iop::reset(); // Reinstall host endpoints before restoring their state.
     ps2::state::Reader in(out.out.data(), out.out.size());
     sif::state(in);
     in.require_end();

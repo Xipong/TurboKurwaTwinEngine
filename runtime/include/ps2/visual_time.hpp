@@ -30,5 +30,8 @@ template<class Token> struct SourceFrame {
     std::int64_t time_ns{-1};
     std::int64_t host_time_ns{};
     std::int64_t period_ns{nominal_tick_ns};
+    // Actual source publication edge. The paced host_time_ns can be in the
+    // future and must never be used to measure source handoff latency.
+    std::int64_t ready_ns{};
 };
 } // namespace ps2::scene_source

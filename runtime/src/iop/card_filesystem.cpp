@@ -17,7 +17,7 @@ constexpr std::size_t kCardBytes=std::size_t(kPageBytes)*kPages;
 
 // ---- is a card whole? ----
 
-// The three ECC bytes of 128 bytes of a page ([mymc] ps2mc_ecc.py _ecc_calculate, [mcman] McDataChecksum; scripts/mcformat.py has
+// The three ECC bytes of 128 bytes of a page ([mymc] ps2mc_ecc.py _ecc_calculate, [mcman] McDataChecksum; tests/mcformat.py has
 // the same in Python, with the sources): column parity from 0x77 over the bits of every byte under the masks 55 33 0F / AA CC F0,
 // line parity from 0x7F over the index of every byte whose bits have odd parity (~index for the first byte, index for the second).
 void chunk_ecc(const std::uint8_t *chunk, std::uint8_t *ecc) {
@@ -439,7 +439,7 @@ void file_chunks(const Volume &volume, std::span<const unsigned> clusters, std::
 
 }
 
-// The fixed 8 MB PS2 filesystem layout documented in scripts/mcformat.py ([mymc] format and [ps2sdk mcman] mcman_format2).
+// The fixed 8 MB PS2 filesystem layout documented in tests/mcformat.py ([mymc] format and [ps2sdk mcman] mcman_format2).
 // Only the superblock, indirect FAT, FAT and two root directory entries are written. All other pages (including both
 // backup blocks) are erased. This builds a new image in memory; it never takes existing card data as input.
 std::vector<std::uint8_t> formatted_card() {

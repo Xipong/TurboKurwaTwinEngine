@@ -18,6 +18,11 @@ struct DeviceRamBytes {
     virtual void copy(std::size_t extent, std::size_t offset, std::span<std::uint8_t> out) const = 0;
 };
 
+class OwnedRamSnapshot;
+namespace ram_policy {
+std::optional<OwnedRamSnapshot> snapshot(std::uint32_t, std::size_t);
+}
+
 class OwnedRamSnapshot {
     struct Part {
         std::shared_ptr<const DeviceRamBytes> source;
@@ -41,7 +46,7 @@ class OwnedRamSnapshot {
         }
         bytes_.insert(bytes_.end(),live.begin()+at,live.end());
     }
-    friend std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_t, std::size_t);
+    friend std::optional<OwnedRamSnapshot> ram_policy::snapshot(std::uint32_t, std::size_t);
 public:
     OwnedRamSnapshot() = default;
     explicit OwnedRamSnapshot(std::span<const std::uint8_t> bytes):bytes_(bytes.begin(),bytes.end()) {}

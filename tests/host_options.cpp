@@ -61,9 +61,9 @@ int main() {
     host_runner::Launch launch(machine, "guest");
     if (!parse(launch, {"player", "--arg", "two words", "--adapter", "extra", "--frames", "50",
                         "--fullscreen", "--ntsc", "--frame-at", "12", "--frame-at", "2", "--frame-at", "12",
-                        "--save-state", "4:C:\\save.qs", "--load-state", "newest", "--rtc", "42",
+                        "--save-state", "4:C:\\save.qs", "--load-state", "newest", "--quick-dir", "qa", "--rtc", "42",
                         "--press", "1:cross+start", "--axis", "2:lx:80"})) return 10;
-    if (!launch.window || !launch.fullscreen || launch.load_path != "newest" ||
+    if (!launch.window || !launch.fullscreen || launch.load_path != "newest" || machine.quick_dir != "qa" ||
         launch.args != std::vector<std::string>{"guest", "two words", "extra"} ||
         machine.command_line.find("--arg \"two words\"") == std::string::npos ||
         machine.pal || !machine.rate_forced || machine.max_frames != 50 || machine.rtc_epoch != 42 ||
@@ -78,6 +78,7 @@ int main() {
     };
     if (!accepted({"player", "--window"}) || accepted({"player", "--adapter"}) ||
         accepted({"player", "--save-state", "4:"}) || accepted({"player", "--save-state", "bad:path"}) ||
+        accepted({"player", "--quick-dir", ""}) || accepted({"player", "--quick-dir", "a", "--quick-dir", "b"}) ||
         accepted({"player", "--frame-at", "1abc"}) || accepted({"player", "--frame-every", "-1"}) ||
         accepted({"player", "--rtc", "18446744073709551616"})) return 12;
     return 0;

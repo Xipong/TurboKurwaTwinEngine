@@ -37,6 +37,8 @@ struct MachineOptions {
     std::vector<Press> presses;
     std::vector<AxisPress> axis_presses;
     std::function<void()> on_vblank;
+    std::string user_data_dir; // absolute profile chosen once by the host
+    std::string quick_dir;     // optional explicit state/report location
     std::string memcard_path;
     std::function<void()> on_memcard_saved;
     std::string save_state_path;
@@ -75,6 +77,7 @@ void load_context(Cpu &c, const ThreadContext &t);
 std::uint64_t rtc_seconds();  // the clock the game reads, in seconds since 1970 (UTC), see Options::rtc_epoch
 void set_budget(Cpu &c, std::int64_t cycles);
 void schedule(int event, std::uint64_t at, std::function<void()> action);
+void cancel_event(int event);
 std::uint64_t scheduled_at(int event);
 bool preempt(Cpu &c);
 
@@ -114,7 +117,9 @@ std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged
 std::uint16_t pad_rumble(int pad = 0);
-// The pad state set above goes on to the controller ports at a frame boundary; a test with no frames calls this to take it over now.
+// A guest reset discards the queued input but keeps physical port ownership.
+void reset_native_input();
+// Take over the host samples at the next frame boundary, or now in a test.
 void latch_pads_now();
 void set_audio_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
 // Producer-owner reset/load notification, independent of UI save/load notices.
@@ -153,7 +158,7 @@ bool quick_file_shutdown_failed() noexcept;
 // The window thread calls this in its loop: a request the emulation does not answer (the game hangs inside the runner) is given up
 // after a few seconds, and an F9 is then answered from the window thread, without a save state.
 void quick_watchdog();
-// Adapter-owned location for saves, reports or logs.
+// Location for quick saves and reports.
 std::string quick_folder(const char *kind);
 // The newest quick save, "" when there is none (--load-state newest).
 std::string quick_newest_state();

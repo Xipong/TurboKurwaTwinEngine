@@ -59,8 +59,7 @@ PS2_RAM_FUNCTION void publish_device_ram(std::uint32_t at,std::size_t bytes,std:
 
 // Capture the logical bytes at this EE turn. Only retained device sources
 // and an owned copy of the selected RAM region may cross to the consumer.
-PS2_RAM_FUNCTION std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_t at,std::size_t bytes) {
-    if (at > kRamSize || bytes > kRamSize-at) throw std::out_of_range("invalid guest RAM snapshot");
+PS2_RAM_FUNCTION std::optional<OwnedRamSnapshot> ram_policy::snapshot(std::uint32_t at,std::size_t bytes) {
     if (!bytes || !deferred_ram::pending.load(std::memory_order_acquire)) return {};
     using namespace deferred_ram;
     auto *owner=current();
@@ -79,7 +78,7 @@ PS2_RAM_FUNCTION std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(st
 
 // EE memory-to-memory transfers preserve logical byte ownership. A later
 // read of either bank observes its own version, including after overlap.
-PS2_RAM_FUNCTION void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
+PS2_RAM_FUNCTION void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes,const char *) {
     assert(to<=kRamSize && from<=kRamSize && bytes<=kRamSize-std::max(to,from));
     if(!bytes)return;
     std::optional<ProjectedRam::CpuGaps> gaps;

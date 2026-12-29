@@ -104,19 +104,15 @@ void check_file_mirrors(const char (&path)[N], const std::size_t *requested = nu
           "IOPHEAP reads a wrapped EE path and publishes a complete file across mirrored RAM");
 }
 
-int run_bounds(iop_fixture::Exports exports, auto check_disc) {
+int run_bounds(auto check_disc) {
     std::vector<iop_fixture::Imports> libraries{
-        {0x000, "sysclib", {11, 12, 14, 17, 20, 23, 27, 29, 30}},
+        {0x000, "sysclib", {10, 11, 12, 14, 15, 17, 20, 22, 23, 27, 29, 30}},
         {0x100, "ioman", {6}},
         {0x200, "sifman", {7}},
         {0x300, "sifcmd", {12, 23}},
         {0x400, "cdvdman", {6, 28}},
+        {0x500, "modload", {17}},
     };
-    if (exports == iop_fixture::Exports::dynamic) {
-        auto &sysclib = libraries.front().ordinals;
-        sysclib.insert(sysclib.end(), {10, 15, 22});
-        libraries.push_back({0x500, "modload", {17}});
-    }
     iop::reset();
     const auto module = iop_fixture::module(0x700, 0x6E0, libraries);
     check(kernel::alloc(UINT32_MAX) == 0, "oversized IOP allocation is refused before rounding");
@@ -166,8 +162,7 @@ int run_bounds(iop_fixture::Exports exports, auto check_disc) {
     call("sysclib", 12, {0x3000, 0x4000, 256});
     check(std::memcmp(iop::g_ram + 0x3000, iop::g_ram + 0x4000, 256) == 0, "memcpy copies");
     check(call("sysclib", 11, {0x3000, 0x4000, 256}) == 0, "memcmp of equal blocks is 0");
-    if (exports == iop_fixture::Exports::dynamic)
-        check(call("sysclib", 15, {0x3000, 0x4000, 256}) == 0, "bcmp of equal blocks is 0");
+    check(call("sysclib", 15, {0x3000, 0x4000, 256}) == 0, "bcmp of equal blocks is 0");
     call("sysclib", 14, {0x3000, 0x77, 16});
     check(iop::g_ram[0x3000] == 0x77 && iop::g_ram[0x300F] == 0x77 && iop::g_ram[0x3010] == 0x10, "memset fills exactly");
     std::memcpy(iop::g_ram + 0x5000, "hello", 6);
@@ -185,10 +180,8 @@ int run_bounds(iop_fixture::Exports exports, auto check_disc) {
     check(std::memcmp(iop::g_ram + kIop - 4, "hell", 4) == 0 && std::strcmp(reinterpret_cast<char *>(iop::g_ram), "o world!") == 0,
           "strcpy at the end of memory goes on at the start (the memory is mirrored)");
     check(call("sysclib", 27, {kIop - 4}) == 12, "strlen follows a RAM mirror");
-    if (exports == iop_fixture::Exports::dynamic) {
-        check(call("sysclib", 10, {kIop - 4, 'w', 12}) == kIop + 2, "memchr returns a guest address across the mirror");
-        check(call("sysclib", 22, {kIop - 4, 0x5000}) == 0, "strcmp spans the mirror");
-    }
+    check(call("sysclib", 10, {kIop - 4, 'w', 12}) == kIop + 2, "memchr returns a guest address across the mirror");
+    check(call("sysclib", 22, {kIop - 4, 0x5000}) == 0, "strcmp spans the mirror");
     iop::g_ram[0] = 0xff;
     check(call("sysclib", 11, {kIop - 4, 0x5000, 5}) == 0xff - 'o', "memcmp returns the exact unsigned byte difference");
     check(call("sysclib", 29, {kIop - 4, 0x5000, 4}) == 0, "strncmp respects its limit at the mirror");
@@ -203,19 +196,15 @@ int run_bounds(iop_fixture::Exports exports, auto check_disc) {
     check(iop::g_ram[kIop - 1] == 0 && iop::g_ram[0] == 0 && iop::g_ram[55] == 0, "bzero past the end goes on at the start");
     call("sysclib", 11, {kIop - 4, 0x100, 0x1000});
     check(padding_intact(), "memcmp past the end does not crash");
-    if (exports == iop_fixture::Exports::dynamic) {
-        call("sysclib", 15, {kIop - 4, 0x100, 0x1000});
-        check(padding_intact(), "bcmp past the end does not crash");
-    }
+    call("sysclib", 15, {kIop - 4, 0x100, 0x1000});
+    check(padding_intact(), "bcmp past the end does not crash");
 
     // ---- ioman ----
     auto t0 = std::chrono::steady_clock::now();
     check(static_cast<std::int32_t>(call("ioman", 6, {999, 0x6000, 0xFFFFFFFFu})) < 0, "ioman read of a bad fd fails");
     check(seconds_since(t0) < 1.0, "ioman read of 4 GiB does not allocate 4 GiB first");
-    if (exports == iop_fixture::Exports::dynamic) {
-        check(call("modload", 17, {static_cast<std::uint32_t>(module_id), kIop - 8}) == 0, "ReferModuleStatus answers");
-        check(padding_intact(), "ReferModuleStatus at the end of memory stays inside it");
-    }
+    check(call("modload", 17, {static_cast<std::uint32_t>(module_id), kIop - 8}) == 0, "ReferModuleStatus answers");
+    check(padding_intact(), "ReferModuleStatus at the end of memory stays inside it");
 
     // ---- sifman sceSifSetDma (IOP to EE) ----
     std::memset(ps2::g_ram + 0x100000, 0x77, 0x2000);

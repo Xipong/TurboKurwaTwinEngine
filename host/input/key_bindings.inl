@@ -1,5 +1,6 @@
 // Include once from the adapter that defines keymap::Config, kActionNames and action_comment.
 // Both parsing and edits resolve names through the same action_number().
+#include "input/shortcuts.hpp"
 #include <SDL.h>
 #include <algorithm>
 #include <array>
@@ -15,6 +16,28 @@ namespace {
 static_assert(kActionNames.size() == ActionCount);
 
 constexpr int kScancodes = SDL_NUM_SCANCODES;
+
+// Only the bindings identical in both keyboard layouts. The adapter supplies
+// its other controls once, without overwriting an inherited profile.
+void bind_common_inputs(Config &c) {
+    c.inputs[DpadUp] = {SDL_SCANCODE_UP};
+    c.inputs[DpadDown] = {SDL_SCANCODE_DOWN};
+    c.inputs[DpadLeft] = {SDL_SCANCODE_LEFT};
+    c.inputs[DpadRight] = {SDL_SCANCODE_RIGHT};
+    c.inputs[LeftLeft] = {SDL_SCANCODE_A};
+    c.inputs[LeftRight] = {SDL_SCANCODE_D};
+    c.inputs[RightUp] = {SDL_SCANCODE_I};
+    c.inputs[RightDown] = {SDL_SCANCODE_K};
+    c.inputs[RightLeft] = {SDL_SCANCODE_J};
+    c.inputs[RightRight] = {SDL_SCANCODE_L};
+    c.inputs[L1] = {SDL_SCANCODE_LSHIFT, kMouseX2};
+    c.inputs[R1] = {SDL_SCANCODE_F};
+    c.inputs[L2] = {SDL_SCANCODE_Q};
+    c.inputs[L3] = {SDL_SCANCODE_X};
+    c.inputs[Start] = {SDL_SCANCODE_P};
+    c.inputs[Help] = {};
+}
+
 
 std::string squash(const std::string &text) {
     std::string out;
@@ -218,6 +241,11 @@ std::string common_card_lines(const Config &c, const char *shortcuts) {
 }
 
 }  // namespace
+
+std::string edited_file_text(std::string text, const Config &effective, const std::vector<int> &changed) {
+    for (int action : changed) text = with_inputs(text, action, effective.inputs[action]);
+    return text;
+}
 
 std::string with_inputs(const std::string &file_text, int action, const std::vector<int> &inputs) {
     std::string keys;

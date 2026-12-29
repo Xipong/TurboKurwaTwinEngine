@@ -1,7 +1,20 @@
-// Included once inside ps2, after the game's checkpoint and display bindings.
-// Window requests and the watchdog never serialize machine state. The EE
-// captures at a frame boundary and hands only owned bytes to the writer.
+// Included inside ps2, after the machine checkpoint. Game bindings provide
+// the optional live profile, frame source and localized notices.
 namespace quick {
+namespace fs = std::filesystem;
+
+fs::path base_dir() {
+    const auto &path = g_options.quick_dir.empty() ? g_options.user_data_dir : g_options.quick_dir;
+    const auto root = path.empty() ? fs::path(".") : os::path(path);
+    std::error_code error;
+    const auto full = fs::absolute(root, error);
+    return error ? root : full.lexically_normal();
+}
+
+fs::path states_dir() { return base_dir() / "states"; }
+
+#include "quick_keys.inc"
+
 using Clock = std::chrono::steady_clock;
 
 ReportFrames g_report_frames;

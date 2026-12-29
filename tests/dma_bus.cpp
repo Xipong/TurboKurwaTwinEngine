@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <vector>
 
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize + 64], g_spr[kScratchpadSize];
@@ -23,6 +24,8 @@ std::uint8_t *vu1_window(std::uint32_t, bool) { throw std::logic_error("unmapped
 #include "ee/dma_bus.inl"
 }
 }
+
+#include "ram_transfers.hpp"
 
 int main() {
     using namespace ps2;
@@ -66,4 +69,21 @@ int main() {
         ++batches;
     });
     if (batches != 1) return 10;
+    // The last mirrored RAM qword precedes VU0 code, not the next RAM qword.
+    constexpr auto edge = 0x11000000u, alias = edge & (kRamSize - 1);
+    g_ram[alias - 16] = 12;
+    g_ram[alias] = 13;
+    g_vu0_code[0] = 14;
+    if (payload(1, edge - 16, 1) != g_ram + alias - 16) return 11;
+    const auto *mixed = payload(1, edge - 16, 2);
+    if (mixed[0] != 12 || mixed[16] != 14 || invalidations != 2) return 12;
+    // DMA ignores the low four address bits on every bus, including SPR.
+    constexpr auto spr_end = 0x80000000u + kScratchpadSize - 1;
+    if (source(spr_end) != g_spr + kScratchpadSize - 16 || source(spr_end + 1) != g_spr) return 13;
+    q.fill(19);
+    write_qword(spr_end, q.data(), "test");
+    const auto *wrapped = payload(1, spr_end, 2);
+    if (std::memcmp(wrapped, q.data(), q.size()) || wrapped[16] != 8 || spans != 2) return 14;
+    g_watch_on = false;
+    return check_ram_transfers();
 }

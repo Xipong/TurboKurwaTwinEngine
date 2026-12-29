@@ -11,8 +11,10 @@ The translator and tests build from this checkout alone. No game files,
 generated guest code or additional repositories are required.
 Both adapters include `cmake/runtime_tests.cmake` and call
 `ps2_add_runtime_tests()` to exercise the EE, IOP, SIF, CDVD, FILEIO,
-VIF, VU and save fixtures against their actual runtime. Run translator
-checks from an adapter with `python -B tests/ee_generated_fixture.py
+VIF, VU and save fixtures against their actual runtime. In a configured
+consumer build, run `cmake --build build --target ps2runtimechecks` for the
+common device suite. Build and run `ps2savetest` with a separate writable
+profile for memory card publication and recovery. Run translator checks from an adapter with `python -B tests/ee_generated_fixture.py
 codegen_fallthrough --recompiler <eerecomp>`. Run with `--help` for the
 other programs.
 
@@ -99,9 +101,28 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   next 256-frame boundary. MADR advances as each piece enters RAM and the
   IOP queues completion on acceptance of the last piece. The checkpoint stores
   the physical banks once, with the playback cursors and pending transfers.
-  Local bindings supply card paths, native audio sources and game state.
-  SIF, CDVD and file service adapters bind shared operations to their disc
-  source and RPC endpoints. Their queues preserve the order of guest events.
+  A soft reset drops outstanding DMA jobs and serial transfers without
+  ejecting the card or discarding samples already accepted into RAM.
+* SIF uses the protocol found in the reboot image. Copied packets are
+  complete when the copy returns. Interrupt callbacks run on a permitted
+  dispatch. Timer status, mailbox payloads, registered drivers, RPC
+  ownership, queued device work and interrupts survive a checkpoint.
+* CDVD and CDVDFSV share one drive, stream cursor, ring capacity and bank
+  count. Installed files and split volumes publish on the first eligible
+  dispatch. An optical image charges one 400 us seek plus 200 us per
+  sector, with a 1 ms retry for unavailable data. The checkpoint preserves
+  progress through that transfer. These are emulated timing rules.
+* The SIO2 snapshot saves the serial queue, drain position, controller
+  mode, mask and motor mapping. Loading leaves the external card in place
+  and neutralizes live input and vibration until the next sample. The first
+  mount seeds a formatted default card in a new profile. Existing images,
+  explicitly erased cards and recovery files are never seeded over.
+  A damaged card requires a verified backup and a preserved original.
+  Compare an initial image with the independent filesystem implementation
+  using `python -B tests/pc_card_oracle.py path/to/ps2savetest`.
+* The host selects the writable profile once. A separate card path never
+  redirects keys, reports, quick saves or the Vulkan cache. An explicit
+  `--quick-dir` moves the quick-save and report destination only.
 * `ps2/vif_unit.hpp` owns FIFO assembly, control commands, status registers
   and interrupt stalls. Each adapter routes completed commands to the
   execution and graphics paths available to that guest.
@@ -137,6 +158,9 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * F9 uses `runtime/src/quick_report.hpp` for the recent EE frame rate, the
   time since the last frame and the SDL output recorded in the startup log.
   Adapters describe their own state and choose the report directory.
+* Playback requires `ps2-inputs 2` and `check-every 15 slices 64`. Both pad
+  records include L2, R2, Cross and Square pressure. The parser rejects the
+  retired pace directive, out-of-range values and ambiguous checkpoints.
 * `runtime/src/replay_queue.hpp` serializes recording jobs and closes their
   file. The journal captures CPU terms at the source frame, preserves the
   order of outstanding device writes and rejects frames and flushes after close.
@@ -149,7 +173,8 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `PS2_AUDIO_OWNER_TRACE=1` records bounded owner events in nanoseconds.
   `PS2_AUDIO_CLOCK=1` reports SPU2 output, sink deliveries, queue padding
   and discarded frames separately. Neither measures speaker latency.
-* The EE binds a source timestamp in `host/presentation.hpp` before enqueueing.
+* The EE records the actual source-ready time separately from the pacing
+  boundary in `host/presentation.hpp` before enqueueing.
   `host/visual_clock.hpp` samples that timeline once per output. The shared
   `ps2/visual_timeline.hpp` history keeps immutable coefficients and reserves
   phases 0 and 1 for exact endpoints. Adapters define continuity, scene
@@ -166,9 +191,10 @@ See PROVENANCE.md for source attribution and redistribution notices.
 
 ## Device policies
 
-The consumer supplies iop/cpu_policy.hpp with ps2::iop::CpuPolicy. The interpreter
-reads the blocks flag and calls step(cpu, pc) on the single-instruction path.
-This permits instruction probes without imposing debugger state on the player.
+The IOP interpreter runs blocks by default. For instruction-level comparison use
+`PS2_IOP_BLOCKS=0`. A list of hexadecimal addresses in `PS2_IOP_PROBE` also
+selects single stepping and logs the matching instructions. Optionally set
+`PS2_IOP_PROBE_MEM` to a register number to inspect a RAM window.
 The IPU has an optional PS2_IPU_OBSERVER_HEADER compile definition for the decoder
 translation unit. It provides ps2::ipu_observer::start(frame_counter), DecodeScope
 with record_starvation(), and finish(stream). Without it no tracing code is built.

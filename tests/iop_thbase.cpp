@@ -1,5 +1,3 @@
-#pragma once
-
 // Link the thread and semaphore imports used by retail IRX, then run blocking callers in IOP threads.
 #include "iop_module_fixture.hpp"
 #include "iop/kernel.hpp"
@@ -55,7 +53,6 @@ std::vector<int> id_list(int type, std::uint32_t *count = nullptr) {
 }
 bool has(const std::vector<int> &v, int id) { return std::find(v.begin(), v.end(), id) != v.end(); }
 
-// Optional thread-manager exports are present only in the dynamic IRX loader.
 void check_extended_threads(const std::vector<unsigned> &thbase) {
     // 42 GetThreadCurrentPriority: no thread running means the idle thread (127)
     check_eq(th(42), 127, "GetThreadCurrentPriority with no thread running");
@@ -167,13 +164,11 @@ void check_semaphore_list(int W, int sema) {
     check_eq(th(47, 12345, g_scratch + 0x100, 4, 0), -431, "GetThreadmanIdList: an id that is no object");
 }
 
-int run_thbase(iop_fixture::Exports exports) {
-    std::vector<unsigned> thbase{6, 10, 22, 24, 26, 33};
-    std::vector<unsigned> thsemap{4, 6, 8};
-    if (exports == iop_fixture::Exports::dynamic) {
-        thbase.insert(thbase.end(), {25, 29, 30, 31, 32, 42, 44, 45, 46, 47});
-        thsemap.push_back(9);
-    }
+}  // namespace
+
+int main() {
+    const std::vector<unsigned> thbase{6, 10, 22, 24, 25, 26, 29, 30, 31, 32, 33, 42, 44, 45, 46, 47};
+    const std::vector<unsigned> thsemap{4, 6, 8, 9};
     const iop_fixture::Imports imports[]{{0, "thbase", thbase}, {0x100, "thsemap", thsemap}};
     auto module = iop_fixture::module(0x200, 0x1E0, imports);
     const std::uint32_t spin = 0x1000FFFFu;  // 0x1C0 in the image: beq zero, zero, .
@@ -197,7 +192,7 @@ int run_thbase(iop_fixture::Exports exports) {
     run();  // finish the module's start thread
     g_scratch = kernel::alloc(0x1000);
 
-    if (exports == iop_fixture::Exports::dynamic) check_extended_threads(thbase);
+    check_extended_threads(thbase);
 
     const int S = kernel::create_thread(stub_address(thbase, 24, 0), 0x1000, 10, 0, 0, 0);
     kernel::start_thread(S, 0);
@@ -224,7 +219,7 @@ int run_thbase(iop_fixture::Exports exports) {
     check_eq(th(22, W, g_scratch), 0, "ReferThreadStatus on a semaphore waiter");
     check_eq(iop::ram32(g_scratch + 36), 3, "wait type SEMA");
     check_eq(iop::ram32(g_scratch + 40), sema, "wait id identifies the semaphore");
-    if (exports == iop_fixture::Exports::dynamic) check_semaphore_list(W, sema);
+    check_semaphore_list(W, sema);
 
     // Each run advances ~222 us. The 300 us timer from the old execution
     // expires during the second run, well before the restarted thread is due.
@@ -255,15 +250,12 @@ int run_thbase(iop_fixture::Exports exports) {
     // A handler may call an import, but cannot block the interrupted thread.
     kernel::call_guest(stub_address(thsemap, 8, 0x100), sema);
     check_eq(call(g_thsemap, 6, sema), 0, "signal after a rejected interrupt wait");
-    if (exports == iop_fixture::Exports::dynamic) {
-        check_eq(call(g_thsemap, 9, sema), 0, "failed wait leaves no waiter that could steal a permit");
-    } else {
-        check_eq(th(6, W, sema), 0, "start after a rejected interrupt wait");
-        run();
-        check_eq(status(W), kernel::kDormant, "the permit is still available to the next waiter");
-    }
+    check_eq(call(g_thsemap, 9, sema), 0, "failed wait leaves no waiter that could steal a permit");
+    check_eq(call(g_thsemap, 6, sema), 0, "restore the permit consumed by PollSema");
+    check_eq(th(6, W, sema), 0, "start after a rejected interrupt wait");
+    run();
+    check_eq(status(W), kernel::kDormant, "the permit is still available to the next waiter");
 
     std::printf("thbase: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }
-}  // namespace

@@ -2,7 +2,6 @@
 // observation source. Only the emulation thread samples live pads and RAM.
 // ReplayQueue serializes those samples and owns the output file.
 
-const std::string kCheckHeader = "check-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices);
 constexpr int kFlushEvery = 60;        // frames between requested flushes; a stalled writer can increase the crash-loss window
 constexpr std::size_t kKeepRuns = 10;  // run_*.inputs files kept
 
@@ -131,14 +130,13 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     g_rec.state = state;
     g_rec.first = true;
     g_rec.last_frame = g_frames;
-    std::string header = "ps2-inputs " + std::to_string(kRecordingVersion) + "\n" + kCheckHeader + "\n";
+    std::string header = std::string(kInputVersion) + "\n" + kCheckHeader + "\n";
     header += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
     append_recording_source(header);
     if (state.empty()) header += "start power-on frame 0\n";
     else header += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
     header += "recorded " + os::local_file_stamp() + "\n";
     if (g_options.rtc_epoch) header += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
-    if constexpr (kRecordingVersion == 2) header += "pace 1\n";
     const char *card_line = "card none\n";
     if (!g_options.memcard_path.empty()) {
         if (card_at == CardAt::state) {
@@ -165,13 +163,12 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
 
 // ---- the replay ----
 
-struct Replay {
+struct Replay : ReplayInput {
     DigestSequence digests;
-    unsigned slices = kSlices;
 
     std::uint64_t sample(std::uint64_t frame, bool compare) {
         constexpr auto discard = [](std::uint64_t, std::uint64_t) {};
-        digests.sample(frame, discard, slices);
+        digests.sample(frame, discard);
         if (compare) digests.drain(true, discard);
         return digests.chain();
     }
@@ -179,15 +176,10 @@ struct Replay {
     bool first = true;
     bool finished = false;
     int status = 4;  // see replay_status()
-    std::uint64_t began = 0;
-    std::uint64_t end = 0;
     std::uint64_t checked = 0;
     std::uint64_t last_good = 0;
     std::uint64_t first_bad = 0;  // --replay-continue: the checkpoint where the game first went another way, 0 until then
-    std::map<std::uint64_t, std::vector<std::pair<int, PadSample>>> pads;
-    std::map<std::uint64_t, std::uint32_t> checks;
     std::uint64_t read_poll{};
-    std::deque<std::pair<std::uint64_t, std::uint64_t>> misses;
     bool read_ready() {
         ++read_poll;
         if (misses.empty() || read_poll < misses.front().first) return true;
@@ -201,19 +193,6 @@ void replay_error(int status, const std::string &why) {
     g_rep.status = status;
     g_rep.finished = true;
     halt(why);
-}
-
-void append_pad_line(int port, const auto &s) {
-    char line[96];
-    std::snprintf(line, sizeof line, "p%d %llu %04X %u %u %u %u %u %u %d", port,
-                  static_cast<unsigned long long>(g_frames), s.buttons, s.axes[0], s.axes[1],
-                  s.axes[2], s.axes[3], s.l2, s.r2, s.connected ? 1 : 0);
-    g_rec.pad_lines += line;
-    if constexpr (kRecordingVersion == 2) {
-        std::snprintf(line, sizeof line, " %u %u", unsigned(s.cross), unsigned(s.square));
-        g_rec.pad_lines += line;
-    }
-    g_rec.pad_lines += '\n';
 }
 
 // the pad states of this frame (system.cpp, latch_pads)
@@ -243,7 +222,7 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
     for (int p = 0; p < 2; ++p) {
         if (!g_rec.first && pads[p] == g_rec.last[p]) continue;
         g_rec.last[p] = pads[p];
-        append_pad_line(p + 1, pads[p]);
+        append_pad_line(g_rec.pad_lines, p + 1, g_frames, pads[p]);
     }
     g_rec.first = false;
 }

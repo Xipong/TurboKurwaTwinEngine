@@ -2,7 +2,6 @@
 
 #include "ps2/cpu.hpp"
 #include "ps2/ee_interrupts.hpp"
-#include "hw_devices.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -32,13 +31,11 @@ enum Event {
     kEventTimer1,
     kEventTimer2,
     kEventTimer3,
-    kEventDma0,
-    kEventIop = kEventDma0 + 10,
-    // Alarm IDs follow the device slots in the adapter's checkpoint layout.
+    kEventIopVblankEnd,
     kEventGsFinish,
-    kEventCount = kEventGsFinish + devices::graphics_event_slots,
-    // The IPU event has a distinct scheduler identity.
-    kEventIpuDecode = -1
+    kEventIpuDecode,
+    // Kernel alarm identities follow the same devices in every checkpoint.
+    kEventCount
 };
 
 void vblank_start();

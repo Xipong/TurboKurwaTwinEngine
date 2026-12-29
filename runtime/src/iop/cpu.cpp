@@ -1,6 +1,6 @@
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
-#include "iop/cpu_policy.hpp"
+#include "iop/cpu_probes.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -193,7 +193,7 @@ inline bool block_valid(std::uint32_t at) {
 // Both cached blocks and individual instructions enter the same threaded operations.
 // Publish PC, next PC and budget at guest-visible callbacks and slice boundaries.
 void execute(Cpu &c, std::int64_t &budget_out) {
-    static const CpuPolicy policy;
+    static const CpuProbes probes;
     // Null entries execute at a kernel boundary. The last two labels finish a cached
     // block or return from one instruction at a slice boundary.
     static const void *const kBlockCode[] = {
@@ -238,7 +238,7 @@ void execute(Cpu &c, std::int64_t &budget_out) {
     } while (0)
 #define DISPATCH()                                                                                                               \
     do {                                                                                                                         \
-        if (policy.blocks && after == next + 4) {                                                                                \
+        if (probes.blocks && after == next + 4) {                                                                                \
             from_at = 0;                                                                                                         \
             goto block;                                                                                                          \
         }                                                                                                                        \
@@ -295,7 +295,7 @@ enter: {
 step: {
     if (budget-- <= 0) LEAVE();
     pc = next;
-    policy.step(c, pc);
+    probes.step(c, pc);
     if (phys(pc) < 0x00800000u) w = ram32(phys(pc));
     else {
         SAVE();

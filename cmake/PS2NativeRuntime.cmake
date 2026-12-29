@@ -35,9 +35,11 @@ function(ps2_attach_runtime target)
     target_sources(${target} PRIVATE "${src}/os.cpp" "${src}/cop.cpp"
         "${src}/dispatch.cpp" "${src}/ee_interrupts.cpp"
         "${src}/ipu/idct.cpp" "${src}/ipu/ipu.cpp"
-        "${src}/ee/memory.cpp" "${src}/dmac.cpp"
+        "${src}/ee/memory.cpp" "${src}/dmac.cpp" "${src}/ee/vu0_micro.cpp"
         "${src}/ee/kernel.cpp" "${src}/ee/hw.cpp"
         "${src}/iop/cpu.cpp" "${src}/iop/kernel.cpp" "${src}/iop/hw.cpp"
+        "${src}/iop/io.cpp" "${src}/iop/libs.cpp" "${src}/iop/sif.cpp"
+        "${src}/iop/cdvd.cpp" "${src}/iop/cdvdfsv.cpp"
         "${src}/iop/sio2.cpp" "${src}/iop/card_filesystem.cpp" "${src}/iop/spu2.cpp")
     set_source_files_properties("${src}/ipu/idct.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endfunction()

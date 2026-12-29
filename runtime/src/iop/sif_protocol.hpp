@@ -1,9 +1,11 @@
 #pragma once
 
-#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace ps2::sif {
@@ -58,30 +60,30 @@ constexpr std::uint64_t quadword_bytes(std::uint32_t size) {
     return (std::uint64_t{size} + 15u) & ~std::uint64_t{15};
 }
 
-struct DmaTiming {
-    std::uint32_t setup_cycles = 0, cycles_per_byte = 0;
-
-    constexpr bool timed() const { return setup_cycles != 0 || cycles_per_byte != 0; }
-
-    constexpr std::uint64_t completion(std::uint64_t last, std::uint64_t now, std::uint64_t bytes) const {
-        if (!timed()) return 0;
-        return std::max(last, now) + setup_cycles + cycles_per_byte * bytes;
-    }
+// ROM services accept both packet layouts. A pre-2.0 FILEIO in a
+// replacement image can only receive the direct (synchronous) layout.
+struct ModuleVersions {
+    std::array<char, 4> loadfile{'3', '0', '0', '0'};
+    bool async_fileio = true;
 };
 
-// The transfer id is returned after admission. Only the most recently
-// submitted list is polled, even when it waits for an earlier list to drain.
-constexpr int dma_status(std::uint32_t id, std::uint32_t next, std::uint64_t now, std::uint64_t done) {
-    return id + 1 == next && now < done ? 0 : -1;
+constexpr std::optional<ModuleVersions> module_versions(std::string_view image) {
+    const auto version = [image](std::string_view tag) {
+        const auto at = image.find(tag);
+        if (at == image.npos) return std::string_view{};
+        const auto digits = image.substr(at + tag.size(), 4);
+        if (digits.size() != 4 || digits.find_first_not_of("0123456789") != digits.npos)
+            return std::string_view{};
+        return digits;
+    };
+    const auto loadfile = version("PsIIloadfile");
+    if (loadfile.empty()) return std::nullopt;
+    const auto fileio = version("PsIIfileio  ");
+    ModuleVersions modules;
+    for (std::size_t i = 0; i < loadfile.size(); ++i) modules.loadfile[i] = loadfile[i];
+    modules.async_fileio = fileio.empty() || fileio >= "2000";
+    return modules;
 }
-
-struct Timing {
-    DmaTiming dma;
-    std::uint32_t callback_cycles = 0;
-    std::uint32_t reply_usec = 0;
-    std::uint32_t boot_usec = 0;
-    bool reschedule_on_wake = false;
-};
 
 // A queued request owns the bytes admitted at submission. Another DMA can
 // reuse the buffer before the IOP runs, including the last quadword's padding.

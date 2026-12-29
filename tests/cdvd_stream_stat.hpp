@@ -4,6 +4,7 @@
 // buffered sectors. Replying with lbn instead used to leave callers waiting.
 #include "file_rpc.hpp"
 #include "iop/kernel.hpp"
+#include "ps2/state.hpp"
 
 #include <cstdio>
 
@@ -28,11 +29,17 @@ inline void status() {
     check(stream_call(0, 0, 0, 6) == 0, "set up but not started: nothing in the buffer");
     check(stream_call(1000, 0, 0, 1) == 1, "sceCdStStart answers 1");
     check(stream_call(0, 0, 0, 6) == 70, "started: the buffer is full, 7 of its 8 banks of 10 sectors (this answered 0 before)");
+    ps2::state::Writer snapshot;
+    iop::kernel::cdvdfsv_state(snapshot);
     check(stream_call(0, 0, 0, 3) == 1, "sceCdStStop answers 1");
     check(stream_call(0, 0, 0, 6) == 0, "stopped: nothing in the buffer");
     check(stream_call(64, 2, 0x100000, 5) == 1, "sceCdStInit again: 64 sectors in 2 banks");
     check(stream_call(500, 0, 0, 1) == 1, "sceCdStStart answers 1");
     check(stream_call(0, 0, 0, 6) == 32, "two banks: one bank of 32 sectors full");
+    ps2::state::Reader restore(snapshot.out.data(), snapshot.out.size());
+    iop::kernel::cdvdfsv_state(restore);
+    restore.require_end();
+    check(stream_call(0, 0, 0, 6) == 70, "restored stream reports the original capacity and bank count");
 }
 
 inline int result() {

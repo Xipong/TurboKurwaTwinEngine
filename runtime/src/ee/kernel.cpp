@@ -26,9 +26,6 @@ namespace ps2::kernel {
 
 namespace {
 
-enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
-enum WaitType { kWaitNone, kWaitSleep, kWaitSema, kWaitDevice };
-
 constexpr std::uint32_t kKernelStackTop = 0x00080000u;
 constexpr std::uint32_t kSyscallTable = 0x00001800u;
 constexpr std::uint32_t kContextReserve = 0x2A0u;
@@ -118,7 +115,7 @@ std::uint64_t g_order = 0;
 bool g_in_handler = false;
 std::vector<std::uint32_t> g_guest_calls;
 bool g_reschedule = false;
-unsigned g_device_waits = 0;
+bool g_waiting_for_device = false;
 std::vector<int> g_pending_alarms;
 std::uint32_t g_osd_config = 0;
 VSyncFlag g_vsync;
@@ -263,6 +260,7 @@ void block_current(Cpu &c, WaitType type, int id) {
     t->status = kWait;
     t->wait = type;
     t->wait_id = id;
+    if (waiting_for_device(*t)) g_waiting_for_device = true;
     // reschedule saves the blocked context unless handler dispatch defers it.
     if (g_in_handler) save_context(c, t->context);
     reschedule(c);
@@ -275,32 +273,25 @@ void release(Thread &t, std::int64_t result) {
     else make_ready(t);
 }
 
-} // namespace
-
-static_assert(adapter::device_events <= 32);
-void wait_for_device(Cpu &c, unsigned event) {
-    if (event >= adapter::device_events) throw std::logic_error("Invalid device wait");
-    g_device_waits |= 1u << event;
-    block_current(c, kWaitDevice, static_cast<int>(event));
-}
-
-void wake_device(unsigned event) {
-    if (event >= adapter::device_events) throw std::logic_error("Invalid device wake");
-    const auto bit = 1u << event;
-    if (!(g_device_waits & bit)) return;
-    g_device_waits &= ~bit;
-    for (auto &[id, t] : g_threads) {
-        if (t.wait != kWaitDevice || t.wait_id != static_cast<int>(event)) continue;
-        if (t.status != kWait && t.status != kWaitSuspend) continue;
+void wake_device(WaitType type, int id) {
+    if (!g_waiting_for_device) return;
+    g_waiting_for_device = wake_device_waiters(g_threads, type, id, [](Thread &t) {
         release(t, 0);
         g_reschedule = true;
-    }
+    });
 }
+
+} // namespace
+
+void wait_for_sif_server(Cpu &c, std::uint32_t sid) { block_current(c, kWaitSifServer, server_wait_id(sid)); }
+void wake_sif_server(std::uint32_t sid) { wake_device(kWaitSifServer, server_wait_id(sid)); }
+void wait_for_voice_transfer(Cpu &c) { block_current(c, kWaitVoiceTransfer, 0); }
+void wake_voice_transfer() { wake_device(kWaitVoiceTransfer, 0); }
 
 } // namespace ps2::kernel
 
 // Source-bound guest calls inspect the live scheduler state in this TU.
-// Their entry points, memory layouts and checkpoint extensions stay local.
+// Their entry points and memory layouts stay local.
 #include "kernel_adapter.inc"
 
 namespace ps2::kernel {
@@ -571,7 +562,7 @@ void reset() {
     g_current = 0;
     g_next_handler = 1;
     g_in_handler = g_reschedule = false;
-    g_device_waits = 0;
+    g_waiting_for_device = false;
     g_pending_alarms.clear();
     g_display_decode_commands = ipu::decode_commands();
     g_vsync = {};
@@ -1075,16 +1066,16 @@ void state(ps2::state::Stream &s) {
     s.map(g_alarms);
     s.fields(g_current, g_next_handler, g_order, g_reschedule);
     s.vec(g_pending_alarms);
-    adapter::checkpoint(s, g_vsync, g_osd_config, g_boot_argc, g_boot_argv);
+    s.fields(g_vsync.flag, g_vsync.data, g_osd_config, g_boot_argc, g_boot_argv);
     if (s.loading()) {
         g_display_decode_commands = ipu::decode_commands();
-        g_device_waits = 0;
+        g_waiting_for_device = false;
         for (auto &[id, t] : g_threads) {
             if (t.status!=kDormant) renew_thread_incarnation(id);
-            if (t.wait != kWaitDevice || (t.status != kWait && t.status != kWaitSuspend)) continue;
-            if (static_cast<unsigned>(t.wait_id) >= adapter::device_events)
-                throw std::runtime_error("Invalid restored device wait");
-            g_device_waits |= 1u << t.wait_id;
+            if (t.wait < kWaitNone || t.wait > kWaitSifServer ||
+                (t.wait == kWaitVoiceTransfer && t.wait_id != 0))
+                throw std::runtime_error("Invalid restored EE thread wait");
+            if (waiting_for_device(t)) g_waiting_for_device = true;
         }
     }
 }

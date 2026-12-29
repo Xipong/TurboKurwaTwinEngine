@@ -2,6 +2,8 @@
 
 #include "surface_worker.hpp"
 #include "visual_timing.hpp"
+#include <presentation.hpp>
+#include "ps2/hitch.hpp"
 #include <chrono>
 #include <memory>
 #include <stdexcept>
@@ -9,6 +11,22 @@
 #include <utility>
 
 namespace ps2::renderer::gpu {
+
+enum class DrawableState { pending, revoked, ready };
+
+// Optional per-thread evidence. Record the CPU spent finishing native
+// commands separately from the owner recording the visual scene.
+class VisualCpuTimer {
+    double start_;
+public:
+    explicit VisualCpuTimer(bool measure=true)
+        :start_(measure && host_presentation::visual_journal() ? hitch::thread_cpu_ms() : -1.) {}
+    std::int64_t elapsed_ns() const {
+        if (start_<=0.) return -1;
+        const double end=hitch::thread_cpu_ms();
+        return end>=start_ ? static_cast<std::int64_t>((end-start_)*1e6) : -1;
+    }
+};
 
 // Acquire first, sample the visual clock only after owning a drawable.
 // A cancelled admission or a throwing recorder must return its image on
@@ -55,6 +73,20 @@ struct SurfaceReceipt {
     bool success() const { return completion.status==At1VkStatus_Success; }
     bool shown() const { return success() && !stale && !completion.retired; }
     std::uint64_t acknowledge(std::uint64_t source) const { return shown() ? source : 0; }
+
+    void complete(std::uint64_t requested) const {
+        const auto ack=acknowledge(requested);
+        host_presentation::completed(success(),ack,completion.returned);
+        if (ack) hitch_history::observe(hitch_history::Counter::original_ack,ack);
+    }
+    void report(host_presentation::VisualSample sample,std::uint32_t visible_epoch,
+                const session_timing::SourceReceipt &source) const {
+        if (auto *journal=host_presentation::visual_journal())
+            journal->push(timed(sample,visible_epoch,source.frame,source.epoch,surface_ns(source.ready)));
+        if (success())
+            session_timing::session.visual_presented(sample.output,sample.epoch,sample.content,
+                                                     completion.submitted,completion.returned);
+    }
 
     host_presentation::VisualSample timed(host_presentation::VisualSample sample,std::uint32_t visible_epoch,
                                         std::uint64_t source,std::uint64_t epoch,std::int64_t ready_ns) const {

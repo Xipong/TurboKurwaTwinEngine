@@ -14,7 +14,6 @@
 namespace ps2::state {
 class Stream;
 }
-namespace ps2::disc { struct NativeRead; }
 
 namespace ps2::iop::kernel {
 
@@ -83,7 +82,6 @@ enum JobKind : std::uint32_t {
     kJobSifDmaCallback,
     kJobSifBindRetry,
     kJobFsvComplete,
-    kJobSifReply,
     kJobCount
 };
 struct Job {
@@ -96,13 +94,6 @@ void schedule(std::uint64_t at, const Job &job);
 void cancel_alarms(std::uint32_t handler, std::uint32_t arg);
 std::vector<Job> scheduled_movie_reads();
 
-// Shared credit for exact installed reads already scheduled by CDVD.
-void stage_disc_read(const Job &job);
-void stage_disc_read(const Job &job, disc::NativeRead source);
-void discard_disc_read(const Job &job);
-bool movie_read_ready(const Job &job);
-std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job);
-void complete_iop_disc_read(const Job &job);
 void set_disc_error(std::uint32_t error);
 std::uint32_t disc_error();
 
