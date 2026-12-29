@@ -56,6 +56,10 @@ Flush the writer before submission. A retained draw keeps its page alive
 across rollovers. The caller still owns visibility decisions and any VU
 state that later packets read.
 
+For the sampling precision probe, add `--features shader-fixtures` to the
+Vulkan Cargo build and run `ps2_immutable_image [--gpu] --sampling`.
+It checks cutout RGB rounding, alpha thresholds and canvas scale on the device.
+
 Run `ps2_model_vertex` with a software Vulkan device or add `--gpu` for a
 hardware device. It checks actual pixels after sparse packing, interpolation,
 material changes and page eviction.

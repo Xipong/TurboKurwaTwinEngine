@@ -209,6 +209,11 @@ uvec4 canvas_panel(uvec4 ink, vec2 center) {
                      (coverage*prm(29u)+8192u)/16384u);
 }
 
+// Keep unit footprints exact even when division lowers to a reciprocal multiply.
+vec2 canvas_scale(uvec2 source, uvec2 target) {
+    return mix(vec2(source) / vec2(target), vec2(1.0), equal(source, target));
+}
+
 uvec4 pc_scene_canvas_source(uvec2 sample_pos) {
     uint mode = prm(13u);
     uint projection = prm(23u);
@@ -218,7 +223,7 @@ uvec4 pc_scene_canvas_source(uvec2 sample_pos) {
                           float((prm(27u)!=0u ? prm(26u) : prm(3u))));
     vec2 source_extent = vec2(float(prm(17u)), float(prm(18u)));
     float inverse_x = (projection == 1u ? 4.0/3.0 : 1.0);
-    vec2 inverse_scale = source_extent / vec2(prm(30u),prm(31u)) * vec2(inverse_x, 1.0);
+    vec2 inverse_scale = canvas_scale(uvec2(prm(17u), prm(18u)), uvec2(prm(30u), prm(31u))) * vec2(inverse_x, 1.0);
     vec2 source_left = vec2((projection == 1u ? -source_extent.x/6.0 : 0.0), 0.0);
     if (projection > 1u) {
         float xs = uintBitsToFloat(projection);

@@ -11,10 +11,12 @@ vec4 decoded_bilinear(vec4 a, vec4 b, vec4 c, vec4 d, vec2 f, bool cutout) {
     // retain their authored straight-color interpolation even on a fringe.
     AT1_DECODED_PRECISION float support=128.0;
     bool edge=false;
+    bool signed_edge=false;
     if(cutout) {
         vec4 alpha=vec4(a.a,b.a,c.a,d.a);
         bvec4 clear=equal(alpha,vec4(0.0));
         edge=any(clear) && all(lessThanEqual(alpha,vec4(128.0)));
+        signed_edge=any(clear) && !edge;
         if(edge) {
             AT1_DECODED_PRECISION vec4 mask=mix(vec4(128.0),vec4(0.0),clear);
             AT1_DECODED_PRECISION float upper=mask.x+(mask.y-mask.x)*f.x;
@@ -30,6 +32,10 @@ vec4 decoded_bilinear(vec4 a, vec4 b, vec4 c, vec4 d, vec2 f, bool cutout) {
     AT1_DECODED_PRECISION vec4 bottom=c+(d-c)*f.x;
     AT1_DECODED_PRECISION vec4 value=top+(bottom-top)*f.y;
     if(edge && value.a>=0.5 && support>0.0) value.rgb*=128.0/support;
+    // Signed-alpha fringes retain straight RGB. Interpolated UVs can put
+    // an exact half-byte just below the tie. Allow half a 16-bit fractional
+    // step at RGB rounding only. Alpha still drives the original depth test.
+    if(signed_edge) value.rgb+=0.5/65536.0;
     return value;
 }
 
@@ -37,12 +43,17 @@ vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, u
     AT1_DECODED_PRECISION vec2 center=uv-0.5;
     ivec2 cell=ivec2(floor(center));
     AT1_DECODED_PRECISION vec2 f=center-vec2(cell);
-    int xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
-    int xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
-    int ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
-    int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
-    return decoded_bilinear(decoded_tap(ivec2(xa,ya),mip,extent),decoded_tap(ivec2(xb,ya),mip,extent),
-        decoded_tap(ivec2(xa,yb),mip,extent),decoded_tap(ivec2(xb,yb),mip,extent),f,cutout);
+    ivec2 a=cell, b=cell+1;
+    if(all(equal(mode,uvec2(1)))) {
+        // Both logical and physical clamps start at zero. Apply their
+        // intersection once in decoded_tap instead of wrapping each tap.
+        extent=min(extent,size);
+    } else {
+        a=ivec2(wrap_coord(a.x,size.x,mode.x,mn.x,mx.x),wrap_coord(a.y,size.y,mode.y,mn.y,mx.y));
+        b=ivec2(wrap_coord(b.x,size.x,mode.x,mn.x,mx.x),wrap_coord(b.y,size.y,mode.y,mn.y,mx.y));
+    }
+    return decoded_bilinear(decoded_tap(a,mip,extent),decoded_tap(ivec2(b.x,a.y),mip,extent),
+        decoded_tap(ivec2(a.x,b.y),mip,extent),decoded_tap(b,mip,extent),f,cutout);
 }
 
 vec4 decoded_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, bool exact) {

@@ -110,6 +110,7 @@ const FIXTURE_PROGRAMS: &[(&str, &[Entry])] = &[
         shader("cs", "fixtures/shared_layout.comp", &[(0, 0, "STORAGE_BUFFER")]),
     ]),
     ("FixtureTextureSampler", &[
+        shader("precision_probe", "fixtures/precision_probe.comp", &[(0, 1, "STORAGE_BUFFER")]),
         shader("bc_probe", "fixtures/bc_probe.comp", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
             (1, 3, "STORAGE_BUFFER"),
