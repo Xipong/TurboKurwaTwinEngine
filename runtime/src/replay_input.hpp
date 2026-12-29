@@ -37,6 +37,23 @@ struct ReplayInput {
     std::map<std::uint64_t, std::vector<std::pair<int, iop::sio2::Sample>>> pads;
     std::map<std::uint64_t, std::uint32_t> checks;
     std::deque<std::pair<std::uint64_t, std::uint64_t>> misses;
+
+    unsigned sample_ports(std::uint64_t frame, PadSample (&result)[2]) const {
+        unsigned mask = 0;
+        // A sparse recording may omit either port at the start. Inherit
+        // neither the checkpoint's last tick nor physical input on the host.
+        if (frame == began + 1) {
+            result[0] = PadSample{.connected = true};
+            result[1] = {};
+            mask = 3;
+        }
+        if (const auto it = pads.find(frame); it != pads.end())
+            for (const auto &[port, pad] : it->second) {
+                result[port] = pad;
+                mask |= 1u << port;
+            }
+        return mask;
+    }
 };
 
 namespace replay_text {

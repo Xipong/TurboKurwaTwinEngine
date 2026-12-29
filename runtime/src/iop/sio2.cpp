@@ -667,7 +667,7 @@ void reset() {
     soft_reset();
     bus.pads[0] = Pad{};
     bus.pads[1] = Pad{};
-    for (unsigned port = 0; port < ports.size(); ++port) drive_motors(port, false, 0);
+    stop_motors();
     // Reset transport registers, not the mounted image, writer or file lock.
     {
         const std::lock_guard hold(g_card.lock);
@@ -1054,13 +1054,21 @@ void disarm_dma(int channel) {
 void state(ps2::state::Stream &s) {
     s.tag("sio2");
     bus.state(s);
-    const std::lock_guard hold(g_card.lock);
-    s.size(g_card.address);
-    s.pod(g_card.term);
-    if (g_card.address > kCardBytes) throw std::runtime_error("invalid SIO2 card address");
-    // A restored packet resumes with its saved protocol and motor map.
-    // Live buttons and rumble belong to the next hardware sample.
-    if (s.loading()) neutralize_ports();
+    {
+        const std::lock_guard hold(g_card.lock);
+        s.size(g_card.address);
+        s.pod(g_card.term);
+        if (g_card.address > kCardBytes) throw std::runtime_error("invalid SIO2 card address");
+    }
+    // A save can fall after VBlank but before the game reads either port.
+    // Resume that tick, without pulling future input or rumble from the host.
+    auto latched = ports;
+    for (auto &pad : latched)
+        s.fields(pad.buttons, pad.axes, pad.l2, pad.r2, pad.cross, pad.square, pad.connected);
+    if (s.loading()) {
+        ports = latched;
+        stop_motors();
+    }
 }
 
 }

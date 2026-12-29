@@ -128,10 +128,12 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   A checkpoint preserves the pending transfer and its reader. These are
   emulated timing rules.
 * The SIO2 snapshot saves the serial queue, drain position, controller
-  mode, mask and motor mapping. Loading leaves the external card in place
-  and neutralizes live input and vibration until the next sample. The first
-  mount seeds a formatted default card in a new profile. Existing images,
-  explicitly erased cards and recovery files are never seeded over.
+  mode, mask, motor mapping and both samples latched at VBlank. A poll
+  later in the same tick sees the same buttons, axes and pressures. Loading
+  clears queued host input, stops vibration and leaves the external card in
+  place. The next VBlank takes fresh input. The first mount seeds a formatted
+  default card in a new profile. Existing images, explicitly erased cards
+  and recovery files are never seeded over.
   A damaged card requires a verified backup and a preserved original.
   Compare an initial image with the independent filesystem implementation
   using `python -B tests/pc_card_oracle.py path/to/ps2savetest`.
@@ -178,8 +180,10 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   time since the last frame and the SDL output recorded in the startup log.
   Adapters describe their own state and choose the report directory.
 * Playback requires `ps2-inputs 2` and `check-every 15 slices 64`. Both pad
-  records include L2, R2, Cross and Square pressure. A power-on recording
-  can also name a boot mode. Only its adapter can accept that mode before
+  records include L2, R2, Cross and Square pressure. Omitted ports start at
+  the power-on defaults (idle first pad, disconnected second pad). Later
+  frames retain the last recorded sample. A power-on recording can also
+  name a boot mode. Only its adapter can accept that mode before
   execution. A recording made from a checkpoint cannot set it. The parser
   rejects the retired pace directive, out-of-range values and ambiguous
   checkpoints. Both installed and optical media journal guest-visible

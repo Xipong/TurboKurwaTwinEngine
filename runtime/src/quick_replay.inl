@@ -210,13 +210,7 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
                 return;
             }
         }
-        apply = 0;
-        const auto it = g_rep.pads.find(g_frames);
-        if (it != g_rep.pads.end())
-            for (const auto &entry : it->second) {
-                pads[entry.first] = entry.second;
-                apply |= 1u << entry.first;
-            }
+        apply = g_rep.sample_ports(g_frames, pads);
         return;
     }
     if (!recording_active()) return;

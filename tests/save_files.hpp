@@ -850,11 +850,13 @@ void pc_card_cases() {
 }
 
 // Hardware register order, two 12-byte pads and two DMA descriptors
-// (armed byte, MADR, byte length, block count). No host input is serialized.
+// (armed byte, MADR, byte length, block count), card cursor and two
+// latched samples. The SDL mailbox is outside the checkpoint.
 void serial_checkpoint() {
     namespace sio = ps2::iop::sio2;
     constexpr auto dma = 123 + 2 * 12;
-    Bytes image(dma + 2 * 13 + 8 + 1);
+    constexpr auto samples = dma + 2 * 13 + 8 + 1;
+    Bytes image(samples + 2 * 11);
     std::memcpy(image.data(), "sio2", 4);
     const auto word = [&](std::size_t at, std::uint32_t value) {
         std::memcpy(image.data() + at, &value, 4);
@@ -873,7 +875,9 @@ void serial_checkpoint() {
     word(dma + 1, 0x1200);
     word(dma + 5, 48);
     word(dma + 9, 2);
-    image.back() = 0x55;
+    image[samples - 1] = 0x55;
+    const std::uint8_t latched[]{0x20, 0x40, 211, 13, 144, 37, 12, 72, 63, 117, 1};
+    std::copy_n(latched, 11, image.begin() + samples);
     sio::reset();
     const auto restore = [&] {
         ps2::state::Reader saved(image.data(), image.size());
@@ -884,12 +888,19 @@ void serial_checkpoint() {
     ps2::state::Writer saved;
     sio::state(saved);
     check(saved.out == image, "SIO2 checkpoint preserves byte layout");
+    check(sio::sample(0) == sio::Sample{0x4020, {211, 13, 144, 37}, 12, 72, 63, 117, true}
+              && !sio::sample(1).connected, "SIO2 decodes the current tick without host padding");
     for (unsigned i = 0; i < 4; ++i)
         check(sio::read(0x1f808240 + 8 * i) == 0x100 + i && sio::read(0x1f808244 + 8 * i) == 0x104 + i,
               "SIO2 control banks restore in hardware order");
     sio::write(0x1f808260, 1);
     for (unsigned expected : {0xffu, 0x41u, 0x5au, 0u, 0u, 0u, 7u, 0u, 0u})
         check(sio::read(0x1f808264) == expected, "SIO2 resumes partial mode query");
+    image.back() = 2;
+    bool bad_connection = false;
+    try { restore(); } catch (const std::runtime_error &) { bad_connection = true; }
+    check(bad_connection, "SIO2 refuses a malformed second port connection flag");
+    image.back() = 0;
     word(dma + 5, 49);
     bool rejected = false;
     try { restore(); } catch (const std::runtime_error &) { rejected = true; }
@@ -898,8 +909,8 @@ void serial_checkpoint() {
 }
 
 // A guest remaps the motors so the first byte drives the large motor and
-// the third byte drives the small one. The mapping survives F8, while a
-// previously held pedal and active vibration must not leak into the new tick.
+// the third byte drives the small one. A checkpoint can fall between the
+// VBlank input latch and the game's poll of the device.
 void serial_motors() {
     namespace sio = ps2::iop::sio2;
     const auto packet = [](const Bytes &bytes) {
@@ -910,7 +921,10 @@ void serial_motors() {
         for (auto &b : reply) b = sio::read(0x1f808264);
         return reply;
     };
-    sio::publish(0, {.buttons = 0x4000, .cross = 73, .square = 91, .connected = true});
+    const sio::Sample first{.buttons = 0x4000, .cross = 73, .square = 91, .connected = true};
+    const sio::Sample second{0x8320, {16, 17, 18, 19}, 20, 21, 22, 23, true};
+    sio::publish(0, first);
+    sio::publish(1, second);
     packet({1, 0x4f, 0, 0xff, 0xff, 3});
     packet({1, 0x4d, 0, 1, 255, 0, 255, 255, 255});
     const Bytes poll{1, 0x42, 0, 0xde, 0, 1, 0, 0, 0};
@@ -919,16 +933,24 @@ void serial_motors() {
           "SIO2 pressure follows pressed buttons and guest motor mapping");
     ps2::state::Writer state;
     sio::state(state);
+    sio::publish(0, {.buttons = 0x8000, .connected = true});
+    sio::publish(1, {.connected = true});
+    sio::drive_motors(1, true, 87);
     packet({1, 0x4d, 0, 0, 1, 255, 255, 255, 255});
     packet({1, 0x42, 0, 1, 37, 0, 0, 0, 0});
     check(sio::rumble(0) == 0x2501, "SIO2 uses the current mapping before load");
     ps2::state::Reader restore(state.out.data(), state.out.size());
     sio::state(restore);
     restore.require_end();
-    check(!sio::rumble(0), "SIO2 load stops both motors");
-    const auto after = packet(poll);
-    check(after[1] == 0x79 && after[4] == 0xff && !after[15] && sio::rumble(0) == 0xde01,
-          "SIO2 load restores mode and mapping without replaying a pressed pedal");
+    check(!sio::rumble(0) && !sio::rumble(1), "SIO2 load stops both ports' motors");
+    check(sio::sample(0) == first && sio::sample(1) == second, "SIO2 resumes both accepted samples");
+    check(packet(poll) == before && sio::rumble(0) == 0xde01,
+          "SIO2 poll after load sees the same axes, pressure and motor mapping");
+    sio::publish(0, {.connected = true});
+    sio::publish(1, {});
+    const auto next = packet(poll);
+    check(next[4] == 0xff && !next[15] && !sio::sample(1).connected,
+          "next VBlank replaces the saved pedal and port presence");
     sio::publish(0, {});
     check(!sio::rumble(0) && !sio::drive_motors(0, true, 255), "disconnect silences the motors");
     sio::publish(0, {.connected = true});

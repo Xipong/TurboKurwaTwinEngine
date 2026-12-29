@@ -61,6 +61,18 @@ void recording() {
     check(load(header + pad + "e 15 0123dead\n", result));
 }
 
+void sparse_ports() {
+    ReplayInput replay;
+    check(load(header + "start state test.state frame 19\n"
+               "p2 21 4000 128 128 128 128 255 255 1 43 255\ne 22\n", replay));
+    const ps2::PadSample pressed{.buttons = 0x20, .connected = true};
+    ps2::PadSample pads[]{pressed, pressed};
+    check(replay.sample_ports(20, pads) == 3);
+    check(pads[0] == ps2::PadSample{.connected = true} && pads[1] == ps2::PadSample{});
+    check(replay.sample_ports(21, pads) == 2 && pads[1].pressure(6) == 43);
+    check(replay.sample_ports(22, pads) == 0);
+}
+
 void malformed() {
     for (const char *prefix : {
         "ps2-inputs 1\ncheck-every 15 slices 64\n", "ps2-inputs 20\ncheck-every 15 slices 64\n",
@@ -97,5 +109,6 @@ void malformed() {
 
 int main() {
     recording();
+    sparse_ports();
     malformed();
 }

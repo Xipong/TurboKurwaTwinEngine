@@ -38,11 +38,8 @@ inline void publish(unsigned port, const Sample &value) {
 
 inline const Sample &sample(unsigned port) { return ports[port]; }
 
-inline void neutralize_ports() {
-    for (unsigned port = 0; port < ports.size(); ++port) {
-        ports[port] = Sample{.connected = ports[port].connected};
-        motors[port].store(0, std::memory_order_relaxed);
-    }
+inline void stop_motors() {
+    for (auto &motor : motors) motor.store(0, std::memory_order_relaxed);
 }
 
 inline bool drive_motors(unsigned port, bool small, std::uint8_t large) {
