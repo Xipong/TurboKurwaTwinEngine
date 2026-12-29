@@ -387,13 +387,13 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("vs_world_model", "world_model.vert", WORLD_DIRECT)
             .from_source("world.vert", &["MODEL_VERTEX=true"]),
         shader("vs_world_unlit_model", "world_unlit_model.vert", WORLD_DIRECT)
-            .from_source("world.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
+            .from_source("world.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true"]),
         shader("vs_world_map_model", "world_map_model.vert", WORLD_MAP)
             .from_source("world.vert", &["AT1_MODEL_TRIANGLES=true", "MODEL_VERTEX=true"]),
         shader("vs_world_map_interlock", "world_map_interlock.vert", WORLD_MAP)
             .from_source("world.vert", &["AT1_MODEL_TRIANGLES=true", "MODEL_VERTEX=true", "AT1_INTERLOCK_DEPTH"]),
         shader("vs_world_unlit_interlock", "world_unlit_interlock.vert", WORLD_DIRECT)
-            .from_source("world.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true", "AT1_INTERLOCK_DEPTH"]),
+            .from_source("world.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "AT1_INTERLOCK_DEPTH"]),
         shader("vs_world_feedback_capture", "world_feedback_capture.vert", WORLD_MAP),
         shader("vs_world_field", "world_field.vert", WORLD_DIRECT)
             .from_source("world.vert", &["FIELD_VERTEX=true"]),
@@ -409,7 +409,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"), (0, 10, "STORAGE_BUFFER"),
         ]),
         shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT)
-            .from_source("world_indirect.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
+            .from_source("world_indirect.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true"]),
         shader("vs_world_indirect_field", "world_indirect_field.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["FIELD_VERTEX=true"]),
         shader("vs_world_indirect_field_surface", "world_indirect_field_surface.vert", WORLD_INDIRECT)
@@ -573,7 +573,7 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
     let vertex_inputs: Option<&[u32]> = match entry.source {
         "world.vert" | "world_feedback_capture.vert" => Some(&[]),
         "world_indirect.vert" => Some(&[0]),
-        "paired_world.vert" => Some(&[0, 1, 2, 3]),
+        "paired_world.vert" => Some(&[0, 1]),
         "material_model.vert" => Some(&[0, 1, 2]),
         _ => None,
     };

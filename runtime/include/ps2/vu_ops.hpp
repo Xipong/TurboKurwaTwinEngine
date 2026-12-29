@@ -380,8 +380,6 @@ struct FlagPipe {
     }
     PS2_VU_INLINE std::uint32_t mac() const { return mac_v[mac_slot()]; }
     PS2_VU_INLINE std::uint32_t status() const { return status_v[mac_slot()]; }
-    // The low four bits of the status (zero, sign, underflow, overflow): FSAND with a mask inside them.
-    PS2_VU_INLINE std::uint32_t status_low() const { return status() & 0xFu; }
     PS2_VU_INLINE std::uint32_t clip() const {
         for (unsigned k = 1; k <= 8; ++k) {
             const unsigned i = (ch - k) & 7u;

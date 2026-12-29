@@ -10,7 +10,7 @@ void main() {
 #ifdef AT1_UNLIT_TRIANGLE_ENTRY
     RasterVertex result=unlit_model_triangle(uint(gl_VertexIndex),instance.z,raster.pc_material==3u,true);
 #else
-    RasterVertex result=world_vertex_output(instance.w,uint(gl_VertexIndex),true);
+    RasterVertex result=world_vertex_output(instance.w,uint(gl_VertexIndex));
 #endif
     result.si|=WORLD_SETUP_WORDS|world_setup_base;
     emit_raster_vertex(result);

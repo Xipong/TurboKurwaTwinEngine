@@ -53,7 +53,7 @@ scene::ModelTransform pose(float x) {
     return transform;
 }
 
-void exercise(At1VkDevice device) {
+void exercise(At1VkDevice device,bool adjusted) {
     scene::Painter painter;
     check(painter.init(device,scene::NearDepth::small,false,{.object_space_vertices=true}),"Painter init");
     constexpr std::array<Color,4> texels{{
@@ -105,17 +105,29 @@ void exercise(At1VkDevice device) {
     strips.flush();
     check(strips.pages==3,"model page rollover");
     // Red may exceed one. Alpha must saturate before modulating RGB.
-    const scene::ModelSample left{pose(-.25f),pose(0),{0,0},{.5f,1,1.f/128,0,1.f/128,0}};
+    auto a=pose(-.25f);
+    if(adjusted) {
+        // The same band at W=2 needs a homogeneous post-viewport shift.
+        a=pose(0);
+        for(unsigned i=0;i<4;++i)a.matrix[i][i]=2;
+        a.depth[3]=-.25f;
+    }
+    const scene::ModelSample left{a,{},0,1,{.5f,1,1.f/128,0,1.f/128,0}};
     // The second pose contributes to position, not to the fixed alpha.
     // The first two columns cancel before adding the quarter-unit X in
     // the third column. Reassociation would collapse this strip to a line.
-    const auto cancel=[](float offset) {
-        auto p=pose(offset);
+    const auto cancel=[adjusted](float offset) {
+        auto p=pose(adjusted ? 0 : offset);
+        if(adjusted) {
+            // Recover the same width after dividing both shifted endpoints.
+            p.viewport[0]=.75f;
+            p.depth[3]=offset*.75f;
+        }
         p.matrix[0][0]=0x1p24f;p.matrix[1][0]=-0x1p24f;p.matrix[2][0]=1;
         p.matrix[2][2]=0;p.matrix[3][2]=.5f;
         return p;
     };
-    const scene::ModelSample right{cancel(0),cancel(1),{.25f,0},{1,.5f,1.f/256,.25f,0,.5f}};
+    const scene::ModelSample right{cancel(0),cancel(1),.25f,adjusted ? .75f : 1.f,{1,.5f,1.f/256,.25f,0,.5f}};
     At1VkLimits limits{};
     check(at1VkDeviceGetLimits(device,&limits)==At1VkStatus_Success,"device limits");
     const auto alignment=limits.minUniformBufferOffsetAlignment;
@@ -216,7 +228,8 @@ int main(int argc,char **argv) try {
         std::fprintf(stderr,"%.*s\n",int(text.length),text.data);
     };
     auto device=own(at1VkCreateDevice(instance.get(),&desc),at1VkDeviceRelease);
-    exercise(device.get());
+    exercise(device.get(),false);
+    exercise(device.get(),true);
     device.reset();
     check(!errors,"Vulkan errors");
     std::puts("PASS model projection, UV, tint, alpha and adjacent pose ranges");

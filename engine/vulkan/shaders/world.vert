@@ -39,9 +39,9 @@ void main() {
     }
 #ifdef AT1_COVERED_FIELD
     if(world_view.parameters.z>=0.0)qmap_chart=world_billboard_chart();
-    emit_raster_vertex(world_vertex_output(0u,uint(gl_VertexIndex),true));
+    emit_raster_vertex(world_vertex_output(0u,uint(gl_VertexIndex)));
 #else
-    emit_raster_vertex(world_vertex_output(AT1_MODEL_TRIANGLES ? 0u : uint(gl_InstanceIndex),uint(gl_VertexIndex),true));
+    emit_raster_vertex(world_vertex_output(AT1_MODEL_TRIANGLES ? 0u : uint(gl_InstanceIndex),uint(gl_VertexIndex)));
 #endif
 #endif
 }

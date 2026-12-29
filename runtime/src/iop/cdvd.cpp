@@ -202,7 +202,6 @@ void install() {
     Media::reset();
     drive = {};
     stream = {};
-    register_hle_library("cdvdman", 0x0101);
     register_job(kJobCdStream, finish_stream);
     register_job(kJobCdRead, [](const Job &job) {
         if (complete(job)) finish_read();

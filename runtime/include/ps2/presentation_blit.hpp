@@ -11,7 +11,6 @@ namespace ps2::native_video {
 
 // Host look bits retain their settings and diagnostic encoding.
 inline constexpr std::uint32_t kEdgeAA = 1u;
-inline constexpr std::uint32_t kSoftLook = 2u;
 inline constexpr std::uint32_t kCubicLook = 4u;
 inline constexpr std::uint32_t kOutputDriven = 0x80000000u;
 

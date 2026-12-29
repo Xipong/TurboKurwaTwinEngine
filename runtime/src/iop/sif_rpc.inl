@@ -120,7 +120,6 @@ void install_iop_side() {
     // never alias the caller's SifRpcClientData_t, whose buf field lives at +20.
     g_packets.base = iop::kernel::kernel_alloc(kIopRpcPacketCount * kIopRpcPacketSize);
 
-    iop::kernel::register_hle_library("sifman", 0x0101);
     def("sifman", 4, "sceSifDma2Init", fixed_result<0>);
     def("sifman", 5, "sceSifInit", fixed_result<0>);
     def("sifman", 6, "sceSifSetDChain", fixed_result<0>);
@@ -162,7 +161,6 @@ void install_iop_side() {
     def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = g_smflag; });
     def("sifman", 24, "sceSifSetSMFlag", [](iop::Cpu &c) { g_smflag |= arg(c, 0); c.r[2] = 0; });
 
-    iop::kernel::register_hle_library("sifcmd", 0x0101);
     def("sifcmd", 4, "sceSifInitCmd", [](iop::Cpu &c) { c.r[2] = 0; });
     def("sifcmd", 6, "sceSifGetSreg", [](iop::Cpu &c) { c.r[2] = g_sreg[arg(c, 0) & 31u]; });
     def("sifcmd", 7, "sceSifSetSreg", [](iop::Cpu &c) { g_sreg[arg(c, 0) & 31u] = arg(c, 1); c.r[2] = 0; });
