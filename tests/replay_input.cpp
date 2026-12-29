@@ -24,11 +24,13 @@ bool load(const std::string &text, ReplayInput &result) {
 void reject(const std::string &text) {
     ReplayInput original;
     original.rtc = 71;
+    original.boot_mode = "live";
     if (load(text, original)) {
         std::fprintf(stderr, "unexpectedly accepted recording: %s\n", text.c_str());
         std::abort();
     }
     check(original.pads.empty() && original.misses.empty() && original.checks.empty() && original.rtc == 71);
+    check(original.boot_mode == "live" && !original.power_on);
 }
 
 void recording() {
@@ -39,16 +41,18 @@ void recording() {
     check(encoded == pad);
     append_pad_line(encoded, 2, 1, {});
     ReplayInput result;
-    check(load(header + "pal 0\ngame-data a path\nstart power-on frame 0\nrecorded 2024-02-29_23-59-59\n"
+    check(load(header + "pal 0\ngame-data a path\nstart power-on frame 0\nboot-mode test-mode-1\nrecorded 2024-02-29_23-59-59\n"
                "rtc 4294967296\ncard none\n" + encoded + "io-wait 1 2\nio-wait 4 4\nh 15 0badbeef\ne 16\n", result));
     check(result.pads.at(1).size() == 2 && result.pads.at(1)[0].second == sample);
     check(result.pads.at(1)[1].first == 1 && !result.pads.at(1)[1].second.connected);
     check(result.rtc == 4294967296ull && result.misses.size() == 2 && result.misses.front().second == 2);
     check(result.checks.at(15) == 0x0badbeefu && result.end == 16);
+    check(result.power_on && result.boot_mode == "test-mode-1");
     check(load("ps2-inputs 2\r\ncheck-every 15 slices 64\r\nprogram C:/my game/boot.elf\r\ndisc-program 1\r\n"
                "game-dir test\r\ndisc test.iso\r\nstart state slot one.state frame 19\r\ncard state\r\n"
                "p2 20 FFFF 128 128 128 128 255 255 0 255 255\r\nh 30 ffffffff\r\n", result));
     check(result.began == 19 && result.end == 30 && result.checks.at(30) == UINT32_MAX);
+    check(!result.power_on && result.boot_mode.empty());
     check(result.pads.size() == 1 && !result.rtc && result.misses.empty());
     // ReplayJournal can be captured between a reservation and publication.
     check(load(header + pad + "e 15 --------\ne 30 --------\ne 33\n", result));
@@ -67,6 +71,8 @@ void malformed() {
         "pace 1", "pace 0", "pace\t1", "unknown 7", "check-every 15 slices 64", "pal 2", "disc-program -1",
         "rtc 1\nrtc 2", "rtc +1", "rtc -1", "rtc 18446744073709551616", "rtc 12x", "recorded 2025-02-29_20-00-00",
         "start power-on frame 1", "start state file frame -1", "start state file frame 2 trailing", "card state extra",
+        "boot-mode test", "start state file frame 0\nboot-mode test", "boot-mode test\nstart state file frame 0",
+        "start power-on frame 0\nboot-mode test\nboot-mode test", "start power-on frame 0\nboot-mode test extra",
         "io-wait -1 4", "io-wait 1 18446744073709551616", "io-wait 1 2\nio-wait 2 3", "io-wait 1 2 tail"})
         reject(header + meta + '\n' + pad);
     for (const char *tail : {

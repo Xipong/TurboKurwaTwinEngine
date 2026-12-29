@@ -13,7 +13,8 @@ namespace host_runner {
 // be validated. Their owners live on the calling EE stack until run returns.
 struct Session {
     bool trace_audio = false;
-    void (*before_replay)() = nullptr;
+    std::string_view boot_mode{};
+    bool (*restore_boot_mode)(std::string_view) = nullptr;
     void (*prepare_labels)(bool window) = nullptr;
     std::function<void(int)> completed;
     void (*aborted)() = nullptr;
@@ -39,10 +40,9 @@ struct Session {
         const bool replaying = !ps2::g_options.replay_path.empty();
         ps2::g_options.auto_record = window && !launch.no_record && !replaying && ps2::os::env("PS2_RECORD") != "0";
         if (replaying) {
-            if (before_replay) before_replay();
-            if (!ps2::replay_begin()) return 5;
+            if (!ps2::replay_begin(restore_boot_mode)) return 5;
         } else {
-            ps2::record_begin_run();
+            ps2::record_begin_run(boot_mode);
         }
         if (prepare_labels) prepare_labels(window);
         const auto script = run_script && !window && !replaying ? ps2::os::env("PS2_PAD_SCRIPT") : std::string{};

@@ -32,6 +32,8 @@ inline void append_pad_line(std::string &text, int port, std::uint64_t frame, co
 
 struct ReplayInput {
     std::uint64_t began{}, end{}, rtc{};
+    bool power_on{};
+    std::string boot_mode;
     std::map<std::uint64_t, std::vector<std::pair<int, iop::sio2::Sample>>> pads;
     std::map<std::uint64_t, std::uint32_t> checks;
     std::deque<std::pair<std::uint64_t, std::uint64_t>> misses;
@@ -68,8 +70,16 @@ inline bool metadata(std::string_view key, std::string_view value, ReplayInput &
     if (key == "card") return value == "none" || value == "file" || value == "state";
     if (key == "recorded") return timestamp(value);
     if (key == "rtc") return number(value, r.rtc);
+    if (key == "boot-mode") {
+        if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != value.npos) return false;
+        r.boot_mode = value;
+        return true;
+    }
     if (key == "start") {
-        if (value == "power-on frame 0") return true;
+        if (value == "power-on frame 0") {
+            r.power_on = true;
+            return true;
+        }
         const auto at = value.rfind(" frame ");
         return value.starts_with("state ") && at != value.npos && at > 6 &&
                number(value.substr(at + 7), r.began) && r.began != UINT64_MAX;
@@ -164,7 +174,7 @@ inline bool read_playback(std::istream &input, ReplayInput &destination) {
         }
     }
     // A live report or an interrupted run can end at its last complete line.
-    if (!input.eof() || input.bad() || r.pads.empty()) return false;
+    if (!input.eof() || input.bad() || r.pads.empty() || (!r.boot_mode.empty() && !r.power_on)) return false;
     destination = std::move(r);
     return true;
 }

@@ -166,11 +166,12 @@ std::string quick_newest_state();
 // --- Recording and replaying of the controller ports (docs/replay.md) ---
 // A recording captures the complete controller samples latched at a frame boundary.
 // replay_begin reads the file named by --replay (false and a message when it cannot); replay_active is true during such a run.
-bool replay_begin();
+// A recorded power-on mode requires explicit acceptance from the boot owner.
+bool replay_begin(bool (*restore_boot_mode)(std::string_view) = nullptr);
 bool replay_active();
 // 0 = same to the end, 3 = the game went another way, 4 = the game ended before the recording did, 5 = the file could not be used
 int replay_status();
 // A recording of this run from its start (after --load-state, else from power-on); main calls it once before run().
-void record_begin_run();
+void record_begin_run(std::string_view boot_mode = {});
 
 }

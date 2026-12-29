@@ -104,7 +104,7 @@ void record_stop() {
 // because loading a state leaves the current card in place.
 enum class CardAt { own, state };
 
-void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
+void record_start(const fs::path &file, const fs::path &state, CardAt card_at, std::string_view boot_mode = {}) {
     record_stop();
     std::error_code error;
     fs::create_directories(file.parent_path(), error);
@@ -133,8 +133,10 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     std::string header = std::string(kInputVersion) + "\n" + kCheckHeader + "\n";
     header += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
     append_recording_source(header);
-    if (state.empty()) header += "start power-on frame 0\n";
-    else header += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
+    if (state.empty()) {
+        header += "start power-on frame 0\n";
+        if (!boot_mode.empty()) header.append("boot-mode ").append(boot_mode).append("\n");
+    } else header += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
     header += "recorded " + os::local_file_stamp() + "\n";
     if (g_options.rtc_epoch) header += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
     const char *card_line = "card none\n";
@@ -305,15 +307,16 @@ void pin_rtc() {
     g_options.rtc_epoch = wall > played ? wall - played : wall;
 }
 
-void record_run_start() {
+void record_run_start(std::string_view boot_mode) {
     if (!g_options.record_path.empty() || g_options.auto_record) pin_rtc();
     if (!g_options.record_path.empty()) {
-        record_start(os::path(g_options.record_path), os::path(g_options.load_state_path), CardAt::own);
+        record_start(os::path(g_options.record_path), os::path(g_options.load_state_path), CardAt::own, boot_mode);
         return;
     }
     if (!g_options.auto_record) return;
     prune_runs();
-    record_start(states_dir() / ("run_" + os::local_file_stamp() + "_" + frame_text(g_frames) + ".inputs"), os::path(g_options.load_state_path), CardAt::own);
+    record_start(states_dir() / ("run_" + os::local_file_stamp() + "_" + frame_text(g_frames) + ".inputs"),
+                 os::path(g_options.load_state_path), CardAt::own, boot_mode);
 }
 
 // A recording belongs to a state: <state>.inputs. The one before it (the attempt that ended with a quick load) is kept as <state>.prev.inputs.
