@@ -48,13 +48,16 @@ int main() {
         source.pending = {0x30000000u, 42};
         ps2::state::Writer saved;
         serialize_unit(saved, source);
+        // An address is present only for a deferred launch. The worker's
+        // idle register value cannot become part of a portable checkpoint.
+        if (saved.out.size() != 22 * 4 + 3 + (held ? 4 : 0) + 4 + 2 * 4) return 10;
         Unit restored;
         restored.vu_pending = !held;
         restored.vu_addr = 0x80;
         ps2::state::Reader reader(saved.out.data(), saved.out.size());
         serialize_unit(reader, restored);
         reader.require_end();
-        if (restored.vu_pending != held || (held && restored.vu_addr != source.vu_addr)
+        if (restored.vu_pending != held || restored.vu_addr != (held ? source.vu_addr : 0u)
             || restored.pending != source.pending) return 9;
     }
 }

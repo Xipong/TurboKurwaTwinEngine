@@ -48,12 +48,10 @@ void feed(int unit, const std::vector<std::uint32_t> &w, std::size_t cut = 0) {
     ps2::vif::transfer_words(unit, w.data() + cut, static_cast<std::uint32_t>(w.size() - cut));
 }
 
-// VIF0 and VIF1 have different stores. A worker-side shadow adds
-// one checkpoint record on a threaded device.
+// VIF0 and VIF1 have different stores. A worker shadow is never a third device.
 struct Port {
     int unit;
     std::span<std::uint8_t> data, code;
-    unsigned saved_units;
     void (*code_changed)();
 
     std::uint32_t quad_word(std::uint32_t quad, int word) const {
@@ -88,9 +86,11 @@ struct Port {
               "partial UNPACK exposes CODE and unit-specific NUM", unit);
         ps2::state::Writer saved;
         ps2::vif::state(saved);
-        // Tag, unit records (22 words, two flags, vector length), pending words.
-        check(saved.out.size() == 8 + saved_units * (22 * 4 + 2 + 4) + (cut - 1) * 4,
-              "decoded cycle does not grow the saved VIF record", unit);
+        // Two units with 22 words, DBF, stall and deferred-start flags, then a
+        // vector length. A partial UNPACK has no deferred microprogram address.
+        constexpr std::size_t unit_bytes = 22 * 4 + 3 + 4;
+        check(saved.out.size() == 8 + 2 * unit_bytes + (cut - 1) * 4,
+              "only the two VIF devices and pending words are saved", unit);
         ps2::vif::reset();
         ps2::state::Reader restored(saved.out.data(), saved.out.size());
         ps2::vif::state(restored);
