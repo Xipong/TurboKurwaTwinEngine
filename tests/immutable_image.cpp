@@ -1,6 +1,7 @@
 #include <at1/immutable_image.hpp>
 #include <at1/texture_sampling.hpp>
 #include <at1/vulkan_upload_stream.hpp>
+#include "../runtime/src/render/gpu/checkpoint_planes.hpp"
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -129,6 +130,78 @@ void packed_asset(At1VkDevice device) {
     std::puts("PASS unaligned packed RGBA8 and host offset");
 }
 
+void checkpoint_planes(At1VkDevice device) {
+    using namespace ps2::renderer::gpu;
+    constexpr std::array<std::uint32_t,6> rgba{1,2,3,4,0x80000000u,0xff332211u};
+    constexpr std::array<std::uint32_t,6> depth{0,0x3e800000,0x3f000001,0x3f400000,0x3f7fffff,0x3f800000};
+    auto desc=At1VkTextureDescriptor{};
+    desc.size={3,2,1};
+    desc.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_Sampled;
+    desc.format=At1VkTextureFormat_RGBA8Unorm;
+    auto color=at1VkDeviceCreateTexture(device,&desc);
+    desc.format=At1VkTextureFormat_D32Float;
+    auto z=at1VkDeviceCreateTexture(device,&desc);
+    check(color && z,"checkpoint textures");
+    auto image=At1VkImageSlice{};
+    image.texture=color;
+    const At1VkBufferPitch layout{0,3,2};
+    check(at1VkUploadTexture(device,&image,rgba.data(),sizeof rgba,&layout,&desc.size),"checkpoint color");
+    auto source=buffer(device,sizeof depth,At1VkBufferUsage_TransferSrc,At1VkMemory_Upload);
+    auto data=at1VkBufferHostPointer(source);
+    check(data,"checkpoint depth mapping");
+    std::memcpy(data,depth.data(),sizeof depth);
+    check(at1VkBufferFlush(source,0,sizeof depth),"checkpoint depth flush");
+    std::array planes{SurfacePlaneReadback{color,3,2,At1VkImageAspect_Auto},
+                      SurfacePlaneReadback{z,3,2,At1VkImageAspect_Depth}};
+    unsigned phase=0;
+    const auto before=[&] {
+        check(phase==0 && planes[0].staging && planes[1].staging,"checkpoint preparation order");
+        phase=1;
+    };
+    const auto export_depth=[&](At1VkEncoder encoder) {
+        check(phase==1,"checkpoint export order");phase=2;
+        auto from=At1VkBufferSlice{};
+        from.buffer=source;from.layout=layout;
+        auto to=At1VkImageSlice{};
+        to.texture=z;to.aspect=At1VkImageAspect_Depth;
+        check(at1VkEncoderCopyBufferToTexture(encoder,&from,&to,&desc.size),"checkpoint depth export");
+    };
+    const auto submit=[&](At1VkEncoder encoder) {
+        check(phase==2 && planes[0].pixels.empty() && planes[1].pixels.empty(),"premature checkpoint mapping");
+        phase=3;
+        auto command=at1VkEncoderFinish(encoder);
+        check(command,"checkpoint finish");
+        const auto ticket=at1VkSubmit(device,1,&command);
+        at1VkCommandBufferRelease(command);
+        return ticket && at1VkDeviceWaitSubmitted(device,ticket);
+    };
+    check(capture_planes(device,{},before,export_depth,submit) && phase==0,"empty checkpoint submitted work");
+    check(capture_planes(device,planes,before,export_depth,submit) && phase==3,"checkpoint readback");
+    at1VkBufferRelease(source);
+    at1VkTextureRelease(color);
+    at1VkTextureRelease(z);
+    check(std::ranges::equal(planes[0].pixels,rgba) && std::ranges::equal(planes[1].pixels,depth),
+          "physical color or depth changed");
+
+    ps2::state::Writer writer;
+    for(const auto &plane:planes)write_checkpoint_plane(writer,plane.pixels,rgba.size());
+    ps2::state::Reader reader(writer.out.data(),writer.out.size());
+    check(reader.count(0)==rgba.size(),"checkpoint texel count");
+    std::array<std::uint32_t,6> first{};
+    reader.bytes(first.data(),sizeof first);
+    std::vector<std::uint32_t> restored;
+    read_checkpoint_plane(reader,restored,depth.size());
+    reader.require_end();
+    check(first==rgba && std::ranges::equal(restored,depth),"checkpoint plane layout");
+    for(auto count:{rgba.size()-1,rgba.size()+1}) {
+        ps2::state::Reader invalid(writer.out.data(),writer.out.size());
+        bool rejected=false;
+        try {read_checkpoint_plane(invalid,restored,count);} catch(const std::runtime_error &) {rejected=true;}
+        check(rejected && std::ranges::equal(restored,depth),"invalid checkpoint replaced the previous plane");
+    }
+    std::puts("PASS checkpoint color and exact D32 planes");
+}
+
 void promotion(At1VkDevice device,unsigned af) {
     auto pixels=std::make_shared<const Words>(Words{
         0x80000000,0x80000002,0x80000008,0x8000000a,
@@ -223,6 +296,7 @@ int main(int argc,char **argv) try {
     check(device,"Vulkan device");
     byte_transfers(device);
     packed_asset(device);
+    checkpoint_planes(device);
     for(unsigned af:{0u,1u,8u})promotion(device,af);
     at1VkDeviceRelease(device);
     at1VkInstanceRelease(instance);

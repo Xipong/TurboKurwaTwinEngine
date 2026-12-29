@@ -145,6 +145,10 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   execution and graphics paths available to that guest.
   `ps2/gs_types.hpp` defines GS pixel storage modes and the common vertex
   format. The renderer owns the state specific to its scene representation.
+* Both renderers use `checkpoint_planes.hpp` to capture physical color and
+  depth in one ordered Vulkan submission. The saved texel counts are checked
+  against each surface before upload. This preserves drawing finer than a
+  guest pixel, including a display field read before the next scene draws.
 * Each scene author supplies a MaterialProfile and selects eligible textures.
   The renderer owns the shared Vulkan code, shader registry, mip generation
   and resource management. Effects, UI, material recognition and assets stay
