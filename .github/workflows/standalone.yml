@@ -1,6 +1,12 @@
 name: Build and test TurboKurwaTwinEngine
 
-on: [push, pull_request]
+on:
+  # The pull_request merge ref already validates branch commits against main.
+  # Keep a post-merge check and an explicit way to check a branch without a PR.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
