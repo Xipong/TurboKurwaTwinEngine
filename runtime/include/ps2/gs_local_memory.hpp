@@ -307,15 +307,15 @@ public:
         const std::uint32_t csa = static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu;
         const bool eight = is_eight(psm);
         const std::uint32_t entries = eight ? 256u : 16u;
-        const auto first = clut_first(eight,csm,csa);
+        const auto [first,count] = clut_range(entries,cpsm,csm,csa);
         const std::uint32_t cbw = csm ? texclut & 0x3Fu : 1u;
-        for (std::uint32_t i = 0; i < entries; ++i) {
+        for (std::uint32_t i = 0; i < count; ++i) {
             std::uint32_t x, y;
             if (csm) {
                 x = ((texclut >> 6) & 0x3Fu) * 16 + i;
                 y = (texclut >> 12) & 0x3FFu;
             } else {
-                const auto pos = csm1_position(i,eight);
+                const auto pos = csm1_position(i + (entries-count),eight);
                 x = pos.x;
                 y = pos.y;
             }

@@ -59,6 +59,33 @@ int main() {
         assert(pixels.front()==0x880000f8);
     }
 
+    // Select the upper half of the 16-bit CLUT. Only the addressed
+    // palette can invalidate a revision, even when VRAM did not change.
+    for(const auto cpsm:{PSMCT16,PSMCT16S}) for(const auto psm:{PSMT4,PSMT4HL,PSMT4HH,PSMT8,PSMT8H}) {
+        const auto word=texture(psm,256)|(std::uint64_t(cpsm)<<51);
+        const auto lower=layout(word,0,0x44ull<<32),upper=layout(word|(16ull<<56),0,0x44ull<<32);
+        memory.write_pixel(psm,256,1,0,0,3);
+        palette[3]=0x801f;
+        palette[259]=0x83e0;
+        const auto low=decode(lower);
+        assert(pixels.front()==0x880000f8);
+        const auto highBank=decode(upper);
+        assert(pixels.front()==0x8800f800 && highBank->palette[3]==0x83e0);
+        palette[259]=0xfc00;
+        assert(get(lower)==low && decode(upper)!=highBank && pixels.front()==0x88f80000);
+    }
+
+    // CT32 I8 saturates the bank number while preserving the low nibble.
+    const auto shifted=layout(texture(PSMT8,384)|(2ull<<56));
+    for(unsigned i=0;i<256;++i)palette[i]=0x80000000u+i;
+    for(unsigned i=0;i<4;++i)memory.write_pixel(PSMT8,384,1,i,0,i==0?0:223+(i-1)*16);
+    const auto limited=decode(shifted);
+    assert(pixels[0]==0xff000020 && pixels[1]==0xff0000ff && pixels[2]==pixels[1] && pixels[3]==pixels[1]);
+    palette[31]=0;
+    assert(get(shifted)==limited);
+    palette[255]=0;
+    assert(decode(shifted)!=limited && !pixels[1] && !pixels[2] && !pixels[3]);
+
     // Region repeat can address a different page. Register padding after
     // the last live mip cannot change identity, even with zero stride.
     const auto repeat=layout(texture(PSMCT32,1024),3|(3ull<<4)|(64ull<<14));

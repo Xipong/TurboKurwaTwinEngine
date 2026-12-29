@@ -169,6 +169,42 @@ void palette() {
     check(clut[16] == 41);
     vram.load_clut(15ull << 51, 0, clut, cbp); // CLD=0 ignores an incomplete CPSM
     check(clut[16] == 41);
+
+    // Both halves of a 16-bit CLUT survive bank selection without a reload.
+    for (const auto cpsm : {PSMCT16, PSMCT16S}) for (const auto psm : {PSMT4, PSMT8}) {
+        const auto format = (std::uint64_t(cpsm) << 51) | (std::uint64_t(psm) << 20);
+        const auto lower = format | (256ull << 37);
+        const auto upper = format | (512ull << 37) | ((psm == PSMT4 ? 31ull : 16ull) << 56);
+        const unsigned x = psm == PSMT4 ? 7 : 15, y = psm == PSMT4 ? 1 : 15;
+        const unsigned last = psm == PSMT4 ? 15 : 255;
+        vram.write_pixel(cpsm, 256, 1, x, y, 0x1234);
+        vram.write_pixel(cpsm, 512, 1, x, y, 0xabcd);
+        vram.load_clut(lower | (2ull << 61), 0, clut, cbp);
+        vram.load_clut(upper | (3ull << 61), 0, clut, cbp);
+        check(clut[last] == 0x1234 && clut[511] == 0xabcd);
+        vram.write_pixel(cpsm, 256, 1, x, y, 1);
+        vram.write_pixel(cpsm, 512, 1, x, y, 2);
+        vram.load_clut(upper, 0, clut, cbp);
+        vram.load_clut(lower | (4ull << 61), 0, clut, cbp);
+        vram.load_clut(upper | (5ull << 61), 0, clut, cbp);
+        check(clut[last] == 0x1234 && clut[511] == 0xabcd);
+        vram.load_clut(upper | (4ull << 61), 0, clut, cbp);
+        vram.load_clut(lower | (5ull << 61), 0, clut, cbp);
+        check(clut[last] == 1 && clut[511] == 2);
+    }
+
+    // CSM2 uses TEXCLUT's width, horizontal offset in 16s, and row.
+    const auto linear = (1ull << 61) | (1ull << 55) | (std::uint64_t(PSMCT16) << 51) |
+                        (std::uint64_t(PSMT8) << 20);
+    for (unsigned i = 0; i < 256; ++i) vram.write_pixel(PSMCT16, 0, 5, 48+i, 70, 100+i);
+    vram.load_clut(linear, 5 | (3u << 6) | (70u << 12), clut, cbp);
+    for (unsigned i = 0; i < 256; ++i) check(clut[i] == 100+i);
+
+    // A shifted 32-bit I8 load starts at the same bank in source and latch.
+    vram.write_pixel(PSMCT32, 0, 1, 8, 0, 0x12345678);
+    vram.write_pixel(PSMCT32, 0, 1, 15, 15, 0x87654321);
+    vram.load_clut((1ull << 61) | (1ull << 56) | (std::uint64_t(PSMT8) << 20), 0, clut, cbp);
+    check(clut[15] == 115 && clut[16] == 0x12345678 && clut[255] == 0x87654321);
 }
 } // namespace
 

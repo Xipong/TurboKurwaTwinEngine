@@ -32,8 +32,14 @@ constexpr unsigned index8_position(unsigned i) noexcept {
     return (i&~24u)|((i&8u)<<1)|((i&16u)>>1);
 }
 struct ClutPosition { unsigned x,y; };
-constexpr unsigned clut_first(bool eight,bool linear,unsigned csa) noexcept {
-    return linear ? (csa&31u)*16 : eight ? 0u : (csa&15u)*16;
+// The 1 KiB CSM1 latch holds 32 banks of 16-bit colors or 16 banks of
+// 32-bit colors. With a shifted 32-bit I8 palette, only the suffix loads
+// and reads beyond it repeat the final bank. CSM2 retains its linear layout.
+struct ClutRange { unsigned first,count; };
+constexpr ClutRange clut_range(unsigned entries,unsigned cpsm,bool linear,unsigned csa) noexcept {
+    if(linear || cpsm==PSMCT16 || cpsm==PSMCT16S)return {(csa&31u)*16,entries};
+    const unsigned first=(csa&15u)*16;
+    return {first,entries==256 ? 256-first : entries};
 }
 constexpr ClutPosition csm1_position(unsigned i,bool eight) noexcept {
     if(!eight)return {i&7u,i>>3};

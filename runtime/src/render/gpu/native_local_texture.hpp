@@ -50,9 +50,6 @@ struct LocalTexture {
     unsigned th() const { return std::min(10u,unsigned(binding.tex0>>30)&15); }
     unsigned width() const { return 1u<<tw(); }
     unsigned height() const { return 1u<<th(); }
-    unsigned palette_start() const {
-        return gs::clut_first(gs::is_eight(format()),(binding.tex0>>55)&1,binding.tex0>>56);
-    }
 
     struct Axis {
         unsigned size,mode,lo,hi;
@@ -211,11 +208,11 @@ public:
 
     Handle acquire(const LocalTexture &t,std::span<const std::uint32_t,512> clut,unsigned epoch,auto select) {
         auto &memory=*bank;
-        // CLUT updates are latched independently of VRAM. CSM2 can wrap
-        // through entry zero, including when a 256-entry bank starts late.
-        const auto n=gs::palette_entries(t.format()),first=t.palette_start();
-        const auto head=std::min(n,512u-first);
-        const auto a=clut.subspan(first,head),b=clut.first(n-head);
+        // Compare only distinct latched entries, including a possible wrap.
+        const auto n=gs::palette_entries(t.format());
+        const auto [first,count]=gs::clut_range(n,t.cpsm(),(t.binding.tex0>>55)&1,t.binding.tex0>>56);
+        const auto head=std::min(count,512u-first);
+        const auto a=clut.subspan(first,head),b=clut.first(count-head);
         auto pos=recent.find(t);
         auto slot=pos==recent.end() ? Handle{} : pos->second;
         if(slot && (!n || (!std::memcmp(slot->palette.data(),a.data(),a.size_bytes()) &&
@@ -227,6 +224,9 @@ public:
             rev->palette.reserve(n);
             rev->palette.assign(a.begin(),a.end());
             rev->palette.insert(rev->palette.end(),b.begin(),b.end());
+            // Materialize the saturated I8 tail once for both lookup and decode.
+            for(unsigned i=count;i<n;i+=16)
+                rev->palette.insert(rev->palette.end(),a.end()-16,a.end());
             snapshot(t,memory,*rev);
             rev->selection=select(t,std::span<const std::uint32_t>(rev->palette));
             recency.push_front(t);
