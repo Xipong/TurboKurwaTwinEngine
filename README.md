@@ -1,6 +1,6 @@
-# TurboKurwaTwinEngine
+# TurboKurwaTwinEngine (TKTE)
 
-TurboKurwaTwinEngine is a C++20 and Rust engine for running recompiled PlayStation 2 code
+TKTE is a C++20 and Rust engine for running recompiled PlayStation 2 code
 on a PC. It translates Emotion Engine code to C++, emulates the I/O processor
 and other devices, and renders scenes with Vulkan. Game projects provide their
 own adapters and assets.
