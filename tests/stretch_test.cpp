@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "stretch.hpp"
+#include "stretch_fixture.hpp"
 #include "window/audio_state.hpp"
 
 using namespace ps2sound;
@@ -386,15 +387,16 @@ struct Sim {
             next_block += static_cast<double>(block_) / kRate;
         }
     }
+    static std::int16_t sample(std::uint64_t at) {
+        const double n = static_cast<double>(at);
+        return static_cast<std::int16_t>(std::lrint(9000 * std::sin(2 * M_PI * 440 * n / kRate) + 2700 * std::sin(2 * M_PI * 1320 * n / kRate)));
+    }
     void push32(double at) {
         device_until(at);
         t = at;
         std::int16_t buf[64];
-        for (int i = 0; i < 32; ++i, ++made) {
-            const double n = static_cast<double>(made);
-            const std::int16_t v = static_cast<std::int16_t>(std::lrint(9000 * std::sin(2 * M_PI * 440 * n / kRate) + 2700 * std::sin(2 * M_PI * 1320 * n / kRate)));
-            buf[i * 2] = buf[i * 2 + 1] = v;
-        }
+        ps2_fixture::tone_block(made, buf, sample);
+        made += 32;
         result.input.insert(result.input.end(), buf, buf + 64);
         pipe.push(buf, 32, at);
     }
@@ -489,6 +491,19 @@ void report(const char *name, const SimResult &r) {
 
 void simulation_main() {
     std::printf("\nthe pipe in virtual time (a pretend game, a pretend device)\n");
+    {
+        bool exact = true;
+        for (const std::size_t first : {std::size_t(0), std::size_t(32), std::size_t(0),
+                                       ps2_fixture::tone_cache_limit - 32, ps2_fixture::tone_cache_limit - 16, ps2_fixture::tone_cache_limit}) {
+            std::int16_t block[64];
+            ps2_fixture::tone_block(first, block, Sim::sample);
+            for (std::size_t i = 0; i < 32; ++i) {
+                const auto expected = Sim::sample(first + i);
+                exact &= block[2 * i] == expected && block[2 * i + 1] == expected;
+            }
+        }
+        check(exact, "cached fixture samples match the original tone at reuse and cache boundaries");
+    }
     PipeConfig on;
     {
         std::printf("full speed (the game could make 125 frames a second and waits for the sound):\n");

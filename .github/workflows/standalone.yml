@@ -1,6 +1,12 @@
 name: Build and test TurboKurwaTwinEngine
 
-on: [push, pull_request]
+on:
+  # The pull_request merge ref already validates branch commits against main.
+  # Keep a post-merge check and an explicit way to check a branch without a PR.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,38 +23,162 @@ jobs:
             compiler: -T ClangCL
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      SCCACHE_DIRECT: 'false'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Exercise Core boundary checks in disposable Git repositories
-        run: python -I -B tests/test_core_boundary.py -v
-      - name: Configure without game or Vulkan dependencies
-        run: cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release ${{ matrix.compiler }}
-      - name: Build translator and tests
-        run: cmake --build build --parallel 2 --config Release
+      - name: Install pinned compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.16.0
+      - name: Configure and exercise Core boundary checks concurrently (Linux)
+        if: runner.os == 'Linux'
+        run: python -I -B tools/ci_standalone.py ${{ matrix.compiler }} -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+      - name: Build translator and tests (Linux)
+        if: runner.os == 'Linux'
+        run: cmake --build build --parallel 4 --config Release
+      - name: Configure and build with the Visual Studio ClangCL compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          if not exist "%VSROOT%\VC\Tools\Llvm\x64\bin\clang-cl.exe" exit /b 1
+          python -I -B tools/ci_standalone.py -G Ninja "-DCMAKE_CXX_COMPILER=%VSROOT%\VC\Tools\Llvm\x64\bin\clang-cl.exe" -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          if errorlevel 1 exit /b 1
+          cmake --build build --parallel 4 --config Release
+          if errorlevel 1 exit /b 1
       - name: Run runtime tests
-        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+        run: ctest --test-dir build -C Release --parallel 4 --output-on-failure --no-tests=error
+
+  # Retain the native VS generator contract: configure every PR; compile and
+  # test this generator on build/configuration changes, main and manual runs.
+  visual-studio-generator:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Detect build configuration changes
+        id: build-config
+        shell: bash
+        run: |
+          full=true
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/tkte-changed"
+            full=false
+            if grep -Eq '(^|/)CMakeLists\.txt$|\.cmake$|(^|/)CMake(Presets|UserPresets)\.json$|^cmake/|^\.github/workflows/|^tools/ci_standalone\.py$|^\.cargo/' "$RUNNER_TEMP/tkte-changed"; then
+              full=true
+            fi
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+      - name: Verify native Visual Studio configuration
+        run: cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -T ClangCL
+      - name: Build native Visual Studio projects
+        if: steps.build-config.outputs.full == 'true'
+        run: cmake --build build --parallel 4 --config Release
+      - name: Run native Visual Studio runtime tests
+        if: steps.build-config.outputs.full == 'true'
+        run: ctest --test-dir build -C Release --parallel 4 --output-on-failure --no-tests=error
 
   immutable-image-vulkan:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      LIBCLANG_PATH: /usr/lib/llvm-18/lib
+      CLANG_PATH: /usr/bin/clang-18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Install software Vulkan and shader build prerequisites
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build
-          rustup toolchain install 1.93.0 --profile minimal
-      - name: Build pinned Vulkan backend
-        run: cargo +1.93.0 build --manifest-path engine/vulkan/Cargo.toml --release --locked --target-dir "$RUNNER_TEMP/turbokurwatwinengine-vulkan" -j 2
+          (sudo apt-get update -qq &&
+            sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build) &
+          apt_pid=$!
+          (rustup toolchain install 1.93.0 --profile minimal &&
+            cargo +1.93.0 fetch --manifest-path engine/vulkan/Cargo.toml --locked) &
+          rust_pid=$!
+          status=0
+          wait "$apt_pid" || status=1
+          wait "$rust_pid" || status=1
+          exit "$status"
+      - name: Fingerprint every Vulkan build input
+        id: vulkan-input
+        shell: bash
+        run: |
+          set -eo pipefail
+          shopt -s inherit_errexit
+          key=$({
+            git rev-parse HEAD:engine/vulkan
+            sed -n '1,/^jobs:$/p' .github/workflows/standalone.yml | sha256sum
+            sed -n '/^  immutable-image-vulkan:/,$p' .github/workflows/standalone.yml | sha256sum
+            git ls-files -s -- .cargo rust-toolchain rust-toolchain.toml
+            printf '%s\n' "$ImageOS" "$ImageVersion" "$RUNNER_ARCH" "$RUNNER_OS"
+            rustc +1.93.0 -vV
+            cargo +1.93.0 -V
+            # Fingerprint actual build tools and their shared-library contents.
+            # Do not include unrelated runner packages (agent, network, etc.),
+            # whose versions can differ even on the same hosted image.
+            {
+            for tool in "$(rustup which --toolchain 1.93.0 rustc)" "$(rustup which --toolchain 1.93.0 cargo)" \
+              "$(command -v cc)" "$(command -v c++)" "$(command -v ld)" "$(command -v ar)" \
+              "$CLANG_PATH" "$LIBCLANG_PATH/libclang.so" \
+              "$(command -v glslangValidator)" "$(command -v spirv-val)"; do
+              real=$(readlink -f "$tool")
+              printf '%s\n' "$real"
+              deps=$(ldd "$real" 2>/dev/null || true)
+              if grep -q 'not found' <<< "$deps"; then exit 1; fi
+              awk '$2=="=>" && $3~/^\// {print $3} $1~/^\// {print $1}' <<< "$deps"
+            done
+            } | sort -u | xargs -r sha256sum
+            # Include native toolchain packages (including static objects)
+            # and the preprocessed bindgen public header.
+            dpkg-query -W -f='${binary:Package} ${Version}\n' |
+              grep -E '^(gcc|g\+\+|cpp|libgcc|libstdc\+\+|libc6|libc-dev|libc-bin|binutils|clang|libclang|llvm|libllvm|libzstd|zlib|glslang-tools|spirv-tools)([-:.0-9]| )' | sort
+            "$CLANG_PATH" -E -P -xc++ -std=c++17 engine/vulkan/include/at1/vulkan.h | sha256sum
+            # Explicitly fingerprint relevant compiler and shader tool flags,
+            # without copying credentials or the rest of the runner environment.
+            for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER LIBCLANG_PATH CLANG_PATH LLVM_CONFIG_PATH BINDGEN_EXTRA_CLANG_ARGS AT1_GLSLANG AT1_SPIRV_VAL VULKAN_SDK CC CFLAGS CXX CXXFLAGS LDFLAGS; do
+              printf '%s=%s\n' "$name" "${!name}"
+            done
+            for file in "$HOME/.cargo/config" "$HOME/.cargo/config.toml"; do
+              if [ -f "$file" ]; then sha256sum "$file"; fi
+            done
+          } | sha256sum | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore exact Vulkan build products
+        id: vulkan-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/turbokurwatwinengine-vulkan/release/libat1_vulkan.a
+            ${{ runner.temp }}/turbokurwatwinengine-vulkan/release/libat1_vulkan.so
+            ${{ runner.temp }}/turbokurwatwinengine-vulkan/release/ci-products.sha256
+          key: tkte-vulkan-v2-${{ steps.vulkan-input.outputs.key }}
+      - name: Build pinned Vulkan backend or verify exact cached products
+        env:
+          CACHE_HIT: ${{ steps.vulkan-cache.outputs.cache-hit }}
+        run: |
+          products="$RUNNER_TEMP/turbokurwatwinengine-vulkan/release"
+          if [ "$CACHE_HIT" = true ] && (cd "$products" && test -s libat1_vulkan.a && test -s libat1_vulkan.so && sha256sum -c ci-products.sha256); then
+            echo "Exact source, tools, flags and dependency cache hit; test the archive below."
+          else
+            cargo +1.93.0 build --manifest-path engine/vulkan/Cargo.toml --release --locked --target-dir "$RUNNER_TEMP/turbokurwatwinengine-vulkan" -j 4
+            (cd "$products" && sha256sum libat1_vulkan.a libat1_vulkan.so > ci-products.sha256)
+          fi
       - name: Verify immutable RGB promotion on software Vulkan
         env:
           AT1_TEST_SOFTWARE_ADAPTER: '1'
           AT1_VK_VALIDATION: '1'
         run: |
           cmake -S . -B build-vulkan -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAT1_VULKAN_LIBRARY="$RUNNER_TEMP/turbokurwatwinengine-vulkan/release/libat1_vulkan.a"
-          cmake --build build-vulkan --target ps2_immutable_image --parallel 2
+          cmake --build build-vulkan --target ps2_immutable_image --parallel 4
           ctest --test-dir build-vulkan -R '^immutable_image$' --output-on-failure --no-tests=error
