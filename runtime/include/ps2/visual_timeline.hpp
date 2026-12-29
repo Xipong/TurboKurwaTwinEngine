@@ -49,6 +49,7 @@ public:
         // Preserve the interval crossing the oldest supported sample.
         const auto oldest=time.time_ns-history_ns;
         while(prior.size()>1 && prior[1]->end.time_ns<=oldest)prior=prior.subspan(1);
+        if(!prior.empty())previous_end_=prior.back()->end.time_ns;
         size_=prior.size()+1;
         if(size_>inline_.size())overflow_=std::make_unique<Leaf[]>(size_);
         auto *out=overflow_ ? overflow_.get() : inline_.data();
@@ -58,6 +59,9 @@ public:
     View view() const noexcept {return {overflow_ ? overflow_.get() : inline_.data(),size_};}
     const Leaf &last_segment() const noexcept {return view().back();}
     std::size_t segment_index(std::int64_t time_ns) const noexcept {
+        // The latest interval is the common case. An exact boundary still
+        // belongs to the preceding author, including a field-mask change.
+        if(size_==1 || time_ns>previous_end_)return size_-1;
         const auto leaves=view();
         const auto at=std::lower_bound(leaves.begin(),leaves.end(),time_ns,[](const auto &leaf,std::int64_t time) {
             return leaf->end.time_ns<time;
@@ -79,5 +83,6 @@ private:
     std::array<Leaf,3> inline_{};
     std::unique_ptr<Leaf[]> overflow_;
     std::size_t size_{};
+    std::int64_t previous_end_{};
 };
 } // namespace ps2::visual_state

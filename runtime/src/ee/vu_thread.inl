@@ -52,7 +52,7 @@ void run_vu_thread() {
             default: out.post(static_cast<graphics::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes); break;
             }
             in.pop(h);
-            if (batch == 1 || (h.type != graphics::queue::kVif1 && h.type != graphics::queue::kVif1Write && h.type != graphics::queue::kGif && h.type != graphics::queue::kPath3Idle)) {
+            if (batch == 1 || !graphics::queue::batchable(h.type)) {
                 out.flush();
                 if (batch) out.hold();
             }

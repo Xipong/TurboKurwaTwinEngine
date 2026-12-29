@@ -8,7 +8,7 @@ if(AT1_VULKAN_LIBRARY)
 endif()
 include(CTest)
 if(BUILD_TESTING)
-    foreach(test IN ITEMS state timeline simulation_clock visual_timeline presentation controller frame_log native_snapshot audio_output
+    foreach(test IN ITEMS state timeline simulation_clock visual_timeline visual_interpolation presentation controller frame_log native_snapshot audio_output
                           ee_machine ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint vif_unit
                           audio_clock stretch_test vu0_inline host_options replay_queue quick_report quick_capture
                           native_image video_geometry replacement_name ee_memory dma_bus surface_worker_cpu fpu_half_scale
