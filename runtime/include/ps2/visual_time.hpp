@@ -13,6 +13,7 @@ using Basis = std::array<Vector,3>;
 struct VisualTime {
     std::uint64_t epoch{};
     std::int64_t time_ns{-1};
+    explicit operator bool() const noexcept {return epoch && time_ns>=0;}
     bool operator==(const VisualTime &) const = default;
 };
 // VisualClock supports at most two EE periods behind the current publication
@@ -28,6 +29,19 @@ inline std::int64_t source_time_ns(std::uint64_t cycles,std::uint64_t cycles_per
     const auto seconds=cycles/cycles_per_second;
     return seconds>(INT64_MAX-fraction)/second ? -1 : std::int64_t(seconds*second+fraction);
 }
+
+// Published by the EE after the source's ordered world work. Presentation may
+// choose, repeat, or retire images of this source without changing its time.
+template<class Token> struct SourceFrame {
+    Token token{};
+    std::uint32_t epoch{};
+    std::int64_t time_ns{-1};
+    std::int64_t host_time_ns{};
+    std::int64_t period_ns{nominal_tick_ns};
+    // Actual source publication edge. The paced host_time_ns can be in the
+    // future and must never be used to measure source handoff latency.
+    std::int64_t ready_ns{};
+};
 
 struct Camera {
     std::uint64_t identity{};   // opaque camera binding

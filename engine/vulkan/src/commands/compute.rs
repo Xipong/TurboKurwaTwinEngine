@@ -90,7 +90,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
                 fail(&encoder.device, "Invalid compute image");
                 break;
             }
-            let (read, layout) = if image.usage & At1VkTextureUsage_StorageBinding != 0 {
+            let (read, layout) = if image.usage & At1VkTextureUsage_Storage != 0 {
                 (vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_SAMPLED_READ,
                  vk::ImageLayout::GENERAL)
             } else { (vk::AccessFlags2::SHADER_SAMPLED_READ, image.boundary().layout) };
@@ -121,7 +121,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
     state.native.as_mut().unwrap().compute = bindings;
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1VkEncoderInsertDebugMarker(h: At1VkEncoder, label: At1VkStringView) {
+pub unsafe extern "C" fn at1VkEncoderInsertDebugMarker(h: At1VkEncoder, label: At1VkText) {
     let encoder = ref_handle::<Encoder, _>(h);
     let state = encoder.state_mut();
     if state.native.is_some() && !state.failed {

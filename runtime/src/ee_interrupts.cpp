@@ -27,7 +27,7 @@ void intc_raise(unsigned cause) {
     if (irq.intc_mask & (1u << cause)) kernel::wake_idle();
 }
 
-void intc_ack(unsigned cause) { if (cause < 32) irq.intc_stat &= ~(1u << cause); }
+void intc_ack(unsigned cause) { irq.acknowledge_intc(cause); }
 
 bool intc_set_mask(unsigned cause, bool enabled) {
     if (cause >= 32) return false;
@@ -142,7 +142,7 @@ void spin_watch(std::uint32_t value) {
 std::uint64_t spin_skipped_cycles() { return g_spin.skipped; }
 
 std::uint32_t read_intc_stat() {
-    const std::uint32_t value = irq.intc_stat | (kernel::interruptible() ? irq.intc_latched : 0u);
+    const std::uint32_t value = irq.read_intc(kernel::interruptible());
     spin_watch(value);
     return value;
 }

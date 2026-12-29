@@ -59,7 +59,7 @@ fn each_recorder_reaches_gpu_readback_while_other_native_recording_is_blocked() 
         FILL.set(Some(driver));
 
         let make_buffer = |name| resources::create_buffer_named(device.clone(), 4,
-            At1VkBufferUsage_CopyDst, At1VkMemory_Readback, name).unwrap();
+            At1VkBufferUsage_TransferDst, At1VkMemory_Readback, name).unwrap();
         let visual = make_buffer("visual output");
         let fifo = make_buffer("FIFO output");
         for hold_visual in [true, false] {
@@ -112,13 +112,13 @@ fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
     unsafe {
         let handle = test_api::device(ptr::null());
         let device = clone_handle::<Device, _>(handle);
-        let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
+        let extent = At1VkImageSize { width: 2, height: 2, layers: 1 };
         let formats = [At1VkTextureFormat_RGBA8Unorm, At1VkTextureFormat_R32Uint,
-            At1VkTextureFormat_Depth32Float];
+            At1VkTextureFormat_D32Float];
         let make_images = || formats.map(|format| {
             let image = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
                 size: extent, mipLevelCount: 1, format,
-                usage: At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst,
+                usage: At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst,
                 ..Default::default()
             });
             assert!(!image.is_null());
@@ -127,9 +127,9 @@ fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
         let source = make_images();
         let target = make_images();
         let regions = |images: [At1VkTexture; 3]| std::array::from_fn::<_, 3, _>(|i|
-            At1VkTexelCopyTextureInfo {
+            At1VkImageSlice {
                 texture: images[i],
-                aspect: if i == 2 { At1VkTextureAspect_DepthOnly } else { At1VkTextureAspect_All },
+                aspect: if i == 2 { At1VkImageAspect_Depth } else { At1VkImageAspect_Auto },
                 ..Default::default()
             });
         let src = regions(source);
@@ -141,13 +141,13 @@ fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
         ];
         for (region, data) in src.iter().zip(&words) {
             assert_ne!(transfer::at1VkUploadTexture(handle, region, data.as_ptr().cast(),
-                std::mem::size_of_val(data), &At1VkTexelCopyBufferLayout::default(), &extent), 0);
+                std::mem::size_of_val(data), &At1VkBufferPitch::default(), &extent), 0);
         }
         let init = queue::submit(&device, &[]);
         assert_ne!(init, 0);
         assert!(queue::poll(&device, true, Some(init)));
         let output = resources::create_buffer_named(device.clone(), 48,
-            At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "three exact scene planes").unwrap();
+            At1VkBufferUsage_TransferDst, At1VkMemory_Readback, "three exact scene planes").unwrap();
         for deferred in [false, true] {
             let enc = if deferred { at1VkBeginDeferredEncoding(handle) } else { at1VkBeginEncoding(handle) };
             assert!(!enc.is_null());
@@ -162,9 +162,9 @@ fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
                 assert!(packet.entries[1..].iter().all(|e| matches!(e, Entry::ImageCopy(_))));
             }
             for (i, region) in dst.iter().enumerate() {
-                transfer::at1VkEncoderCopyTextureToBuffer(enc, region, &At1VkTexelCopyBufferInfo {
+                transfer::at1VkEncoderCopyTextureToBuffer(enc, region, &At1VkBufferSlice {
                     buffer: Arc::as_ptr(&output).cast_mut().cast(),
-                    layout: At1VkTexelCopyBufferLayout { offset: (i * 16) as u64, ..Default::default() },
+                    layout: At1VkBufferPitch { offset: (i * 16) as u64, ..Default::default() },
                 }, &extent);
             }
             let commands = at1VkEncoderFinish(enc);
@@ -204,7 +204,7 @@ fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
         assert!(device.pass_timing.is_some(), "set AT1_VK_PASS_TIMING=1");
         let limit = 8usize; // Per-device idle pool budget.
         let buffer = resources::create_buffer_named(device.clone(), 4 * (limit + 1) as u64,
-            At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "timed fill").unwrap();
+            At1VkBufferUsage_TransferDst, At1VkMemory_Readback, "timed fill").unwrap();
         let target = Arc::as_ptr(&buffer).cast_mut().cast();
         let mut indices = Vec::new();
         // Alternate capacities beyond the old 64-list readback threshold.
@@ -278,13 +278,13 @@ fn interleaved_transfers_preserve_pixels_subresources_and_cancelled_recorders() 
         sync.cmd_pipeline_barrier2 = counted_barriers;
         *raw = ash::Device::from_parts_1_3(raw.handle(), raw.fp_v1_0().clone(),
             raw.fp_v1_1().clone(), raw.fp_v1_2().clone(), sync, raw.fp_v1_4().clone());
-        let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
+        let extent = At1VkImageSize { width: 2, height: 2, layers: 1 };
         let make_image = |layers| {
             let result = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
-                size: At1VkExtent3D { depthOrArrayLayers: layers, ..extent },
+                size: At1VkImageSize { layers, ..extent },
                 mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
-                usage: At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst
-                    | At1VkTextureUsage_TextureBinding,
+                usage: At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst
+                    | At1VkTextureUsage_Sampled,
                 ..Default::default()
             });
             assert!(!result.is_null());
@@ -294,20 +294,20 @@ fn interleaved_transfers_preserve_pixels_subresources_and_cancelled_recorders() 
         let first = make_image(1);
         let independent = make_image(1);
         let array = make_image(2);
-        let region = |texture, layer| At1VkTexelCopyTextureInfo {
-            texture, origin: At1VkOrigin3D { z: layer, ..Default::default() },
+        let region = |texture, layer| At1VkImageSlice {
+            texture, baseArrayLayer: layer,
             ..Default::default()
         };
         let pixels = [0xff112233u32, 0x7f445566, 0x00010203, 0xfeabcdef];
         let prior = [0xaabbccddu32; 4];
         let upload = |texture, values: &[u32; 4]| {
             assert_ne!(transfer::at1VkUploadTexture(handle, &region(texture, 0),
-                values.as_ptr().cast(), 16, &At1VkTexelCopyBufferLayout::default(), &extent), 0);
+                values.as_ptr().cast(), 16, &At1VkBufferPitch::default(), &extent), 0);
         };
         // Upload from nonzero offset with a gap between rows. Staging owns
         // the bytes by the time the caller reuses its memory, before submit.
         let mut staging = [0xaaaa_aaaa, pixels[0], pixels[1], 0xbbbb_bbbb, pixels[2], pixels[3]];
-        let layout = At1VkTexelCopyBufferLayout { offset: 4, bytesPerRow: 12, rowsPerImage: 2 };
+        let layout = At1VkBufferPitch { offset: 4, rowLength: 3, imageHeight: 2 };
         let bytes = std::mem::size_of_val(&staging);
         assert_eq!(transfer::at1VkUploadTexture(handle, &region(source, 0),
             staging.as_ptr().cast(), bytes - 1, &layout, &extent), 0);
@@ -315,23 +315,23 @@ fn interleaved_transfers_preserve_pixels_subresources_and_cancelled_recorders() 
             staging.as_ptr().cast(), bytes, &layout, &extent), 1);
         staging.fill(0);
         let input = resources::create_buffer_named(device.clone(), 16,
-            At1VkBufferUsage_CopySrc, At1VkMemory_Upload, "transfer source").unwrap();
+            At1VkBufferUsage_TransferSrc, At1VkMemory_Upload, "transfer source").unwrap();
         ptr::copy_nonoverlapping(pixels.as_ptr(), input.mapped_ptr().unwrap().as_ptr().cast(), 4);
         input.flush(0, 16).unwrap();
         let buffer = |name| resources::create_buffer_named(device.clone(), 16,
-            At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst,
+            At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst,
             At1VkMemory_Device, name).unwrap();
         let a = buffer("pending transfer A");
         let b = buffer("independent transfer B");
         let output = resources::create_buffer_named(device.clone(), 128,
-            At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "ordered transfer observations").unwrap();
+            At1VkBufferUsage_TransferDst, At1VkMemory_Readback, "ordered transfer observations").unwrap();
         let output_handle = Arc::as_ptr(&output).cast_mut().cast();
         let read = |encoder, texture, layer, layers, offset| {
             transfer::at1VkEncoderCopyTextureToBuffer(encoder, &region(texture, layer),
-                &At1VkTexelCopyBufferInfo {
+                &At1VkBufferSlice {
                     buffer: output_handle,
-                    layout: At1VkTexelCopyBufferLayout { offset, bytesPerRow: 8, rowsPerImage: 2 },
-                }, &At1VkExtent3D { depthOrArrayLayers: layers, ..extent });
+                    layout: At1VkBufferPitch { offset, rowLength: 2, imageHeight: 2 },
+                }, &At1VkImageSize { layers, ..extent });
         };
         let copy = |encoder, src, dst, layer| {
             transfer::at1VkEncoderCopyTextureToTexture(encoder,

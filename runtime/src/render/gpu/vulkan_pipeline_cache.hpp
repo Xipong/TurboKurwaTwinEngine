@@ -87,6 +87,12 @@ inline bool enable(At1VkDevice device, const std::string &target) {
     return at1VkDeviceEnablePipelineCache(device, seed.data(), seed.size()) && write && !target.empty();
 }
 
+inline std::string bind_profile(At1VkDevice device, const std::string &directory) {
+    std::string path;
+    if (!directory.empty()) path = os::utf8(os::path(directory) / filename);
+    return enable(device, path) ? path : std::string{};
+}
+
 inline void save(At1VkDevice device, const std::string &target) {
     if (target.empty()) return;
     struct Export {

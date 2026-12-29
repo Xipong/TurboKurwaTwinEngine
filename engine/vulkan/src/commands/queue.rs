@@ -387,7 +387,7 @@ pub unsafe extern "C" fn at1VkOnSubmissionComplete(
         drop(queue);
         if let Some(callback) = info.callback {
             callback(At1VkSubmissionStatus_Error,
-                message_view("Invalid or lost submission timeline"), info.userdata1);
+                message_view("Invalid or lost submission timeline"), info.context);
         }
         return;
     }
@@ -458,7 +458,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
             callback(
                 At1VkSubmissionStatus_Success,
                 message_view(""),
-                done.info.userdata1,
+                done.info.context,
             );
         }
     }
@@ -487,7 +487,7 @@ unsafe fn cancel_lost(device: &Device) {
             callback(
                 At1VkSubmissionStatus_Error,
                 message_view("Vulkan device lost"),
-                done.info.userdata1,
+                done.info.context,
             );
         }
     }
@@ -621,7 +621,7 @@ mod tests {
 
     unsafe extern "C" fn lost_callback(
         handle: At1VkDevice,
-        _: At1VkStringView,
+        _: At1VkText,
         userdata: *mut c_void,
     ) {
         let device = ref_handle::<Device, _>(handle);
@@ -704,7 +704,7 @@ mod tests {
         unsafe {
             let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
-            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
+            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_TransferDst,
                 At1VkMemory_Readback, "upload finish readback").unwrap();
             let write = |byte| transfer::record_buffer_upload(&mut device.uploads.lock(),
                 &device, &buffer, 0, &[byte; 4]).unwrap();
@@ -826,7 +826,7 @@ mod tests {
             let owner = Arc::downgrade(&device);
             let bytes = vec![42; (1 << 20) + 4];
             let buffer = resources::create_buffer_named(device.clone(), bytes.len() as u64,
-                At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "upload page retirement").unwrap();
+                At1VkBufferUsage_TransferDst, At1VkMemory_Readback, "upload page retirement").unwrap();
             // The second write leaves the first completed page idle because
             // its allocation is too small to hold the new transfer.
             for data in [&bytes[..4], &bytes[..]] {
@@ -849,7 +849,7 @@ mod tests {
         unsafe {
             let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
-            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
+            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_TransferDst,
                 At1VkMemory_Readback, "queue receipt test").unwrap();
             transfer::record_buffer_upload(&mut device.uploads.lock(), &device, &buffer, 0, &[11; 4]).unwrap();
 
@@ -883,10 +883,10 @@ mod tests {
             });
             assert_eq!(entering.recv_timeout(limit).unwrap(), 1);
             let texture = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
-                size: At1VkExtent3D { width: 16, height: 16, depthOrArrayLayers: 1 },
+                size: At1VkImageSize { width: 16, height: 16, layers: 1 },
                 mipLevelCount: 1,
                 format: At1VkTextureFormat_RGBA8Unorm,
-                usage: At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst,
+                usage: At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst,
                 ..Default::default()
             });
             assert!(!texture.is_null());
@@ -931,7 +931,7 @@ mod tests {
         unsafe {
             let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
-            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
+            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_TransferDst,
                 At1VkMemory_Readback, "sealed packet test").unwrap();
             let write = |byte| transfer::record_buffer_upload(&mut device.uploads.lock(),
                 &device, &buffer, 0, &[byte; 4]).unwrap();
@@ -981,15 +981,15 @@ mod tests {
             assert_eq!(read(), [22; 4]);
 
             for (iteration, finish) in [false, true].into_iter().enumerate() {
-                let extent = At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 };
+                let extent = At1VkImageSize { width: 1, height: 1, layers: 1 };
                 let texture = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
                     size: extent, mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
-                    usage: At1VkTextureUsage_CopyDst | At1VkTextureUsage_CopySrc,
+                    usage: At1VkTextureUsage_TransferDst | At1VkTextureUsage_TransferSrc,
                     ..Default::default()
                 });
                 assert!(!texture.is_null());
-                let region = At1VkTexelCopyTextureInfo { texture, ..Default::default() };
-                let layout = At1VkTexelCopyBufferLayout::default();
+                let region = At1VkImageSlice { texture, ..Default::default() };
+                let layout = At1VkBufferPitch::default();
                 let pixels = [31 + iteration as u8; 4];
                 assert_eq!(transfer::at1VkUploadTexture(handle, &region, pixels.as_ptr().cast(),
                     pixels.len(), &layout, &extent), 1);
@@ -1006,7 +1006,7 @@ mod tests {
                 assert!(Arc::strong_count(&device.uploads.lock().pages[0].buffer) > 1);
                 let reader = at1VkBeginEncoding(handle);
                 if finish { assert_eq!(at1VkEncoderSealPendingUploads(reader), 1); }
-                transfer::at1VkEncoderCopyTextureToBuffer(reader, &region, &At1VkTexelCopyBufferInfo {
+                transfer::at1VkEncoderCopyTextureToBuffer(reader, &region, &At1VkBufferSlice {
                     buffer: Arc::as_ptr(&buffer).cast_mut().cast(), layout,
                 }, &extent);
                 let command = at1VkEncoderFinish(reader);
@@ -1058,7 +1058,7 @@ mod tests {
                 &At1VkDeviceDescriptor {
                     deviceLostCallbackInfo: At1VkDeviceLostCallbackInfo {
                         callback: Some(lost_callback),
-                        userdata1: (&callbacks as *const std::sync::atomic::AtomicUsize)
+                        context: (&callbacks as *const std::sync::atomic::AtomicUsize)
                             .cast_mut()
                             .cast(),
                     },

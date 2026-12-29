@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2/window_target.hpp"
 #include <at1/vulkan.h>
 #include <cstdlib>
 #include <optional>
@@ -14,21 +15,18 @@ inline At1VkDevicePreference device_preference(At1VkSurface surface) {
                                               At1VkDevicePreference_HighPerformance;
 }
 
-// Host WindowTarget enums are local to each ABI. Map named handles rather
-// than treating the numeric kind or a window ID as an interchangeable HWND.
-template<class Target>
-std::optional<At1VkSurfaceDescriptor> surface_descriptor(const Target &target) {
+inline std::optional<At1VkSurfaceDescriptor> surface_descriptor(const WindowTarget &target) {
     At1VkNativeSurfaceKind kind{};
     switch (target.kind) {
-    case Target::Win32:
+    case WindowTarget::Win32:
         if (!target.surface) return {};
         kind = At1VkNativeSurfaceKind_Win32;
         break;
-    case Target::X11:
+    case WindowTarget::X11:
         if (!target.display || !target.window) return {};
         kind = At1VkNativeSurfaceKind_Xlib;
         break;
-    case Target::Wayland:
+    case WindowTarget::Wayland:
         if (!target.display || !target.surface) return {};
         kind = At1VkNativeSurfaceKind_Wayland;
         break;

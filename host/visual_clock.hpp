@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2/visual_time.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -14,12 +15,7 @@ namespace host_presentation {
 class VisualClock {
 public:
     using Clock = std::chrono::steady_clock;
-    struct Sample {
-        std::uint64_t epoch{};
-        std::int64_t time_ns{-1};
-        explicit operator bool() const noexcept { return epoch && time_ns >= 0; }
-        bool operator==(const Sample &) const = default;
-    };
+    using Sample = ps2::scene_source::VisualTime;
 
     void reset() noexcept { *this = {}; }
 
@@ -33,6 +29,11 @@ public:
         source_ns_ = game_ns;
         host_ns_ = host_ns;
         period_ns_ = period_ns;
+    }
+
+    template<class Token>
+    void publish(const ps2::scene_source::SourceFrame<Token> &frame) noexcept {
+        publish(frame.epoch,frame.time_ns,frame.host_time_ns,frame.period_ns);
     }
 
     Sample sample(Clock::time_point now = Clock::now(), bool continuous = true) noexcept {

@@ -295,7 +295,7 @@ impl Device {
                     handle,
                     kind,
                     message_view(message),
-                    self.error_callback.userdata1,
+                    self.error_callback.context,
                 )
             }
         } else {
@@ -315,7 +315,7 @@ impl Device {
     pub(crate) fn notify_lost(&self, message: &str) {
         if let Some(callback) = self.lost_callback.callback {
             let handle = self as *const Self as At1VkDevice;
-            unsafe { callback(handle, message_view(message), self.lost_callback.userdata1) }
+            unsafe { callback(handle, message_view(message), self.lost_callback.context) }
         }
     }
     pub fn command_label(&self, command: vk::CommandBuffer, label: &str) {
@@ -1145,17 +1145,12 @@ pub unsafe extern "C" fn at1VkDeviceGetInfo(
     let a = &device.adapter;
     let name = CStr::from_ptr(a.properties.device_name.as_ptr()).to_bytes();
     *out = At1VkDeviceInfo {
-        device: At1VkStringView {
+        device: At1VkText {
             data: name.as_ptr().cast(),
             length: name.len(),
         },
         description: message_view(&device.description),
-        deviceType: match a.properties.device_type {
-            vk::PhysicalDeviceType::DISCRETE_GPU => At1VkDeviceType_DiscreteGPU,
-            vk::PhysicalDeviceType::INTEGRATED_GPU => At1VkDeviceType_IntegratedGPU,
-            vk::PhysicalDeviceType::CPU => At1VkDeviceType_CPU,
-            _ => At1VkDeviceType_Unknown,
-        },
+        deviceType: a.properties.device_type.as_raw() as u32,
         vendorID: a.properties.vendor_id,
         deviceID: a.properties.device_id,
         apiVersion: a.properties.api_version.min(a.instance.api_version),
@@ -1350,7 +1345,7 @@ mod tests {
     unsafe extern "C" fn count_expected_capability_error(
         _: At1VkDevice,
         kind: At1VkErrorType,
-        message: At1VkStringView,
+        message: At1VkText,
         userdata: *mut std::ffi::c_void,
     ) {
         let message = str_view(message);
@@ -1437,7 +1432,7 @@ mod tests {
                 device,
                 &At1VkBufferDescriptor {
                     size: bytes as u64,
-                    usage: At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst,
+                    usage: At1VkBufferUsage_Storage | At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst,
                     ..Default::default()
                 },
             );
@@ -1445,7 +1440,7 @@ mod tests {
                 device,
                 &At1VkBufferDescriptor {
                     size: bytes as u64,
-                    usage: At1VkBufferUsage_CopyDst,
+                    usage: At1VkBufferUsage_TransferDst,
                     memory: At1VkMemory_Readback,
                     ..Default::default()
                 },
@@ -1527,16 +1522,16 @@ mod tests {
             at1VkShaderModuleRelease(owner_shader);
             compute.push((pipeline, value));
         }
-        let color = At1VkColorTargetState {
+        let color = |mask| At1VkColorTargetState {
             format: At1VkTextureFormat_RGBA8Unorm,
-            writeMask: At1VkColorWriteMask_All,
-            ..Default::default()
+            blend: vk::PipelineColorBlendAttachmentState::default().color_write_mask(mask),
         };
+        let rgba = vk::ColorComponentFlags::RGBA;
         let fragment = At1VkFragmentState {
             module: shader,
             entryPoint: message_view("fs"),
             targetCount: 1,
-            targets: &color,
+            targets: &color(rgba),
             ..Default::default()
         };
         let graphics_desc = At1VkRenderPipelineDescriptor {
@@ -1556,7 +1551,7 @@ mod tests {
         // ownership and readback behavior as ordinary creation.
         let graphics = at1VkDeviceTryCreateRenderPipeline(device, &graphics_desc);
         assert!(!graphics.is_null());
-        let mut targets = [color, color];
+        let mut targets = [color(rgba), color(rgba)];
         let mrt_fragment = At1VkFragmentState {
             targetCount: targets.len(),
             targets: targets.as_ptr(),
@@ -1571,7 +1566,7 @@ mod tests {
         let identical = at1VkDeviceCreateRenderPipeline(device, &mrt_desc);
         assert!(!identical.is_null());
         at1VkRenderPipelineRelease(identical);
-        targets[1].writeMask = At1VkColorWriteMask_Red;
+        targets[1].blend.color_write_mask = vk::ColorComponentFlags::R;
         let different_fragment = At1VkFragmentState {
             targets: targets.as_ptr(),
             ..mrt_fragment
@@ -1591,7 +1586,7 @@ mod tests {
             ..Default::default()
         });
         assert!(!native_layout.is_null());
-        let fixed_color = At1VkColorTargetState { writeMask: At1VkColorWriteMask_Red, ..color };
+        let fixed_color = color(vk::ColorComponentFlags::R);
         let fixed_fragment = At1VkFragmentState { targets: &fixed_color, ..fragment };
         let fixed_program = at1VkDeviceCreateRenderPipeline(device, &At1VkRenderPipelineDescriptor {
             layout: native_layout,
@@ -1619,10 +1614,10 @@ mod tests {
             );
         }
         at1VkDescriptorSetLayoutRelease(compute_group_layout);
-        let size = At1VkExtent3D {
+        let size = At1VkImageSize {
             width: 2,
             height: 2,
-            depthOrArrayLayers: 1,
+            layers: 1,
         };
         let render_pixels = |pipeline, clear| compare_recorders(device, 16, |encoder| {
             let texture = at1VkDeviceCreateTexture(
@@ -1631,7 +1626,7 @@ mod tests {
                     size,
                     format: At1VkTextureFormat_RGBA8Unorm,
                     mipLevelCount: 1,
-                    usage: At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc,
+                    usage: At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc,
                     ..Default::default()
                 },
             );
@@ -1640,7 +1635,7 @@ mod tests {
                 device,
                 &At1VkBufferDescriptor {
                     size: 16,
-                    usage: At1VkBufferUsage_CopyDst,
+                    usage: At1VkBufferUsage_TransferDst,
                     memory: At1VkMemory_Readback,
                     ..Default::default()
                 },
@@ -1667,15 +1662,15 @@ mod tests {
             at1VkRenderPassEnd(pass);
             at1VkEncoderCopyTextureToBuffer(
                 encoder,
-                &At1VkTexelCopyTextureInfo {
+                &At1VkImageSlice {
                     texture,
                     ..Default::default()
                 },
-                &At1VkTexelCopyBufferInfo {
+                &At1VkBufferSlice {
                     buffer: readback,
-                    layout: At1VkTexelCopyBufferLayout {
-                        bytesPerRow: 8,
-                        rowsPerImage: 2,
+                    layout: At1VkBufferPitch {
+                        rowLength: 2,
+                        imageHeight: 2,
                         ..Default::default()
                     },
                 },
@@ -1684,11 +1679,11 @@ mod tests {
             at1VkTextureRelease(texture);
             readback
         }, || at1VkRenderPipelineRelease(pipeline));
-        let pixels = render_pixels(graphics, At1VkColor::default());
+        let pixels = render_pixels(graphics, At1VkClearColor::default());
         for row in [0, 8] {
             assert_eq!(&pixels[row..row + 8], &[255, 0, 0, 255, 255, 0, 0, 255]);
         }
-        let pixels = render_pixels(fixed_material, At1VkColor { r: 0.125, g: 0.25, b: 0.5, a: 0.75 });
+        let pixels = render_pixels(fixed_material, At1VkClearColor { float32: [0.125, 0.25, 0.5, 0.75] });
         for row in [0, 8] {
             assert_eq!(&pixels[row..row + 8], &[255, 64, 128, 191, 255, 64, 128, 191],
                 "the native material must preserve the compiled red-only color mask");
@@ -1771,7 +1766,7 @@ mod tests {
             &At1VkDeviceDescriptor {
                 uncapturedErrorCallbackInfo: At1VkUncapturedErrorCallbackInfo {
                     callback: Some(count_expected_capability_error),
-                    userdata1: (&capability_errors as *const AtomicUsize).cast_mut().cast(),
+                    context: (&capability_errors as *const AtomicUsize).cast_mut().cast(),
                 },
                 ..Default::default()
             },

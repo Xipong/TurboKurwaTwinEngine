@@ -5,7 +5,7 @@ struct ColorAttachment<'a> {
     layout: vk::ImageLayout,
     load: u32,
     store: u32,
-    clear: At1VkColor,
+    clear: At1VkClearColor,
 }
 struct DepthAttachment<'a> {
     view: &'a Texture,
@@ -24,7 +24,7 @@ impl DepthAttachment<'_> {
         let stage = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
         let read = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ;
         if readonly {
-            let sampled = self.view.usage & At1VkTextureUsage_TextureBinding != 0;
+            let sampled = self.view.usage & At1VkTextureUsage_Sampled != 0;
             image_access(stage | if sampled { vk::PipelineStageFlags2::FRAGMENT_SHADER }
                          else { vk::PipelineStageFlags2::empty() },
                          read | if sampled { vk::AccessFlags2::SHADER_SAMPLED_READ }
@@ -81,17 +81,8 @@ pub(super) struct RenderState {
     vertices_dirty: u32,
     vertex_slots: u32,
 }
-fn load_op(value: u32) -> vk::AttachmentLoadOp {
-    match value {
-        At1VkLoadOp_Clear => vk::AttachmentLoadOp::CLEAR,
-        At1VkLoadOp_Load => vk::AttachmentLoadOp::LOAD,
-        _ => vk::AttachmentLoadOp::DONT_CARE,
-    }
-}
-fn store_op(value: u32) -> vk::AttachmentStoreOp {
-    if value == At1VkStoreOp_Discard { vk::AttachmentStoreOp::DONT_CARE }
-    else { vk::AttachmentStoreOp::STORE }
-}
+fn load_op(value: u32) -> vk::AttachmentLoadOp { vk::AttachmentLoadOp::from_raw(value as i32) }
+fn store_op(value: u32) -> vk::AttachmentStoreOp { vk::AttachmentStoreOp::from_raw(value as i32) }
 fn render_rect([x, y, width, height]: [u32; 4], bounds: vk::Extent2D) -> Option<vk::Rect2D> {
     (x <= i32::MAX as u32 && y <= i32::MAX as u32
         && x.checked_add(width).is_some_and(|right| right <= bounds.width)
@@ -217,7 +208,7 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     for (index, (view, usage)) in views.clone().enumerate() {
         if !same_device(&encoder.device, &view.device)
             || view.usage & usage == 0
-            || view.mip_count != 1 || view.layers() != 1
+            || view.mip_count != 1 || view.layers != 1
             || views.clone().skip(index + 1).any(|(other, _)| ptr::eq(view, other))
         {
             render_error(&encoder.device, locked, "Invalid or aliased render attachment");
@@ -239,7 +230,7 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     if field_samples.as_ref().is_some_and(|b| !same_device(&encoder.device, &b.device)
         || b.usage & At1VkBufferUsage_Storage == 0)
         || ordered_images.iter().flatten().any(|i| !same_device(&encoder.device, &i.device)
-            || i.usage & At1VkTextureUsage_StorageBinding == 0 || i.mip_count != 1 || i.layers() != 1
+            || i.usage & At1VkTextureUsage_Storage == 0 || i.mip_count != 1 || i.layers != 1
             || i.size.width < extent.width || i.size.height < extent.height
             || views.clone().any(|(v, _)| ptr::eq(*i, v)))
         || ordered_images[0].zip(ordered_images[1]).is_some_and(|(a,b)| ptr::eq(a,b))
@@ -313,7 +304,7 @@ pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
     let pass = (*owner.pass.get()).take().unwrap();
     let encoder = owner.state_mut();
     let targets = &pass.targets;
-    let stored = |load, store| (load == At1VkLoadOp_Load || load == At1VkLoadOp_Undefined)
+    let stored = |load, store| (load == At1VkLoadOp_Load || load == At1VkLoadOp_DontCare)
         && store == At1VkStoreOp_Store;
     // Only ordinary color and writable depth attachments have a rectangular
     // clear contract. Stencil, feedback and shader storage require other access.
@@ -497,13 +488,8 @@ unsafe fn set_scissor(device: &Device, encoder: &mut EncoderState, state: &mut R
         if state.opened { encoder.emit(Command::Scissor(rect)); }
     }
 }
-unsafe fn set_blend(encoder: &mut EncoderState, state: &mut RenderState, color: &At1VkColor) {
-    let value = [
-        color.r as f32,
-        color.g as f32,
-        color.b as f32,
-        color.a as f32,
-    ];
+unsafe fn set_blend(encoder: &mut EncoderState, state: &mut RenderState, color: &At1VkClearColor) {
+    let value = color.float32;
     if state.blend == value {
         return;
     }
@@ -588,7 +574,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetScissorRect(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetBlendConstant(
     h: At1VkRenderPass,
-    c: *const At1VkColor,
+    c: *const At1VkClearColor,
 ) {
     if let Some(c) = c.as_ref() {
         with_render(h, |_, e, s| set_blend(e, s, c));
@@ -609,7 +595,7 @@ impl RenderTargets<'_> {
         // A no-draw LOAD/STORE pass leaves owned targets unchanged. Clear and
         // discard are real work even without a draw. Keep the explicit surface
         // pass to preserve its acquire/submit/present ownership.
-        let changes = |load, store| load != At1VkLoadOp_Load || store == At1VkStoreOp_Discard;
+        let changes = |load, store| load != At1VkLoadOp_Load || store == At1VkStoreOp_DontCare;
         self.colors.iter().flatten().any(|color|
             color.view.is_surface() || changes(color.load, color.store))
             || self.depth.as_ref().is_some_and(|depth| {
@@ -660,29 +646,7 @@ impl RenderTargets<'_> {
             *native = match color {
                 None => vk::RenderingAttachmentInfo::default(),
                 Some(color) => {
-                    let clear = if convert::unsigned_color(color.view.format) {
-                        vk::ClearValue {
-                            color: vk::ClearColorValue {
-                                uint32: [
-                                    color.clear.r as u32,
-                                    color.clear.g as u32,
-                                    color.clear.b as u32,
-                                    color.clear.a as u32,
-                                ],
-                            },
-                        }
-                    } else {
-                        vk::ClearValue {
-                            color: vk::ClearColorValue {
-                                float32: [
-                                    color.clear.r as f32,
-                                    color.clear.g as f32,
-                                    color.clear.b as f32,
-                                    color.clear.a as f32,
-                                ],
-                            },
-                        }
-                    };
+                    let clear = vk::ClearValue { color: color.clear };
                     vk::RenderingAttachmentInfo::default()
                         .image_view(color.view.image_view())
                         .image_layout(color.layout)

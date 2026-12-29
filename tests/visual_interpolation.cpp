@@ -37,8 +37,10 @@ static void rewind_held_key() {
 int main() {
     rewind_held_key();
     check(phase({1,10},{1,20},15)==.5f);
-    check(continuous_phase({1,10},{1,20},15,false)==0);
-    check(continuous_phase({1,10},{2,20},15,false)==1);
+    check(phase({1,0},{1,40'000'000},39'999'999)<1.f);
+    check(phase({1,0},{1,40'000'000},40'000'000)==1.f);
+    check(phase({1,10},{1,20},15,false)==0);
+    check(phase({1,10},{2,20},15,false)==1);
     check(ps2::scene_source::source_time_ns(3,2)==1'500'000'000);
     const auto max=std::numeric_limits<float>::max();
     Vector x{-max,5,0,-1},y{max,1,-2,3};

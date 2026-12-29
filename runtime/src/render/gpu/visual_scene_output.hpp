@@ -187,6 +187,15 @@ public:
         }
         return reservation;
     }
+    // A recorder may discover that a completed GPU prefix has not yet
+    // retired in the queue ledger. Refresh that evidence once on pressure
+    // only, without turning a missed reservation into a blocking wait.
+    std::optional<Reservation> reserve_frame(Fence completed, auto &&make_group,
+                                             auto &&refresh, bool allow_fixed_reuse=false) {
+        auto slot=reserve(completed,make_group,allow_fixed_reuse);
+        if (!slot) slot=reserve(refresh(),make_group,allow_fixed_reuse);
+        return slot;
+    }
     struct SampledImage {
         At1VkDescriptorSet group{};
         Reuse sample;
@@ -278,16 +287,16 @@ private:
             return same_extent;
         }
 
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto desc=At1VkTextureDescriptor{};
         desc.size={layout.width,layout.height,1};
         desc.format=::at1::vulkan_scene::Painter::color_format;
-        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc|
-            At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferSrc|
+            At1VkTextureUsage_TransferDst|At1VkTextureUsage_Storage;
         using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
         if (at1VkDeviceHasFeature(device_,At1VkFeatureName_OrderedColorAttachmentRead)) desc.usage|=At1VkTextureUsage_InputAttachment;
         Texture color(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         desc.format=::at1::vulkan_scene::Painter::depth_format;
-        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
+        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc;
         Texture depth(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         if (!color || !depth) throw std::runtime_error("cannot allocate visual color/depth images");
         auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),depth_max_,x_scale_);

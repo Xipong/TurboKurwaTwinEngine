@@ -61,7 +61,7 @@ public:
         if(!page_ || next_==slots_) {
             flush();
             if(!stride_) {
-                auto limits=AT1_VK_LIMITS_INIT;
+                auto limits=At1VkLimits{};
                 if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
                     throw std::runtime_error("Cannot query native parameter buffer alignment");
                 auto alignment=std::uint64_t((Usage&At1VkBufferUsage_Uniform)!=0 ?
@@ -76,7 +76,7 @@ public:
                 if(stride_>limits.maxBufferSize/slots_)
                     throw std::runtime_error("Native parameter arena exceeds buffer limit");
             }
-            auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+            auto desc=At1VkBufferDescriptor{};
             desc.label={label_,std::strlen(label_)};
             desc.size=stride_*slots_;desc.usage=Usage;desc.memory=Memory;
             const auto page=at1VkDeviceCreateBuffer(device,&desc);

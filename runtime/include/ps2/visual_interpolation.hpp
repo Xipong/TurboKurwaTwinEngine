@@ -1,5 +1,6 @@
 #pragma once
 #include "ps2/camera_pose.hpp"
+#include "ps2/visual_timeline.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -20,17 +21,8 @@ using scene_source::Basis;
 using scene_source::Camera;
 using scene_source::Matrix;
 using scene_source::Vector;
-using scene_source::VisualTime;
 inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 
-inline bool ordered(VisualTime a,VisualTime b) noexcept {
-    return a.epoch && a.epoch==b.epoch && a.time_ns>=0 && b.time_ns>a.time_ns;
-}
-inline float phase(VisualTime a,VisualTime b,std::int64_t time_ns) noexcept {
-    if(!ordered(a,b) || time_ns>=b.time_ns)return 1.f;
-    if(time_ns<=a.time_ns)return 0.f;
-    return float(double(time_ns-a.time_ns)/double(b.time_ns-a.time_ns));
-}
 inline Vector mix_components(const Vector &a,const Vector &b,float t) noexcept {
     Vector out;
     for(unsigned i=0;i<4;++i)out[i]=std::lerp(a[i],b[i],t);
@@ -165,72 +157,6 @@ struct TransformMotion {
         return {value[0],value[1],value[2]};
     }
 };
-
-template<class Segment>
-bool covers_time(std::span<const std::shared_ptr<const Segment>> leaves,std::int64_t time_ns) noexcept {
-    const auto &first=*leaves.front();
-    // Future samples hold the most recently authored value. Earlier samples
-    // need a retained segment; a compacted live channel cannot supply them.
-    return time_ns>=(ordered(first.begin,first.end) ? first.begin.time_ns : first.end.time_ns);
-}
-// Leaves contain coefficients only. A published view references a bounded
-// time window of leaves, never another published view or a completed scene.
-// This also covers a source paced ahead of its natural host deadline.
-template<class Segment> class CoefficientHistory {
-public:
-    using Leaf=std::shared_ptr<const Segment>;
-    using View=std::span<const Leaf>;
-    CoefficientHistory(Leaf leaf,const CoefficientHistory *previous,
-                       std::int64_t history_ns=scene_source::visual_history_ns) {
-        View prior=previous ? previous->view() : View{};
-        const auto time=leaf->end;
-        if(!prior.empty()) {
-            const auto last=prior.back()->end;
-            if(time.epoch!=last.epoch || time.time_ns<last.time_ns)prior={};
-            else if(time.time_ns==last.time_ns)prior=prior.first(prior.size()-1);
-        }
-        // Preserve the interval crossing the oldest supported sample.
-        const auto oldest=time.time_ns-history_ns;
-        while(prior.size()>1 && prior[1]->end.time_ns<=oldest)prior=prior.subspan(1);
-        if(!prior.empty())previous_end_=prior.back()->end.time_ns;
-        size_=prior.size()+1;
-        if(size_>inline_.size())overflow_=std::make_unique<Leaf[]>(size_);
-        auto *out=overflow_ ? overflow_.get() : inline_.data();
-        std::copy(prior.begin(),prior.end(),out);
-        out[prior.size()]=std::move(leaf);
-    }
-    View view() const noexcept {return {overflow_ ? overflow_.get() : inline_.data(),size_};}
-    const Leaf &last_segment() const noexcept {return view().back();}
-    std::size_t segment_index(std::int64_t time_ns) const noexcept {
-        // Most outputs fall inside the latest interval. Equality still
-        // belongs to the preceding author, even across a field-mask change.
-        if(size_==1 || time_ns>previous_end_)return size_-1;
-        const auto leaves=view();
-        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time_ns,[](const auto &leaf,std::int64_t time) {
-            return leaf->end.time_ns<time;
-        });
-        return at==leaves.end() ? leaves.size()-1 : std::size_t(at-leaves.begin());
-    }
-    const Segment &segment_at(std::int64_t time_ns) const noexcept {
-        return *view()[segment_index(time_ns)];
-    }
-    bool held() const noexcept {
-        return size_==1 && !ordered(last_segment()->begin,last_segment()->end);
-    }
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<Segment>(view(),time_ns);}
-private:
-    // Two ticks of history and the preceding endpoint fit inline at 60 Hz.
-    std::array<Leaf,3> inline_{};
-    std::unique_ptr<Leaf[]> overflow_;
-    std::size_t size_{};
-    std::int64_t previous_end_{};
-};
-inline float continuous_phase(VisualTime begin,VisualTime end,std::int64_t time_ns,bool continuous) noexcept {
-    if(continuous)return phase(begin,end,time_ns);
-    // A cut takes effect at its author event; before it the old exact value
-    // remains visible. An epoch reset has no earlier state in this timeline.
-    return ordered(begin,end) && time_ns<end.time_ns ? 0.f : 1.f;
-}
 
 // Adapters may observe samples without attaching any guest state to a curve.
 struct NoCameraTrace {

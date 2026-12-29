@@ -7,7 +7,7 @@
 #include PS2_IPU_OBSERVER_HEADER
 #endif
 #include "dmac.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -458,7 +458,7 @@ void convert(const std::uint8_t *raw, bool rgb16) {
     if (convert_studio_black(raw, g_out.data() + at, rgb16)) return;
 #if defined(PS2_IPU_RUNTIME_AVX2) && !defined(__AVX2__)
     // Like IDCT, use AVX2 on capable CPUs without raising PLAYER's minimum ISA.
-    static const bool avx2 = __builtin_cpu_supports("avx2");
+    static const bool avx2 = has_avx2();
     if (avx2) {
         if (rgb16) convert_block_avx2<true>(raw, g_out.data() + at);
         else convert_block_avx2<false>(raw, g_out.data() + at);

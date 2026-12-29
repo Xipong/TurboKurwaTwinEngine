@@ -15,7 +15,21 @@ pub(crate) use std::sync::{
     dead_code
 )]
 pub mod ffi {
+    pub type At1VkAttachmentBlend = ash::vk::PipelineColorBlendAttachmentState;
+    pub type At1VkStencilOpState = ash::vk::StencilOpState;
+    pub type At1VkClearColor = ash::vk::ClearColorValue;
     include!(concat!(env!("OUT_DIR"), "/ffi.rs"));
+
+    // These three records are consumed directly by ash. Keep in sync with
+    // the C++ layout assertions in tests/immutable_image.cpp.
+    const _: () = {
+        use std::mem::{align_of, offset_of, size_of};
+        assert!(size_of::<At1VkAttachmentBlend>() == 32 && align_of::<At1VkAttachmentBlend>() == 4);
+        assert!(offset_of!(At1VkAttachmentBlend, color_write_mask) == 28);
+        assert!(size_of::<At1VkStencilOpState>() == 28 && align_of::<At1VkStencilOpState>() == 4);
+        assert!(offset_of!(At1VkStencilOpState, compare_mask) == 16);
+        assert!(size_of::<At1VkClearColor>() == 16 && align_of::<At1VkClearColor>() == 4);
+    };
 }
 
 macro_rules! reference_api {
@@ -79,23 +93,17 @@ pub(crate) unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
         std::slice::from_raw_parts(ptr, len)
     }
 }
-pub(crate) unsafe fn str_view(value: ffi::At1VkStringView) -> String {
+pub(crate) unsafe fn str_view(value: ffi::At1VkText) -> String {
     if value.data.is_null() {
         return String::new();
     }
-    if value.length == usize::MAX {
-        std::ffi::CStr::from_ptr(value.data)
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        String::from_utf8_lossy(slice(value.data.cast::<u8>(), value.length)).into_owned()
-    }
+    String::from_utf8_lossy(slice(value.data.cast::<u8>(), value.length)).into_owned()
 }
-pub(crate) unsafe fn label_view(value: ffi::At1VkStringView) -> Option<String> {
+pub(crate) unsafe fn label_view(value: ffi::At1VkText) -> Option<String> {
     (!value.data.is_null()).then(|| str_view(value))
 }
-pub(crate) fn message_view(value: &str) -> ffi::At1VkStringView {
-    ffi::At1VkStringView {
+pub(crate) fn message_view(value: &str) -> ffi::At1VkText {
+    ffi::At1VkText {
         data: value.as_ptr().cast(),
         length: value.len(),
     }

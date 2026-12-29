@@ -6,7 +6,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
-#include <cstring>
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -14,7 +14,7 @@ namespace at1::texture_sampling {
 
 inline At1VkSampler create_sampler(At1VkDevice device,unsigned repeat_axes,bool linear,
                                   std::uint16_t mip_anisotropy=0) {
-    auto desc=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+    auto desc=At1VkSamplerDescriptor{};
     if(repeat_axes&1u)desc.addressModeU=At1VkAddressMode_Repeat;
     if(repeat_axes&2u)desc.addressModeV=At1VkAddressMode_Repeat;
     if(linear || mip_anisotropy)desc.minFilter=desc.magFilter=At1VkFilterMode_Linear;
@@ -138,10 +138,10 @@ public:
             auto chain=*this;
             if(!words || !chain.generate({words,planes_[0].wordCount},lower))return false;
         }
-        auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto to=At1VkImageSlice{};
         to.texture=texture;
-        const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-        At1VkExtent3D extent{width_,height_,1};
+        const auto layout=At1VkBufferPitch{};
+        At1VkImageSize extent{width_,height_,1};
         if(!at1VkUploadTextureFromBuffer(device,&to,base,&layout,&extent))return false;
         for(const auto &pixels:lower) {
             ++to.mipLevel;
@@ -155,20 +155,13 @@ public:
 
     bool upload_packed(At1VkDevice device,At1VkTexture texture,std::span<const std::byte> rgba) const {
         if(!count_ || rgba.size()!=bytes())return false;
-        // Byte views into an asset need not be word-aligned.
-        std::vector<std::uint32_t> aligned;
-        auto data=rgba.data();
-        if(reinterpret_cast<std::uintptr_t>(data)%alignof(std::uint32_t)) {
-            aligned.resize(words_);
-            std::memcpy(aligned.data(),data,rgba.size());
-            data=reinterpret_cast<const std::byte *>(aligned.data());
-        }
-        auto packed=*this;
+        std::array<At1VkRgba8MipData,32> levels;
         for(unsigned i=0;i<count_;++i) {
-            packed.planes_[i].pixels=reinterpret_cast<const std::uint32_t *>(data);
-            data+=4*planes_[i].wordCount;
+            const auto words=planes_[i].wordCount;
+            levels[i]={rgba.data(),words};
+            rgba=rgba.subspan(words*sizeof(std::uint32_t));
         }
-        return packed.upload(device,texture);
+        return at1VkUploadRgba8MipChain(device,texture,count_,levels.data());
     }
 };
 
