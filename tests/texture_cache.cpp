@@ -33,13 +33,17 @@ extern "C" void at1VkDescriptorSetRelease(At1VkDescriptorSet d) {
     at1VkTextureRelease(d->texture);
     delete d;
 }
-extern "C" At1VkBool at1VkUploadTexture(At1VkDevice, const At1VkImageSlice *,
-        const void *, std::size_t, const At1VkBufferPitch *, const At1VkImageSize *) {
+static const std::byte *expected_pixels;
+extern "C" At1VkBool at1VkUploadRgba8MipChain(At1VkDevice, At1VkTexture texture, std::uint32_t count,
+                                               const At1VkRgba8MipData *mips) {
+    if (!count || !mips || !mips[0].pixels || mips[0].wordCount*4!=texture->bytes) return false;
+    if (expected_pixels) {
+        if (count!=2 || mips[0].pixels!=expected_pixels ||
+            mips[1].pixels!=expected_pixels+texture->bytes || mips[1].wordCount!=1) return false;
+    } else if (count!=1) return false;
     ++uploads;
     return true;
 }
-extern "C" At1VkBool at1VkUploadRgba8MipChain(At1VkDevice, At1VkTexture, std::uint32_t,
-                                               const At1VkRgba8MipData *) { return false; }
 namespace at1::vulkan_scene {
 bool MaterialPipeline::init(At1VkDevice, NearDepth, bool) { materials_=&layout; return true; }
 MaterialPipeline::~MaterialPipeline() = default;
@@ -89,5 +93,16 @@ int main() {
     }
     out={};
     manager.reset();
+    // Packed immutable assets may follow a byte-sized header. Both planes
+    // must reach staging directly, without a temporary aligned image.
+    alignas(std::uint32_t) std::array<std::byte,1+7*4> asset{};
+    const auto rgba=std::span(asset).subspan(1);
+    expected_pixels=rgba.data();
+    {
+        scene::ImageMaterial image;
+        constexpr auto straight=scene::ImageMaterial::Encoding::preserve_straight;
+        if (image.upload(materials,&device,3,2,rgba.first(27),false,straight,0,2)) return 8;
+        if (!image.upload(materials,&device,3,2,rgba,false,straight,0,2)) return 9;
+    }
     return live ? 7 : 0;
 }

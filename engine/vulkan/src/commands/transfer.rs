@@ -716,7 +716,11 @@ pub unsafe extern "C" fn at1VkUploadTexture(
         {
             return Err("Invalid queued image write".into());
         }
-        let bytes = buffer_layout(&mut image.region, image.texture.format, layout, data_size as u64)?;
+        // The host prefix is skipped before staging. Only the staging offset
+        // is used by Vulkan, so an asset can start at any byte in its file.
+        let available = (data_size as u64).checked_sub(layout.offset).ok_or("Image offset exceeds host data")?;
+        let staged = At1VkBufferPitch { offset: 0, ..*layout };
+        let bytes = buffer_layout(&mut image.region, image.texture.format, &staged, available)?;
         let pixels = data.cast::<u8>().add(layout.offset as usize);
         upload_stream::with_batch(device, |batch| {
             let (source, offset) = batch.stage_data(device, pixels, bytes as usize, 16)?;
@@ -839,6 +843,9 @@ mod tests {
         assert_eq!(buffer_layout(&mut region, format, &pitch, 120), Ok(112));
         assert_eq!((region.buffer_offset, region.buffer_row_length, region.buffer_image_height), (8, 12, 12));
         assert!(buffer_layout(&mut region, format, &pitch, 119).is_err());
+        pitch.offset = 1;
+        assert!(buffer_layout(&mut region, format, &pitch, 120).is_err());
+        pitch.offset = 8;
         pitch.rowLength = 10;
         assert!(buffer_layout(&mut region, format, &pitch, 120).is_err());
         pitch.rowLength = 0;

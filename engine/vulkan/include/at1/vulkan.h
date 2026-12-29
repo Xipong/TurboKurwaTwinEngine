@@ -640,14 +640,15 @@ void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
  * submits hidden work. The callback runs outside the queue lock. */
 void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
 At1VkBool at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
+/* Host data may begin at any byte offset. Buffer-to-image copies require GPU alignment. */
 At1VkBool at1VkUploadTexture(At1VkDevice device, At1VkImageSlice const * destination, void const * data, size_t dataSize, At1VkBufferPitch const * dataLayout, At1VkImageSize const * writeSize);
 /* The current upload stream retains both resources through GPU completion. */
 At1VkBool at1VkUploadTextureFromBuffer(At1VkDevice device, At1VkImageSlice const * destination, At1VkBuffer source, At1VkBufferPitch const * sourceLayout, At1VkImageSize const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
 typedef struct At1VkRgba8MipData {
-    uint32_t const * pixels;
-    size_t wordCount;
+    void const * pixels; /* Byte-addressable source, no host alignment requirement. */
+    size_t wordCount; /* Number of RGBA8 texels. */
 } At1VkRgba8MipData;
 At1VkBool at1VkUploadRgba8MipChain(At1VkDevice device, At1VkTexture texture, uint32_t mipCount, At1VkRgba8MipData const * mips);
 void at1VkRenderPassDraw(At1VkRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);

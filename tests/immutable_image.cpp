@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <stdexcept>
 #include <string_view>
@@ -37,6 +38,53 @@ At1VkCommandBuffer finish(At1VkEncoder encoder) {
     at1VkEncoderRelease(encoder);
     check(command,"finish");
     return command;
+}
+
+void packed_asset(At1VkDevice device) {
+    // An odd-width base and its 1x1 mip follow a one-byte asset header.
+    alignas(std::uint32_t) std::array<std::byte,1+7*4> asset{};
+    for(unsigned i=0;i<asset.size();++i)asset[i]=std::byte(3+7*i);
+    auto desc=At1VkTextureDescriptor{};
+    desc.size={3,2,1};
+    desc.mipLevelCount=2;
+    desc.format=At1VkTextureFormat_RGBA8Unorm;
+    desc.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_Sampled;
+    auto texture=at1VkDeviceCreateTexture(device,&desc);
+    check(texture,"packed texture");
+    check(RgbaMips(3,2,2).upload_packed(device,texture,std::span(asset).subspan(1)),"packed upload");
+
+    auto readback=buffer(device,32,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
+    auto encoder=at1VkBeginEncoding(device);
+    auto src=At1VkImageSlice{};
+    src.texture=texture;
+    auto dst=At1VkBufferSlice{};
+    dst.buffer=readback;
+    at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&desc.size);
+    const At1VkImageSize one{1,1,1};
+    src.mipLevel=1;
+    dst.layout.offset=24;
+    at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&one);
+    auto first=finish(encoder);
+    auto ticket=at1VkSubmit(device,1,&first);
+    at1VkCommandBufferRelease(first);
+    check(ticket,"packed readback");
+
+    // A subimage uses a host byte offset, independent of the GPU buffer offset.
+    const At1VkBufferPitch layout{5,0,0};
+    check(at1VkUploadTexture(device,&src,asset.data(),9,&layout,&one),"unaligned host offset");
+    encoder=at1VkBeginEncoding(device);
+    dst.layout.offset=28;
+    at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&one);
+    auto second=finish(encoder);
+    ticket=at1VkSubmit(device,1,&second);
+    at1VkCommandBufferRelease(second);
+    check(ticket && at1VkDevicePoll(device,true,&ticket) && at1VkBufferInvalidate(readback,0,32),"packed submit");
+    const auto data=static_cast<const std::byte *>(at1VkBufferHostPointer(readback));
+    check(data && !std::memcmp(data,asset.data()+1,28) && !std::memcmp(data+28,asset.data()+5,4),
+          "packed mip or offset bytes changed");
+    at1VkBufferRelease(readback);
+    at1VkTextureRelease(texture);
+    std::puts("PASS unaligned packed RGBA8 and host offset");
 }
 
 void promotion(At1VkDevice device,unsigned af) {
@@ -131,6 +179,7 @@ int main(int argc,char **argv) try {
     };
     auto device=at1VkCreateDevice(instance,&desc);
     check(device,"Vulkan device");
+    packed_asset(device);
     for(unsigned af:{0u,1u,8u})promotion(device,af);
     at1VkDeviceRelease(device);
     at1VkInstanceRelease(instance);

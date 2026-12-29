@@ -60,7 +60,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
     if (texture_ || !device || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
-    if (width>max_extent || height>max_extent || width>UINT32_MAX/4) return false;
+    if (width>max_extent || height>max_extent) return false;
     texture_sampling::RgbaMips levels(width,height,mip_count);
     if (!levels.bytes() || levels.bytes()!=rgba.size()) return false;
 
@@ -89,16 +89,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
         return false;
     }
 
-    auto dst=At1VkImageSlice{};
-    dst.texture=texture;
-    auto layout=At1VkBufferPitch{};
-    layout.rowLength=width;
-    layout.imageHeight=height;
-    const auto upload=[&]() -> bool {
-        if (mip_count==1) return at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
-        return levels.upload_packed(device,texture,rgba);
-    };
-    if (!upload()) {
+    if (!levels.upload_packed(device,texture,rgba)) {
         at1VkDescriptorSetRelease(group);
         at1VkTextureRelease(texture);
         return false;
