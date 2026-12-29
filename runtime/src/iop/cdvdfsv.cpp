@@ -50,19 +50,19 @@ static void complete(const Job &job) {
     if (!cdvd::complete(job)) return;
     if (g_trace_hle && job.kind == kJobFsvRead)
         std::fprintf(stderr, "[cdvdfsv] stream write lsn %u count %u to 0x%08X\n", job.a, job.b, job.c);
-    sif::complete_call(0x80000595u);
+    sif::complete_call(job.rpc);
 }
 
 void install_cdvdfsv() {
     stream = {};
     register_job(kJobFsvRead, complete);
-    register_job(kJobFsvComplete, [](const Job &) { sif::complete_call(0x80000595u); });
+    register_job(kJobFsvComplete, [](const Job &job) { sif::complete_call(job.rpc); });
     register_job(kJobFsvIopRead, complete);
-    sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
+    sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size, std::uint32_t) {
         if (ret_size >= 16) set_ee32(ret + 12, 0xFF);
         return true;
     });
-    sif::register_hle_server(0x80000593u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
+    sif::register_hle_server(0x80000593u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size, std::uint32_t) {
         switch (method) {
         case 0x01: {
             std::array<std::uint8_t, 12> reply{1};
@@ -92,7 +92,7 @@ void install_cdvdfsv() {
         (void)args;
         return true;
     });
-    sif::register_hle_server(0x80000595u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
+    sif::register_hle_server(0x80000595u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size, std::uint32_t rpc) {
         const std::uint32_t sector = ee32(args), dst = ee32(args + 8);
         std::uint32_t count = ee32(args + 4);
         if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] N 0x%X sector %u count %u to 0x%08X\n", method, sector, count, dst);
@@ -101,27 +101,29 @@ void install_cdvdfsv() {
             if (ret_size >= 4) set_ee32(ret, 0);
             count = ee_sectors(dst, count);
             set_disc_error(0);
-            cdvd::issue(Job{kJobFsvRead, sector, count, dst}, ReadSource::disc);
+            cdvd::issue(Job{kJobFsvRead, sector, count, dst, 0, rpc}, ReadSource::disc);
             return false;
         case 0x04: set_ee32(ret, 1); return true;
         case 0x05: return true;
-        case 0x08: return cdvd::seek();
+        case 0x08: return cdvd::seek(rpc);
         case 0x09: {
             const std::uint32_t cmd = ee32(args + 12);
             if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream cmd %u (pos %u)\n", cmd, stream.position);
             switch (cmd) {
-            case 1: stream.position = sector; stream.active = true; set_ee32(ret, 1); return true;
+            case 1: stream.start(sector); set_ee32(ret, 1); return true;
             case 2: {
+                if (!stream.can_read(count)) { set_ee32(ret, 0); return true; }
                 count = ee_sectors(dst, count);
                 const std::uint32_t pos = stream.position;
                 stream.position += count;
                 set_ee32(ret, count);
-                cdvd::issue(Job{kJobFsvRead, pos, count, dst}, ReadSource::stream);
+                cdvd::issue(Job{kJobFsvRead, pos, count, dst, 0, rpc}, ReadSource::stream);
                 return false;
             }
             case 3: stream.active = false; set_ee32(ret, 1); return true;
             case 4: case 9: stream.position = sector; set_ee32(ret, 1); return true;
-            case 5: stream.capacity = sector; stream.banks = count; stream.buffer_address = dst; set_ee32(ret, 1); return true;
+            // EE clients can reconfigure an active buffer without restarting playback.
+            case 5: stream.configure(sector, count, dst); set_ee32(ret, 1); return true;
             // sceCdStStat: how many sectors the stream buffer holds now (ps2sdk cdvdstm.c, command 6: the filled banks times the sectors
             // per bank). The disc is always ahead here, so a started stream has its buffer full, a stopped one nothing.
             // This used to answer the lbn field of the call, which is 0, so a game waiting for data in the buffer waited for ever.
@@ -132,7 +134,7 @@ void install_cdvdfsv() {
         case 0x0D:
             if (ret_size >= 4) set_ee32(ret, 0);
             count = iop_disc_sector_count("cdvdfsv read to IOP", dst, count);
-            cdvd::issue(Job{kJobFsvIopRead, sector, count, dst}, ReadSource::disc);
+            cdvd::issue(Job{kJobFsvIopRead, sector, count, dst, 0, rpc}, ReadSource::disc);
             return false;
         case 0x0E: set_ee32(ret, 2); return true;
         default:
@@ -141,10 +143,10 @@ void install_cdvdfsv() {
             return true;
         }
     });
-    sif::register_hle_server(0x80000596u, [](std::uint32_t method, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+    sif::register_hle_server(0x80000596u, [](std::uint32_t method, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
         return method != 0x01;
     });
-    sif::register_hle_server(0x80000597u, [](std::uint32_t, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t) {
+    sif::register_hle_server(0x80000597u, [](std::uint32_t, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t, std::uint32_t) {
         const std::uint32_t offset = size == 0x124 ? 0x20u : 0x24u;
         const std::string path = ee_text((args & (ps2::kRamSize - 1)) + offset, 1024);
         // The 0x12C packet (ps2sdk libcdvd-rpc.h cdvdfsv_rpc4_sz12c_inpacket_t: file, attributes, path, EE address, layer) is
@@ -159,7 +161,7 @@ void install_cdvdfsv() {
         set_ee32(ret, entry ? 1u : 0u);
         return true;
     });
-    const auto ready = [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t) {
+    const auto ready = [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t, std::uint32_t) {
         set_ee32(ret, 2);
         return true;
     };

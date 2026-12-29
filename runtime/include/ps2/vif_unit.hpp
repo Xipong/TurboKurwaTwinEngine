@@ -149,7 +149,8 @@ inline void write_register(Unit &u, int unit, std::uint32_t reg, std::uint32_t v
     case 0x00:
         if (unit == 1) u.stat = (u.stat & ~0x800000u) | (value & 0x800000u);
         break;
-    case 0x10:
+    case 0x10: {
+        const bool was_stalled = u.stalled;
         if (value & 1u) {
             // FBRST cancels the pending command but keeps the upload configuration.
             Unit fresh{};
@@ -166,12 +167,13 @@ inline void write_register(Unit &u, int unit, std::uint32_t reg, std::uint32_t v
         }
         if (value & 8u) {
             u.stat &= ~0x3F00u;
-            if (u.stalled) {
-                u.stalled = false;
-                resume();
-            }
+            u.stalled = false;
         }
+        // A reset discards queued words but also releases a paused DMA.
+        // Resume last: the next chain tag can stall the FIFO again.
+        if (was_stalled && !u.stalled) resume();
         break;
+    }
     case 0x20: u.err = value; break;
     case 0x30: u.mark = value; u.stat &= ~kStatMrk; break;
     default:

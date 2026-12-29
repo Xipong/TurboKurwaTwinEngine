@@ -37,7 +37,7 @@ struct Thread {
     std::uint64_t order{};
     Cpu context{};
     std::uint32_t rpc_queue{};
-    std::uint32_t rpc_server{};
+    std::uint32_t rpc_call{};
     std::uint32_t event_bits{}, event_mode{}, event_result{};
     std::uint32_t message_out{};
     bool suspended{};
@@ -87,6 +87,8 @@ enum JobKind : std::uint32_t {
 struct Job {
     std::uint32_t kind = kJobNone;
     std::uint32_t a = 0, b = 0, c = 0, d = 0;
+    std::uint32_t rpc = 0; // SIF call owning this completion, independent of the movie token in d.
+    bool operator==(const Job &) const = default;
 };
 using JobHandler = void (*)(const Job &);
 void register_job(std::uint32_t kind, JobHandler handler);
@@ -130,6 +132,7 @@ std::uint32_t guest_export(const std::string &name, unsigned ordinal);
 struct Module {
     int id;
     std::string name;
+    std::string path;  // Guest argv[0], independent of the IRX name used for lookup.
     std::uint32_t base, size, entry, gp;
 };
 const std::map<int, Module> &modules();

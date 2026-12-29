@@ -26,7 +26,7 @@ inline void stream_deadlines() {
           "synthetic streaming disc opens");
     check(stream_call(24, 0, 0, 1) == 1, "start at sector 24");
     const auto advance = [](std::uint64_t ticks) { iop::run(ticks * iop::kClockDivider); };
-    const auto transfer = iop::kernel::usec_to_cycles(400) + iop::kernel::usec_to_cycles(200);
+    const auto transfer = iop::kernel::usec_to_cycles(650);
     const auto retry = iop::kernel::usec_to_cycles(1000);
     constexpr std::uint32_t dst = 0x100000;
     for (unsigned i = 0; i != 2; ++i) {

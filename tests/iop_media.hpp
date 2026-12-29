@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <stdexcept>
 #include <vector>
 
 namespace iop_media {
@@ -58,6 +59,31 @@ inline std::int32_t sign(std::uint32_t v) { return static_cast<std::int32_t>(v);
 inline void put_module(std::uint32_t at, const std::vector<std::uint8_t> &elf) { std::memcpy(iop::g_ram + at, elf.data(), elf.size()); }
 
 
+inline void module_checkpoint(int id) {
+    ps2::state::Writer snapshot;
+    kernel::state(snapshot);
+    auto restore = [](const auto &bytes) {
+        ps2::state::Reader reader(bytes.data(), bytes.size());
+        kernel::state(reader);
+        reader.require_end();
+    };
+
+    // Fail while reading the second module. Neither a partial module table
+    // nor a path from the rejected snapshot may reach the next StartModule.
+    auto broken = snapshot.out;
+    constexpr char path[] = "buffer";
+    const auto at = std::search(broken.begin(), broken.end(), path, path + sizeof(path) - 1);
+    check(at != broken.end(), "kernel checkpoint contains the guest launch path");
+    if (at != broken.end()) {
+        *at = 0;
+        bool rejected = false;
+        try { restore(broken); } catch (const std::runtime_error &) { rejected = true; }
+        check(rejected && kernel::modules().at(id).path == path, "rejected path leaves the module table intact");
+    }
+    restore(snapshot.out);
+    check(kernel::modules().at(id).name == "embedded", "IRX lookup name survives restore");
+}
+
 inline bool modules() {
     iop::reset();
     const iop_fixture::Imports libs[]{{0, "modload", {9, 10, 22}}, {0x100, "cdvdman", {6, 28, 44}}};
@@ -76,14 +102,21 @@ inline bool modules() {
 
     // ---- modload #9 LoadModuleBufferAddress ----
     constexpr std::uint32_t kBuffer = 0x180000, kMarker = 0x7F4;
-    put_module(kBuffer, module({}, kMarker, 0x600D0001u));
+    auto image = module({}, kMarker, 0x600D0001u);
+    std::memcpy(image.data() + 0x80 + 26, "embedded", 9); // .iopmod name, distinct from argv[0]
+    put_module(kBuffer, image);
     const std::size_t before = kernel::modules().size();
     const std::int32_t id = sign(call("modload", 9, {kBuffer, 0, 0}));
     check(id > 0 && kernel::modules().count(id) == 1, "#9 links the module in the buffer and returns its id");
     check(kernel::modules().size() == before + 1, "#9 adds exactly one module");
     iop::run(2'000'000);
     check(iop::ram32(kMarker) == 0, "#9 does not start the module");
-    check(iop::start_module(id, "", {}), "StartModule can run the module #9 linked");
+    module_checkpoint(id);
+    const bool started = iop::start_module(id, "", {});
+    check(started, "StartModule can run the module #9 linked");
+    if (!started) return false;
+    const auto argv = kernel::thread(kernel::thread_ids().back())->context.r[5];
+    check(iop::ram_string(iop::ram32(argv)) == "buffer", "restored argv[0] keeps the guest launch path");
     iop::run(2'000'000);
     check(iop::ram32(kMarker) == 0x600D0001u, "the linked module starts and runs its code");
 
@@ -109,22 +142,28 @@ inline std::vector<std::uint8_t> payload() {
     return bytes;
 }
 
-// One contiguous request crosses a file boundary on a volume installation.
-// Its visibility is the same as for the named installed component.
-inline void installed_read(std::uint32_t lsn, const std::vector<std::uint8_t> &expected) {
+// The media fixture supplies the latency of this two-sector transfer
+// independently of the drive code. Both IOP and RPC must honor the same edge.
+inline void read_pair(std::uint32_t lsn, const std::vector<std::uint8_t> &expected, std::uint64_t ticks) {
+    const auto advance = [](std::uint64_t cycles) { iop::run(cycles * iop::kClockDivider); };
     constexpr std::uint32_t dst = 0x10000;
     std::memset(iop::g_ram + dst, 0, expected.size());
-    check(call("cdvdman", 6, {lsn, 2, dst, 0}) == 1, "installed IOP read admitted");
+    check(call("cdvdman", 6, {lsn, 2, dst, 0}) == 1, "IOP read admitted");
     check(call("cdvdman", 28, {}) == 6 && iop::ram32(dst) == 0, "data not visible during issue");
-    iop::run(iop::kClockDivider);
+    advance(ticks);
+    check(call("cdvdman", 28, {}) == 6 && iop::ram32(dst) == 0, "IOP holds data until completion dispatch");
+    advance(1);
     check(call("cdvdman", 28, {}) == 0x0A && std::equal(expected.begin(), expected.end(), iop::g_ram + dst),
-          "installed IOP read completes on the next dispatch");
+          "IOP publishes the two sectors together at the expected tick");
     constexpr std::uint32_t ee = 0x110000;
     const std::uint32_t args[]{lsn, 2, ee, 0, 0};
     std::memset(ps2::g_ram + ee, 0, expected.size());
-    file_rpc::call_word(0x80000595u, 1, args, sizeof args, 4096);
+    file_rpc::call_word(0x80000595u, 1, args, sizeof args, 0);
+    advance(ticks);
+    check(ps2::ld32(ee) == 0, "RPC holds data until completion dispatch");
+    advance(1);
     check(std::equal(expected.begin(), expected.end(), ps2::g_ram + ee),
-          "installed RPC read does not wait for an optical deadline");
+          "RPC publishes the two sectors together at the same tick as IOP");
 }
 
 inline int result() {

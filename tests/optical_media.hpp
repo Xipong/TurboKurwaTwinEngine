@@ -37,12 +37,14 @@ inline void volume_transfer() {
     };
     save(layout[0].name, 0, split);
     save(layout[1].name, split, image.size());
-    check(disc::detail::open_media(ps2::os::utf8(root), layout, image.size()) &&
-          disc::is_native_data(), "the two installed volumes mount as one medium");
-    installed_read(24, bytes);
-    // Release retained file handles before cleanup, including on Windows.
-    check(optical_fixture::open_image(image, "remounted.iso") && !disc::is_native_data(),
-          "remounting the same bytes as an image restores optical timing");
+    check(disc::detail::open_media(ps2::os::utf8(root), layout, image.size()),
+          "the two volumes mount as one optical medium");
+    // Seek once, including when the transfer crosses the host file boundary.
+    const auto ticks = iop::kernel::usec_to_cycles(900);
+    read_pair(24, bytes, ticks);
+    // A remount also releases both file handles on Windows.
+    check(optical_fixture::open_image(image, "remounted.iso"), "remount the same bytes as a single image");
+    read_pair(24, bytes, ticks);
 }
 
 inline void optical_transfer() {
@@ -58,7 +60,6 @@ inline void optical_transfer() {
     pvd[158] = 20;
     std::memset(disc_image.data() + 20 * ps2::disc::kSector, 0, ps2::disc::kSector);
     check(optical_fixture::open_image(disc_image, "iop-media.iso"), "synthetic disc is mounted");
-    check(!ps2::disc::is_native_data(), "image reads use an optical deadline");
     check(call("cdvdman", 44, {}) == 0, "#44 is 0 when no read runs");
     check(call("cdvdman", 6, {0, kSectors, 0x10000, 0}) == 1, "sceCdRead of 64 sectors starts");
     check(call("cdvdman", 44, {}) == 0, "#44 is 0 at the very start of a read");

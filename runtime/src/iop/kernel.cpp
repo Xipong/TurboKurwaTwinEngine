@@ -2,6 +2,7 @@
 #include "kernel_events.hpp"
 #include "ee/kernel.hpp"
 
+#include "iop/file_cursor.hpp"
 #include "iop/iop_hw.hpp"
 #include "iop/io.hpp"
 #include "iop/sio2.hpp"
@@ -96,7 +97,6 @@ std::map<std::string, std::uint32_t> g_hle_versions;
 std::map<std::string, std::uint32_t> g_libraries;
 std::map<std::string, HleModuleStart> g_hle_modules;
 std::map<int, Module> g_modules;
-std::map<int, std::string> g_module_paths;  // the path a module was linked from (argv[0] of its start routine); not part of a save state
 int g_next_module = 1;
 
 std::map<int, Thread> g_threads;
@@ -670,7 +670,6 @@ void boot() {
     g_libraries.clear();
     g_hle_modules.clear();
     g_modules.clear();
-    g_module_paths.clear();
     g_replaced.clear();
     g_switch_count = 0;
     g_current_thread = nullptr;
@@ -791,7 +790,7 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
     if (hle != g_hle_modules.end()) {
         if (g_trace_modules) std::fprintf(stderr, "[iop] %s handled natively\n", name.c_str());
         const int id = g_next_module++;
-        g_modules[id] = Module{id, name, 0, 0, 0, 0};
+        g_modules[id] = Module{id, name, path, 0, 0, 0, 0};
         if (hle->second) hle->second();
         if (done) done(id, 0);
         return id;
@@ -801,7 +800,6 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
     if (start_module(id, args, std::move(done))) return id;
     kernel::free(g_modules.at(id).base);
     g_modules.erase(id);
-    g_module_paths.erase(id);
     --g_next_module;
     return -1;
 }
@@ -866,8 +864,7 @@ std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::strin
         module_name.assign(text, strnlen(text, std::min<std::size_t>(data.size() - iopmod - 26, 56)));
     }
     const int id = g_next_module++;
-    g_modules[id] = Module{id, module_name, base, total, base + entry, base + gp};
-    g_module_paths[id] = path;
+    g_modules[id] = Module{id, module_name, path, base, total, base + entry, base + gp};
     if (g_trace_modules) std::fprintf(stderr, "[iop] module %d %s at 0x%08X size 0x%X entry 0x%08X\n", id, module_name.c_str(), base, total, base + entry);
     return id;
 }
@@ -879,8 +876,7 @@ bool start_module(int id, const std::string &args, std::function<void(int, int)>
     const auto found = g_modules.find(id);
     if (found == g_modules.end() || !found->second.entry) return false;
     const std::uint32_t entry = found->second.entry, gp = found->second.gp;
-    const auto known = g_module_paths.find(id);
-    std::vector<std::string> argv{known != g_module_paths.end() ? known->second : found->second.name};
+    std::vector<std::string> argv{found->second.path};
     std::size_t start = 0;
     while (start < args.size()) {
         const auto end = args.find('\0', start);
@@ -940,12 +936,15 @@ void state(ps2::state::Stream &s) {
         s.fields(t.id, t.status, t.priority, t.init_priority);
         s.fields(t.entry, t.stack, t.stack_size, t.gp, t.attr, t.option);
         s.fields(t.wakeups, t.wait, t.wait_id, t.order, t.context);
-        s.fields(t.rpc_queue, t.rpc_server);
+        s.fields(t.rpc_queue, t.rpc_call);
         s.fields(t.event_bits, t.event_mode, t.event_result, t.message_out, t.suspended);
     });
-    s.map(g_modules, [&s](Module &m) {
+    s.keyed_map(g_modules, [&s](int id, Module &m) {
         s.pod(m.id);
-        s.str(m.name);
+        s.str(m.name, io::max_path);
+        s.str(m.path, io::max_path);
+        if (m.id != id || m.path.find('\0') != std::string::npos)
+            throw std::runtime_error("invalid IOP module in checkpoint");
         s.fields(m.base, m.size, m.entry, m.gp);
     });
     s.map(g_libraries);
@@ -955,10 +954,7 @@ void state(ps2::state::Stream &s) {
     s.fields(g_current, g_next_thread, g_next_module, g_order, g_switch);
     s.fields(g_kernel_top, g_event_seq, g_now, g_target, g_ee_remainder);
     s.fields(g_suspended, g_nested_done, g_return_stub, g_exit_stub);
-    if (s.loading()) {
-        g_module_paths.clear(); // Host paths are not part of a checkpoint.
-        relink_hle_imports();
-    }
+    if (s.loading()) relink_hle_imports();
 }
 
 }

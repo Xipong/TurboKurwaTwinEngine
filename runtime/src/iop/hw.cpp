@@ -366,9 +366,12 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
         target = (target & ~mask) | ((v << shift) & mask);
         if (reg == 2 && (mask & 0x01000000u)) {
             if (d.chcr & 0x01000000u) start_dma(static_cast<unsigned>(ch));
-            // the start bit written as 0 on a running channel stops it (libsd does that to stop a block transfer); the sound chip must
-            // drop what it still had queued, or the old blocks play before the ones the game sends next
-            else if (was_running && (ch == 4 || ch == 7)) spu2::dma_stop(ch == 4 ? 0 : 1);
+            // Clearing STR cancels work still owned by the device, including
+            // SIO2 descriptors that have not yet received a CTRL start.
+            else if (was_running) {
+                if (ch == 4 || ch == 7) spu2::dma_stop(ch == 4 ? 0 : 1);
+                else if (ch == 11 || ch == 12) sio2::disarm_dma(ch);
+            }
         }
         return;
     }

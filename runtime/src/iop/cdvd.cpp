@@ -29,18 +29,18 @@ std::optional<disc::Entry> find(const std::string &path, int layer) { return Med
 namespace {
 constexpr char kModel[16] = "SCPH-39001";
 
-// Installed files and volumes are eligible at the first unmasked dispatch.
-// An image charges the same seek and transfer time for IOP and EE callers.
+// A native file has no mechanical seek. A sector image keeps one drive
+// clock across raw IOP reads, RPC, streaming and host volume boundaries.
 std::uint64_t read_cycles(std::uint32_t sectors) {
-    if (Media::installed()) return 0;
-    return usec_to_cycles(400) + std::uint64_t{sectors} * usec_to_cycles(200);
+    if constexpr (!Media::sector_image) return 0;
+    return usec_to_cycles(400 + std::uint64_t{sectors} * 250);
 }
 } // namespace
 
-bool seek() {
+bool seek(std::uint32_t rpc) {
     const auto delay = read_cycles(0);
     if (!delay) return true;
-    schedule(now() + delay, Job{kJobFsvComplete});
+    schedule(now() + delay, Job{.kind = kJobFsvComplete, .rpc = rpc});
     return false;
 }
 
@@ -52,7 +52,7 @@ void issue(Job job, ReadSource source) {
 
 bool complete(const Job &job) {
     if (Media::publish(job)) return true;
-    schedule(now() + (Media::installed() ? kSlice : usec_to_cycles(1000)), job);
+    schedule(now() + (Media::sector_image ? usec_to_cycles(1000) : kSlice), job);
     return false;
 }
 
@@ -219,9 +219,7 @@ void install() {
     def("cdvdman", 56, "sceCdStInit", [](Cpu &c) {
         stream = {};
         if (trace_cd()) std::fprintf(stderr, "[cd] StInit buffer %u bank %u at 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
-        stream.capacity = arg(c, 0);
-        stream.banks = arg(c, 1);
-        stream.buffer_address = arg(c, 2);
+        stream.configure(arg(c, 0), arg(c, 1), arg(c, 2));
         c.r[2] = 1;
     });
     def("cdvdman", 57, "sceCdStRead", [](Cpu &c) {
@@ -230,7 +228,7 @@ void install() {
         const std::uint32_t sectors = iop_disc_sector_count("sceCdStRead", dst, arg(c, 0));
         if (trace_cd()) std::fprintf(stderr, "[cd] StRead %u sectors from %u to 0x%08X mode %u\n", sectors, stream.position, dst, arg(c, 2));
         if (error) write32(error, 0);
-        if (!stream.active || sectors == 0 || (dst & 0x1FFFFFFFu) >= kRamSize) { c.r[2] = 0; return; }
+        if (!stream.can_read(sectors) || (dst & 0x1FFFFFFFu) >= kRamSize) { c.r[2] = 0; return; }
         read_disc_to_iop(stream.position, sectors, dst);
         stream.position += sectors;
         c.r[2] = sectors;
@@ -243,8 +241,7 @@ void install() {
     });
     def("cdvdman", 59, "sceCdStStart", [](Cpu &c) {
         if (trace_cd()) std::fprintf(stderr, "[cd] StStart %u (was at %u)\n", arg(c, 0), stream.position);
-        stream.position = arg(c, 0);
-        stream.active = true;
+        stream.start(arg(c, 0));
         Media::prefetch(stream.position, stream.capacity ? stream.capacity : 16u);
         c.r[2] = 1;
     });

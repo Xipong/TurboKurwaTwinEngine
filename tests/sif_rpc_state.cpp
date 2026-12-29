@@ -31,12 +31,14 @@ void invoke(iop::Cpu &cpu, unsigned ordinal) {
 Bytes save() {
     ps2::state::Writer writer;
     sif::state(writer);
+    kernel::state(writer);  // the running thread owns the reply handle
     return std::move(writer.out);
 }
 
 void restore(const Bytes &saved) {
     ps2::state::Reader reader(saved.data(), saved.size());
     sif::state(reader);
+    kernel::state(reader);
     reader.require_end();
 }
 

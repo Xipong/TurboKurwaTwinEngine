@@ -55,7 +55,7 @@ bool fileio_old_layout(std::uint32_t method, std::uint32_t args, std::uint32_t s
 
 // FILEIO can receive both synchronous and asynchronous packets during
 // one session. Only the latter carry a three-word completion header.
-bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t) {
+bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t, std::uint32_t) {
     const bool async = g_services.async_fileio && !fileio_old_layout(method, args, size);
     const auto base = args + (async ? 12u : 0u);
     const auto word = [base](std::uint32_t offset) { return ee_read<std::uint32_t>(base + offset); };
@@ -215,15 +215,16 @@ bool load_ee_elf(std::uint32_t args, std::uint32_t ret, std::uint32_t ret_size) 
 }
 
 void install_servers() {
-    register_hle_server(0x80000006u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
+    register_hle_server(0x80000006u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret,
+                                       std::uint32_t ret_size, std::uint32_t rpc) {
         if (method == 0x01) return load_ee_elf(args, ret, ret_size);
         const auto result = [ret](int module, int status) {
             store_ram<std::int32_t>(ret, module);
             store_ram<std::int32_t>(ret + 4, status);
         };
-        const auto started = [result](int module, int status) {
+        const auto started = [result, rpc](int module, int status) {
             result(module, status);
-            complete_call(0x80000006u);
+            complete_call(rpc);
         };
         const auto failed = [result](int id) {
             if (id >= 0) return false;
@@ -269,7 +270,8 @@ void install_servers() {
         return true;
     });
     register_hle_server(0x80000001u, fileio_call);
-    register_hle_server(0x80000003u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
+    register_hle_server(0x80000003u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret,
+                                       std::uint32_t, std::uint32_t) {
         switch (method) {
         case 1: case 4: // Both allocators take size first. The heap uses first fit.
             store_ram<std::uint32_t>(ret, iop::kernel::alloc(ee_read<std::uint32_t>(args)));

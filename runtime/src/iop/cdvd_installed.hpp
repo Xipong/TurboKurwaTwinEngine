@@ -12,7 +12,7 @@ template<class Adapter>
 struct Installed {
     inline static ReadAhead<Adapter> ahead;
 
-    static constexpr bool installed() { return true; }
+    static constexpr bool sector_image = false;
     static auto find(const std::string &name, int) { return disc::find(name); }
     static constexpr std::uint32_t layer1_start() { return 0; }
     static void prefetch(std::uint32_t, std::uint32_t) {}

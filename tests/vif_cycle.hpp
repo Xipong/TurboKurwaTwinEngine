@@ -2,7 +2,9 @@
 
 // Exercise each adapter's real VIF stream, register reads, VU memory and
 // checkpoint reader without guest data or a graphics device.
+#include "dmac.hpp"
 #include "ee/hw.hpp"
+#include "ps2/ram_layout.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
 #include "ps2/state.hpp"
@@ -224,8 +226,43 @@ void reenter_vu0() {
     check(a.vi[1] == 0x43 && a.vi[2] == 0, "VU0 retains its launch latch", 0);
 }
 
+void stalled_dma(int unit) {
+    const auto ch = 0x10008000u + unit * 0x1000u;
+    const auto port = 0x10003800u + unit * 0x400u;
+    const auto cis = 1u << unit;
+    const std::uint32_t words[36]{0x80000000u, kMark | 0x19u}; // NOP+I, then MARK and NOPs
+    std::memcpy(g_spr, words, sizeof words);
+    dmac::reset();
+    vif::reset();
+    hw::irq = {};
+    hw::write32(ch + 0x10, 0x80000000u); // SPR
+    hw::write32(ch + 0x20, unit ? 9 : 5); // exceed the stalled FIFO
+    hw::write32(ch, 0x101);
+    check(vif::stalled(unit) && (hw::read32(ch) & 0x100) && !(hw::read32(hw::kDmacStat) & cis),
+          "full VIF FIFO holds STR without DMA completion", unit);
+    state::Writer saved;
+    dmac::state(saved);
+    vif::state(saved);
+    for (auto action : {1u, 9u, 8u}) {
+        dmac::reset();
+        vif::reset();
+        hw::write32(hw::kDmacStat, cis);
+        state::Reader in(saved.out.data(), saved.out.size());
+        dmac::state(in);
+        vif::state(in);
+        in.require_end();
+        hw::write32(port + 0x10, action);
+        check(!vif::stalled(unit) && !(hw::read32(ch) & 0x100) && (hw::read32(hw::kDmacStat) & cis),
+              "FBRST releases the restored DMA", unit);
+        check(hw::read32(port + 0x30) == (action == 8 ? 0x19u : 0u),
+              "only cancel-stall consumes the queued MARK", unit);
+    }
+    hw::irq = {};
+}
+
 void control_ports(auto read_status) {
     for (const int unit : {0, 1}) {
+        stalled_dma(unit);
         ps2::vif::reset();
         feed(unit, {0x09000000u, kMark | 0x5678u});
         check(ps2::vif::read(unit, 0x30) == 0x5678u,

@@ -5,10 +5,10 @@
 
 namespace ps2::iop::kernel::cdvd {
 
-// Both ISO readers and installations split into volumes expose sectors.
-// Only a mounted optical image has a virtual seek and transfer deadline.
+// Both storage layouts implement an optical address space. The backing
+// file boundaries are not visible at the emulated drive.
 struct Optical {
-    static bool installed() { return disc::is_native_data(); }
+    static constexpr bool sector_image = true;
     static auto find(const std::string &name, int layer) { return disc::find(name, layer); }
     static auto layer1_start() { return disc::layer1_start(); }
     static void reset() {}

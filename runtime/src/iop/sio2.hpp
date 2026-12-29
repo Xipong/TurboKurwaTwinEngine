@@ -22,6 +22,7 @@ void soft_reset();
 std::uint32_t read(std::uint32_t a);
 void write(std::uint32_t a, std::uint32_t v);
 void arm_dma(int channel, std::uint32_t madr, std::uint32_t block_words, std::uint32_t blocks);
+void disarm_dma(int channel);
 card::Result card_capacity();
 card::Result list_card_files(std::string_view pattern, std::size_t skip, std::span<card::Entry> entries);
 card::Result count_card_files(std::string_view pattern, std::size_t skip);

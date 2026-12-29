@@ -17,7 +17,6 @@ namespace ps2::disc {
 
 namespace {
 
-bool g_native_data = false;
 Reader g_reader;
 Probe g_probe;
 std::uint64_t g_size = 0;
@@ -115,11 +114,9 @@ bool open_media(const std::string &path, std::span<const Volume> layout, std::ui
     const auto host = os::path(path);
     if (std::filesystem::is_directory(host)) {
         auto parts = std::make_shared<Volumes>(host, layout, size);
-        const bool ok = open(path, size, [parts](auto at, void *out, auto bytes) {
+        return open(path, size, [parts](auto at, void *out, auto bytes) {
             return parts->read(at, out, bytes);
         });
-        g_native_data = ok;
-        return ok;
     }
     auto file = std::make_shared<ImageFile>(path);
     return open(path, file->size(), [file](auto at, void *out, auto bytes) {
@@ -136,7 +133,6 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
     g_index.clear();
     g_index1.clear();
     g_indexed = false;
-    g_native_data = false;
     g_walking_layer1 = false;
     std::uint8_t pvd[kSector]{};
     if (size < 17 * kSector || !read(16, 1, pvd) || std::memcmp(pvd, "\x01" "CD001\x01", 7)) {
@@ -166,7 +162,6 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
     return true;
 }
 
-bool is_native_data() { return g_native_data; }
 bool is_open() { return static_cast<bool>(g_reader); }
 
 namespace {

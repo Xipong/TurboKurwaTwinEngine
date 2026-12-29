@@ -55,8 +55,7 @@ public:
     }
 
     bool matches(const Job &job) const {
-        return result_.valid() && job_.kind==job.kind && job_.a==job.a &&
-               job_.b==job.b && job_.c==job.c && job_.d==job.d;
+        return result_.valid() && job_ == job;
     }
     bool ready(const Job &job) const {
         // A restored job or a second reader may have no staging credit.

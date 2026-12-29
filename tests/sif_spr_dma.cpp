@@ -68,8 +68,9 @@ void check_replies() {
     ps2::st32(kRamPacket + 16, receive);
     send(kRamList, kRamPacket, 32);
 
-    const auto request = [](std::uint32_t list, std::uint32_t packet, std::uint32_t server, std::uint32_t id) {
-        const std::uint32_t data[] = {56, 0, 0x8000000Au, 0, 0, 0, id, 0, 5, 0, result, 4, 0, server ^ 0xACACACACu};
+    const auto request = [](std::uint32_t list, std::uint32_t packet, std::uint32_t server, std::uint32_t id,
+                            std::uint32_t client = 0, std::uint32_t method = 5) {
+        const std::uint32_t data[] = {56, 0, 0x8000000Au, 0, 0, 0, id, client, method, 0, result, 4, 0, server ^ 0xACACACACu};
         for (unsigned i = 0; i < 14; ++i) ps2::st32(packet + i * 4, data[i]);
         ps2::st32(result, 0);
         send(list, packet, sizeof data);
@@ -104,8 +105,8 @@ void check_replies() {
     sif::packet_processed();
 
     constexpr auto inline_server = 0x80007777u;
-    sif::register_hle_server(inline_server, [](auto, auto, auto, auto, auto) {
-        sif::complete_call(inline_server);
+    sif::register_hle_server(inline_server, [](auto, auto, auto, auto, auto, auto rpc) {
+        sif::complete_call(rpc);
         return true;
     });
     request(kSprList, kSprPacket, inline_server, 4);
@@ -114,6 +115,72 @@ void check_replies() {
     ps2::st32(receive + 24, 0);
     iop::run(32000);
     check(!ps2::ld32(receive + 24), "inline completion cannot queue a duplicate reply");
+
+    // Same SID, same client-supplied rpc_id. An immediate status query
+    // overtakes a read, then two deferred reads finish in reverse order.
+    constexpr auto server = 0x80007778u, first = 0x140000u, second = 0x140100u;
+    const auto bind = [](std::uint32_t client) {
+        const std::uint32_t data[] = {36, 0, 0x80000009u, 0, 0, 0, 7, client, server};
+        ps2::copy_to_ram(kRamPacket, data, sizeof data);
+        send(kRamList, kRamPacket, sizeof data);
+    };
+    bind(first);
+    bind(second);
+    ps2::state::Writer waiting;
+    sif::state(waiting);
+    ps2::state::Reader restore_binds(waiting.out.data(), waiting.out.size());
+    sif::state(restore_binds);
+    restore_binds.require_end();
+    check(!ps2::ld32(receive + 24), "both clients wait for registration");
+
+    static std::uint32_t last;
+    sif::register_hle_server(server, [](auto method, auto, auto, auto, auto, auto rpc) {
+        last = rpc;
+        return method == 9;
+    });
+    const auto expect = [](std::uint32_t client) {
+        check(ps2::ld32(receive + 8) == 0x80000008u && ps2::ld32(receive + 24) == 7 &&
+              ps2::ld32(receive + 28) == client, "RPC_END reaches its own client");
+        ps2::st32(receive + 24, 0);
+        sif::packet_processed();
+    };
+    for (const auto client : {first, second}) {
+        check(ps2::ld32(receive + 32) == 0x80000009u && ps2::ld32(receive + 36) == (server ^ 0xACACACACu),
+              "registration replies to each pending bind");
+        expect(client);
+    }
+    request(kRamList, kRamPacket, server, 7, first, 1);
+    const auto a = last;
+    request(kRamList, kRamPacket, server, 7, second, 9);
+    expect(second);
+    ps2::state::Writer pending;
+    sif::state(pending);
+    sif::complete_call(a);
+    expect(first);
+    request(kRamList, kRamPacket, server, 7, second, 1);
+    const auto b = last;
+    check(a && b && a != b, "deferred calls have distinct handles");
+
+    ps2::state::Reader rewind(pending.out.data(), pending.out.size());
+    sif::state(rewind);
+    rewind.require_end();
+    sif::complete_call(b);
+    request(kRamList, kRamPacket, server, 7, second, 1);
+    check(last == b && !ps2::ld32(receive + 24), "restore drops later calls and resumes handle allocation");
+    sif::complete_call(b);
+    expect(second);
+    sif::complete_call(b);
+    sif::complete_call(a);
+    expect(first);
+    check(!ps2::ld32(receive + 24), "deferred completion replies exactly once");
+
+    request(kRamList, kRamPacket, server, 7, first, 1);
+    iop::soft_reset();
+    ps2::state::Writer reset, after;
+    sif::state(reset);
+    sif::complete_call(last);
+    sif::state(after);
+    check(reset.out == after.out, "IOP reboot discards pending replies");
 }
 
 } // namespace

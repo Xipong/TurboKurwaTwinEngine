@@ -24,6 +24,7 @@
 #include <map>
 #include <set>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace ps2::sif {
@@ -73,6 +74,7 @@ std::string ee_bytes(std::uint32_t a, std::size_t n) {
 
 struct PendingBind {
     Rend reply;
+    std::uint32_t sid;
     std::uint64_t deadline;
 };
 
@@ -114,8 +116,19 @@ HostEndpoint *active_host(std::uint32_t id) {
 }
 // Store each endpoint once, in first-registration order per SID.
 std::vector<Server> g_guest_servers;
-std::map<std::uint32_t, PendingBind> g_binds;
+std::vector<PendingBind> g_binds;
+// Two EE clients may share a server and complete in either order. The
+// guest's packet identifiers are echoed unchanged, never used as host keys.
+std::uint32_t g_next_rpc = 0;
 std::map<std::uint32_t, Call> g_held_calls;
+
+std::uint32_t hold_call(const Call &call) {
+    for (;;) {
+        const auto rpc = ++g_next_rpc;
+        if (rpc && g_held_calls.try_emplace(rpc, call).second) return rpc;
+    }
+}
+
 std::map<std::uint32_t, std::deque<Request>> g_requests;
 std::map<std::uint32_t, int> g_queue_threads;
 struct CmdHandler {
@@ -394,10 +407,16 @@ bool fill_bind_endpoint(Rend &reply, std::uint32_t sid) {
 }
 
 void complete_pending_bind(std::uint32_t sid) {
-    auto bind = g_binds.find(sid);
-    if (bind == g_binds.end() || !fill_bind_endpoint(bind->second.reply, sid)) return;
-    auto ready = g_binds.extract(bind);
-    send(ready.mapped().reply);
+    // Every client waiting on this server owns a separate BIND reply.
+    // Pump after removal: pump() can itself expire other pending binds.
+    const auto ready = std::erase_if(g_binds, [sid](const PendingBind &bind) {
+        if (bind.sid != sid) return false;
+        Rend reply = bind.reply;
+        if (!fill_bind_endpoint(reply, sid)) return false;
+        enqueue(reply);
+        return true;
+    });
+    if (ready) pump();
 }
 
 void bind(const Bind &packet) {
@@ -405,7 +424,7 @@ void bind(const Bind &packet) {
     Rend r = make_rend(packet, 0x80000009u);
     if (fill_bind_endpoint(r, packet.server)) return send(r);
     std::fprintf(stderr, "[sif] bind to 0x%08X waits for the server\n", packet.server);
-    g_binds[packet.server] = PendingBind{r, now() + kEeClock * 4};
+    g_binds.push_back({r, packet.server, now() + kEeClock * 4});
 }
 
 void call(const Call &c) {
@@ -422,9 +441,9 @@ void call(const Call &c) {
         // can complete inside invoke(), so publish the pending call first.
         ++g_ee_calls[sid];
         sync_iop();
-        g_held_calls[sid] = c;
-        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size))
-            complete_call(sid);
+        const auto rpc = hold_call(c);
+        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size, rpc))
+            complete_call(rpc);
         return;
     }
     const Server &s = *guest;
@@ -641,8 +660,12 @@ void state(ps2::state::Stream &s) {
     s.fields(g_ee_recv, g_data_addr, g_processed);
     s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
     state_servers(s);
-    s.map(g_binds);
-    s.map(g_held_calls);
+    s.vec(g_binds, [&s](PendingBind &bind) { s.fields(bind.reply, bind.sid, bind.deadline); });
+    s.pod(g_next_rpc);
+    s.keyed_map(g_held_calls, [&s](std::uint32_t rpc, Call &call) {
+        if (!rpc) throw std::runtime_error("invalid SIF reply handle");
+        s.pod(call);
+    });
     const auto request = [&s](Request &r) {
         s.pod(r.call);
         s.bounded_vec(r.data, iop::kRamSize);
@@ -677,6 +700,7 @@ void reset() {
     g_guest_servers.clear();
     g_binds.clear();
     g_iop_binds.clear();
+    g_next_rpc = 0;
     g_held_calls.clear();
     g_requests.clear();
     g_queue_threads.clear();
@@ -742,17 +766,12 @@ void packet_processed() {
 
 void pump() {
     const std::uint64_t t = now();
-    for (auto it = g_binds.begin(); it != g_binds.end();) {
-        if (t > it->second.deadline) {
-            std::fprintf(stderr, "[sif] bind to 0x%08X timed out\n", it->first);
-            Rend r = it->second.reply;
-            r.server_data = 0;
-            enqueue(r);
-            it = g_binds.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    std::erase_if(g_binds, [t](const PendingBind &bind) {
+        if (t <= bind.deadline) return false;
+        std::fprintf(stderr, "[sif] bind to 0x%08X timed out\n", bind.sid);
+        enqueue(bind.reply);
+        return true;
+    });
     if (g_options.trace_iop_hle && !g_outgoing.empty() && !g_processed) std::fprintf(stderr, "[sif] %zu packets wait for the EE\n", g_outgoing.size());
     if (!g_processed || g_outgoing.empty() || !g_ee_recv) return;
     const auto packet = std::move(g_outgoing.front());
@@ -768,10 +787,11 @@ void register_hle_server(std::uint32_t id, HleServer server) {
 bool guest_server_ready(std::uint32_t sid) { return first_guest_server(sid) != nullptr; }
 
 void dump() {
-    for (const auto &[id, c] : g_held_calls) std::fprintf(stderr, "[sif] endpoint 0x%08X call fn %u is waiting for its reply\n", id, c.rpc_number);
+    for (const auto &[rpc, c] : g_held_calls)
+        std::fprintf(stderr, "[sif] RPC %u endpoint 0x%08X fn %u is waiting for its reply\n", rpc, c.server_data, c.rpc_number);
     for (const auto &[queue, list] : g_requests)
         if (!list.empty()) std::fprintf(stderr, "[sif] queue 0x%08X has %zu requests\n", queue, list.size());
-    for (const auto &[id, b] : g_binds) std::fprintf(stderr, "[sif] bind to 0x%08X is waiting\n", id);
+    for (const auto &bind : g_binds) std::fprintf(stderr, "[sif] bind to 0x%08X is waiting\n", bind.sid);
     std::fprintf(stderr, "[sif] %zu packets wait for the EE (processed %d)\n", g_outgoing.size(), g_processed ? 1 : 0);
     // Report EE traffic across IOP resets alongside the currently installed endpoints.
     const auto counts = [](const char *title, const std::map<std::uint32_t, std::uint64_t> &m) {
@@ -810,8 +830,8 @@ std::uint64_t unhandled_commands(std::uint32_t cid) {
     return it == g_unhandled_commands.end() ? 0 : it->second;
 }
 
-void complete_call(std::uint32_t id) {
-    if (auto held = g_held_calls.extract(id)) reply_call(held.mapped());
+void complete_call(std::uint32_t rpc) {
+    if (auto held = g_held_calls.extract(rpc)) reply_call(held.mapped());
 }
 
 }

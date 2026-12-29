@@ -75,6 +75,14 @@ struct Stream {
     std::uint32_t capacity = 0;
     std::uint32_t banks = 0;
     std::uint32_t buffer_address = 0;
+    void configure(std::uint32_t sectors, std::uint32_t bank_count, std::uint32_t address) {
+        capacity = sectors;
+        banks = bank_count;
+        buffer_address = address;
+    }
+
+    void start(std::uint32_t sector) { position = sector; active = true; }
+    bool can_read(std::uint32_t sectors) const { return active && sectors != 0; }
     std::uint32_t buffered() const { return active ? full() : 0u; }
 
     // sceCdStStat of a full buffer. cdvdstm.c fills one bank after the other and never the bank the reader is in, so a full buffer holds all
@@ -90,7 +98,7 @@ inline Stream stream;
 enum class ReadSource { disc, stream };
 
 void issue(Job job, ReadSource source);
-bool seek();
+bool seek(std::uint32_t rpc);
 bool complete(const Job &job);
 std::uint32_t layer1_start();
 std::optional<disc::Entry> find(const std::string &path, int layer);

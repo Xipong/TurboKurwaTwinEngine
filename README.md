@@ -114,9 +114,10 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   dispatch. Timer status, mailbox payloads, registered drivers, RPC
   ownership, queued device work and interrupts survive a checkpoint.
 * CDVD and CDVDFSV share one drive, stream cursor, ring capacity and bank
-  count. Installed files and split volumes publish on the first eligible
-  dispatch. An optical image charges one 400 us seek plus 200 us per
-  sector, with a 1 ms retry for unavailable data. The checkpoint preserves
+  count. A native file can publish at the first eligible dispatch. An
+  optical image uses one 400 us seek plus 250 us per sector, with a 1 ms
+  retry for unavailable data. Splitting the same image across host files
+  leaves the IOP, RPC and stream timing unchanged. A checkpoint preserves
   progress through that transfer. These are emulated timing rules.
 * The SIO2 snapshot saves the serial queue, drain position, controller
   mode, mask and motor mapping. Loading leaves the external card in place

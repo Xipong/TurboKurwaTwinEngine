@@ -1047,6 +1047,10 @@ void arm_dma(int channel, std::uint32_t madr, std::uint32_t block_words, std::ui
     bus.dma[channel == 11 ? 0 : 1] = {true, madr, block_words * 4, blocks};
 }
 
+void disarm_dma(int channel) {
+    bus.dma[channel == 11 ? 0 : 1] = {};
+}
+
 void state(ps2::state::Stream &s) {
     s.tag("sio2");
     bus.state(s);

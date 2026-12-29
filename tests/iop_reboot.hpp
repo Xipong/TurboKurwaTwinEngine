@@ -4,7 +4,9 @@
 #include "iop_reset_fixture.hpp"
 #include "iop_module_fixture.hpp"
 #include "iop/iop_hw.hpp"
+#include "iop/sio2.hpp"
 #include "ps2/sio2_ports.hpp"
+#include "ps2/state_stream.hpp"
 #include <stdexcept>
 
 namespace {
@@ -69,6 +71,33 @@ void reboot_with_sio_dma() {
     check((hw::read(dicr2, 4) & 0x30000000) == 0x30000000, "both fresh SIO2 channels complete");
     check(iop::ram32(dst) == 0xFF5A73FF && iop::ram32(dst + 4) == 0x332211BF && (iop::ram32(dst + 8) & 0xFF) == 68,
           "fresh poll returns the analog pad and no pre-reboot data");
+
+    // Cancel one channel after arming but before CTRL starts the exchange.
+    // The other channel must still complete after restoring both owners.
+    for (bool stop_input : {true, false}) {
+        hw::write(ctrl, 0xC, 4);
+        hw::write(dicr2, 0x30000000, 4);
+        iop::set_ram32(dst, 0xDEADC0DE);
+        arm(src, dst);
+        if (stop_input) hw::write(0x1F80154B, 0, 1); // STR byte of CH11
+        else hw::write(0x1F801558, 0, 4);            // CH12
+        ps2::state::Writer saved;
+        hw::state(saved);
+        sio::state(saved);
+        arm(src, dst);
+        ps2::state::Reader reload(saved.out.data(), saved.out.size());
+        hw::state(reload);
+        sio::state(reload);
+        reload.require_end();
+        hw::write(ctrl, 1, 4);
+        check(iop::ram32(dst) == 0xDEADC0DE, "cancelled SIO2 transfer cannot write RAM after restore");
+        check((hw::read(dicr2, 4) & 0x30000000u) == (stop_input ? 0x20000000u : 0x10000000u),
+              "only the active SIO2 channel raises DMA completion");
+        if (!stop_input) {
+            hw::read(0x1F808264, 1);
+            check(hw::read(0x1F808264, 1) == 0x73, "stopping output leaves the input reply for PIO");
+        }
+    }
 }
 
 int run_reboot(const char *image) {

@@ -20,8 +20,7 @@ void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request, 
         if (!restore_request({iop::ram_ptr(s.buf), room}, request.data))
             throw std::runtime_error("SIF request exceeds server RAM");
     }
-    t.rpc_server = server;
-    g_held_calls[server] = request.call;
+    t.rpc_call = hold_call(request.call);
     c.r[4] = request.call.rpc_number;
     c.r[5] = s.buf;
     c.r[6] = request.call.send_size;
@@ -34,7 +33,7 @@ void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request, 
 
 // The server's function returned (v0 points at its answer): the answer goes to the EE, and the call is finished.
 void finish_request(iop::Cpu &c, iop::kernel::Thread &t) {
-    auto held = g_held_calls.extract(t.rpc_server);
+    auto held = g_held_calls.extract(std::exchange(t.rpc_call, 0u));
     if (!held) return;
     const Call &call = held.mapped();
     const std::uint32_t result = c.r[2];
