@@ -41,6 +41,59 @@ At1VkCommandBuffer finish(At1VkEncoder encoder) {
     return command;
 }
 
+// Requires the Vulkan archive built with --features shader-fixtures.
+void sampling_precision(At1VkDevice device) {
+    auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureTextureSampler);
+    check(module,"load sampling fixture");
+    const At1VkDescriptorSetLayoutEntry binding{1,At1VkShaderStage_Compute,At1VkDescriptor_StorageBuffer};
+    const At1VkDescriptorSetLayoutDescriptor layout_desc{1,&binding};
+    auto layout=at1VkDeviceCreateDescriptorSetLayout(device,&layout_desc);
+    const At1VkPipelineLayoutDescriptor pipeline_layout_desc{1,&layout};
+    auto pipeline_layout=at1VkDeviceCreatePipelineLayout(device,&pipeline_layout_desc);
+    At1VkComputePipelineDescriptor desc{};
+    desc.layout=pipeline_layout;
+    desc.compute={module,at1VkText("precision_probe")};
+    auto pipeline=at1VkDeviceCreateComputePipeline(device,&desc);
+    check(pipeline,"sampling pipeline");
+
+    // One ULP above 47/48, identity extent, and a sample just below alpha 63.5.
+    const Words input{0x3f7aaaac,192,0,0x3f808001};
+    auto data=buffer(device,sizeof input,At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc|
+                     At1VkBufferUsage_TransferDst,At1VkMemory_Device);
+    auto output=buffer(device,sizeof input,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
+    check(at1VkUploadBuffer(device,data,0,input.data(),sizeof input),"sampling inputs");
+    const At1VkDescriptorSetEntry entry{1,data};
+    const At1VkDescriptorSetDescriptor set_desc{layout,1,&entry};
+    auto set=at1VkDeviceCreateDescriptorSet(device,&set_desc);
+    check(set,"sampling set");
+    auto encoder=at1VkBeginEncoding(device);
+    const At1VkComputeDispatch dispatch{pipeline,{{set,0,nullptr}},{1,1,1}};
+    const At1VkComputeUse use{data,nullptr,true};
+    at1VkEncoderDispatch(encoder,&dispatch,1,&use,1);
+    at1VkEncoderCopyBufferToBuffer(encoder,data,0,output,0,sizeof input);
+    auto command=finish(encoder);
+    auto ticket=at1VkSubmit(device,1,&command);
+    at1VkCommandBufferRelease(command);
+    check(ticket && at1VkDevicePoll(device,true,&ticket) &&
+          at1VkBufferInvalidate(output,0,sizeof input),"sampling readback");
+    Words result{};
+    std::memcpy(result.data(),at1VkBufferHostPointer(output),sizeof result);
+    at1VkDescriptorSetRelease(set);
+    at1VkBufferRelease(output);
+    at1VkBufferRelease(data);
+    at1VkComputePipelineRelease(pipeline);
+    at1VkPipelineLayoutRelease(pipeline_layout);
+    at1VkDescriptorSetLayoutRelease(layout);
+    at1VkShaderModuleRelease(module);
+    check(result[0]==0x64362615,"signed edge half tie");
+    check(result[1]==0x64362515 && result[2]==0x64362515,"nearby and ordinary bilinear samples");
+    check(result[3]==0x3f684828,"alpha below threshold");
+    check(result[4]==0x3f800000 && result[5]==0x3f800000,"unit canvas scale");
+    // Non-identity division still permits reciprocal multiplication (one ULP).
+    check(result[6]>=0x3effffff && result[6]<=0x3f000001,"resized canvas scale");
+    std::puts("PASS signed edge rounding, alpha threshold and per-axis canvas scale");
+}
+
 void byte_transfers(At1VkDevice device) {
     constexpr auto both=At1VkBufferUsage_TransferSrc|At1VkBufferUsage_TransferDst;
     auto data=buffer(device,11,both,At1VkMemory_Device);
@@ -320,7 +373,9 @@ void promotion(At1VkDevice device,unsigned af) {
 }
 
 int main(int argc,char **argv) try {
-    check(argc==1 || (argc==2 && std::string_view(argv[1])=="--gpu"),"usage: ps2_immutable_image [--gpu]");
+    const bool sampling=argc>1 && std::string_view(argv[argc-1])=="--sampling";
+    if(sampling)--argc;
+    check(argc==1 || (argc==2 && std::string_view(argv[1])=="--gpu"),"usage: ps2_immutable_image [--gpu] [--sampling]");
     auto instance_desc=At1VkInstanceDescriptor{};
     auto instance=at1VkCreateInstance(&instance_desc);
     check(instance,"instance");
@@ -334,6 +389,7 @@ int main(int argc,char **argv) try {
     };
     auto device=at1VkCreateDevice(instance,&desc);
     check(device,"Vulkan device");
+    if(sampling)sampling_precision(device);
     byte_transfers(device);
     packed_asset(device);
     checkpoint_depth_words();

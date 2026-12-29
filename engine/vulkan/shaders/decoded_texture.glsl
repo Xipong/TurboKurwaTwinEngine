@@ -11,10 +11,12 @@ vec4 decoded_bilinear(vec4 a, vec4 b, vec4 c, vec4 d, vec2 f, bool cutout) {
     // retain their authored straight-color interpolation even on a fringe.
     AT1_DECODED_PRECISION float support=128.0;
     bool edge=false;
+    bool signed_edge=false;
     if(cutout) {
         vec4 alpha=vec4(a.a,b.a,c.a,d.a);
         bvec4 clear=equal(alpha,vec4(0.0));
         edge=any(clear) && all(lessThanEqual(alpha,vec4(128.0)));
+        signed_edge=any(clear) && !edge;
         if(edge) {
             AT1_DECODED_PRECISION vec4 mask=mix(vec4(128.0),vec4(0.0),clear);
             AT1_DECODED_PRECISION float upper=mask.x+(mask.y-mask.x)*f.x;
@@ -30,6 +32,10 @@ vec4 decoded_bilinear(vec4 a, vec4 b, vec4 c, vec4 d, vec2 f, bool cutout) {
     AT1_DECODED_PRECISION vec4 bottom=c+(d-c)*f.x;
     AT1_DECODED_PRECISION vec4 value=top+(bottom-top)*f.y;
     if(edge && value.a>=0.5 && support>0.0) value.rgb*=128.0/support;
+    // Signed-alpha fringes retain straight RGB. Interpolated UVs can put
+    // an exact half-byte just below the tie. Allow half a 16-bit fractional
+    // step at RGB rounding only. Alpha still drives the original depth test.
+    if(signed_edge) value.rgb+=0.5/65536.0;
     return value;
 }
 

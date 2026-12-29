@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+#define AT1_HD_SAMPLE_ONLY 1
+#include "../raster_sampling.glsl"
+#include "../canvas_source.glsl"
+
+layout(std430,set=0,binding=1) buffer Probe { uint words[]; };
+layout(local_size_x=1) in;
+
+uint sample_edge(float u, float opacity, bool cutout) {
+    vec4 a=vec4(40,72,104,opacity), b=vec4(0);
+    vec4 c=decoded_bilinear(a,b,a,b,vec2(u-0.5,0.5),cutout);
+    uvec4 p=uvec4(pc_round_sample(c));
+    return p.r|(p.g<<8u)|(p.b<<16u)|(p.a<<24u);
+}
+
+void main() {
+    // Read the interpolants and dimensions at dispatch time, not as constants.
+    uint u=words[0], size=words[1];
+    words[0]=sample_edge(uintBitsToFloat(u),192.0,true);
+    words[1]=sample_edge(uintBitsToFloat(u)+1.0/4096.0,192.0,true);
+    words[2]=sample_edge(uintBitsToFloat(u),192.0,false);
+    words[3]=sample_edge(uintBitsToFloat(words[3]),128.0,true);
+    words[4]=floatBitsToUint(canvas_scale(uvec2(size,2u*size),uvec2(size))[0]);
+    words[5]=floatBitsToUint(canvas_scale(uvec2(size/2u,size),uvec2(size))[1]);
+    words[6]=floatBitsToUint(canvas_scale(uvec2(size/2u,size),uvec2(size))[0]);
+}
