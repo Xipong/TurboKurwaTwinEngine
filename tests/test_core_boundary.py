@@ -1,4 +1,5 @@
 """Exercise the consumer CLI against small, local Git histories and staged files."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
@@ -180,5 +181,36 @@ class CoreBoundaryTest(unittest.TestCase):
         self.check(reason='local Core patch')
 
 
+def run_parallel():
+    # Every test creates private game, Core and stage directories. Use
+    # subprocesses to keep unittest's runner state and output independent.
+    def case_names(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from case_names(item)
+            else:
+                yield item.id().removeprefix('__main__.')
+
+    names = list(case_names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    if not names:
+        raise RuntimeError('No Core boundary tests discovered')
+    workers = min(4, len(names))
+    shards = [names[i::workers] for i in range(workers)]
+
+    def run(shard):
+        return subprocess.run(
+            [sys.executable, '-I', '-B', Path(__file__).resolve(), '-v',
+             *shard],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run, shards))
+    for result in results:
+        print(result.stdout, end='')
+    return int(any(result.returncode != 0 for result in results))
+
+
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--parallel']:
+        sys.exit(run_parallel())
     unittest.main()
