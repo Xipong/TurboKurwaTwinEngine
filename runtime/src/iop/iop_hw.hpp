@@ -20,6 +20,7 @@ void set_interrupt_mask(unsigned line, bool enabled);
 int next_pending_interrupt();
 void acknowledge_interrupt(unsigned line);
 void dma_done(unsigned channel);
+void dma_progress(unsigned channel, std::uint32_t madr);
 
 std::uint32_t read(std::uint32_t a, unsigned size);
 void write(std::uint32_t a, std::uint32_t v, unsigned size);

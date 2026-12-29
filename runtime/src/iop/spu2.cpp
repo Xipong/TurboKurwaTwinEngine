@@ -3,7 +3,6 @@
 #include "iop/iop_hw.hpp"
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
-#include "iop/spu2_adapter.hpp"
 #include "native_pcm.hpp"
 #include "load_stats.hpp"
 #include "ps2/os.hpp"
@@ -206,18 +205,17 @@ void feed_chunk(int core, Transfer &t) {
         const unsigned count = std::min<unsigned>(frames - copied, kInputFrames - slot);
         const auto *left = src + copied * 2;
         const auto *right = src + chunk / 2 + copied * 2;
-        audio::native_pcm::interleave(left, right, count, k.input + slot);
-        if constexpr (adapter::mapped_rings) {
-            // Publish planar RAM before acknowledging the transfer.
-            std::memcpy(g_ram.data() + kInputBase[core] + slot, left, count * 2);
-            std::memcpy(g_ram.data() + kInputBase[core] + kInputFrames + slot, right, count * 2);
-        }
+        // Publish planar RAM before acknowledging the transfer.
+        std::memcpy(g_ram.data() + kInputBase[core] + slot, left, count * 2);
+        std::memcpy(g_ram.data() + kInputBase[core] + kInputFrames + slot, right, count * 2);
         copied += count;
     }
     k.input_count += frames;
     if (audio_clock::enabled()) audio_clock::accepted(core, frames, k.input_count, kernel::now());
     t.madr += chunk;
     t.bytes -= chunk;
+    // A newer transfer owns MADR as soon as the driver arms it.
+    if (t.channel >= 0 && k.transfers.size() == 1) hw::dma_progress(t.channel, t.madr);
 }
 
 void feed_input(int core) {
@@ -230,7 +228,7 @@ void feed_input(int core) {
         const int channel = t.channel;
         k.transfers.pop_front();
         if (channel >= 0)
-            kernel::schedule(kernel::now() + adapter::adma_delay, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+            kernel::schedule(kernel::now(), kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
     }
 }
 
@@ -241,9 +239,11 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
     std::int32_t left = stream ? stream[0] : 0, right = stream ? stream[1] : 0;
     if (k.input_count) {
         const unsigned slot = k.input_read;
-        check_irq(kInputBase[core] + slot, 1);
-        left += k.input[slot][0];
-        right += k.input[slot][1];
+        const auto address = kInputBase[core] + slot;
+        check_irq(address, 1);
+        check_irq(address + kInputFrames, 1);
+        left += static_cast<std::int16_t>(g_ram[address]);
+        right += static_cast<std::int16_t>(g_ram[address + kInputFrames]);
         k.input_read = (k.input_read + 1) % kInputFrames;
         --k.input_count;
     }
@@ -282,13 +282,18 @@ void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::
         // check_irq observes BOTH cores. Never move an interrupt ahead of its
         // original per-sample boundary (or read later frames before it): leave
         // the whole remaining span to the original scalar consumer instead.
+        const auto address = kInputBase[core] + slot;
         bool can_irq = false;
         for (const Core &irq_core : g_cores)
             if ((irq_core.attr & 0x40u) && !irq_core.irq &&
-                ((irq_core.irqa - (kInputBase[core] + slot)) & kRamMask) < 4)
+                (((irq_core.irqa - address) & kRamMask) < 4 ||
+                 ((irq_core.irqa - address - kInputFrames) & kRamMask) < 4))
                 can_irq = true;
         if (can_irq) break;
-        const __m128i pcm = _mm_loadu_si128(reinterpret_cast<const __m128i *>(k.input[slot]));
+        const auto *plane = g_ram.data() + address;
+        const auto l = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(plane));
+        const auto r = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(plane + kInputFrames));
+        const __m128i pcm = _mm_unpacklo_epi16(l, r);
         const __m128i low = _mm_mullo_epi16(pcm, gains), high = _mm_mulhi_epi16(pcm, gains);
         // Reconstruct SIGNED s32 products before the arithmetic shift. Do not
         // use mulhi alone, round, or pack/saturate: -32768 * -32768 >> 15 is
@@ -442,7 +447,7 @@ void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], s
 // Each core publishes input, voices 1 and 3, and the dry and wet buses.
 // These writes are visible to IRQA even when no voices are playing.
 using Rings = std::int16_t[8][kBatch];
-[[maybe_unused]] void write_rings(unsigned core, const Rings &rings) {
+void write_rings(unsigned core, const Rings &rings) {
     const auto pos = input_batch(g_next_tick);
     for (unsigned r = 0; r < std::size(rings); ++r) {
         const auto at = (r < 4 ? 0u : 0x1000u) + core * 0x800u + (r & 3u) * kInputFrames + pos;
@@ -478,19 +483,17 @@ void tick() {
                 ++active;
                 ++phases[v.phase];
             }
-            auto *raw = adapter::mapped_rings ? (i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr) : nullptr;
+            auto *raw = i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr;
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], raw);
             if (v.phase == kOff) core.active_voices &= ~(1u << i);
         }
-        if constexpr (adapter::mapped_rings) {
-            for (unsigned n = 0; n < kBatch; ++n) {
-                rings[c][4][n] = clamp16(sum[c][n][0]);
-                rings[c][5][n] = clamp16(sum[c][n][1]);
-                if (!c && n < core.input_count) {
-                    const auto &input = core.input[(core.input_read + n) % kInputFrames];
-                    rings[c][0][n] = input[0];
-                    rings[c][1][n] = input[1];
-                }
+        for (unsigned n = 0; n < kBatch; ++n) {
+            rings[c][4][n] = clamp16(sum[c][n][0]);
+            rings[c][5][n] = clamp16(sum[c][n][1]);
+            if (!c && n < core.input_count) {
+                const auto address = kInputBase[c] + (core.input_read + n) % kInputFrames;
+                rings[c][0][n] = static_cast<std::int16_t>(g_ram[address]);
+                rings[c][1][n] = static_cast<std::int16_t>(g_ram[address + kInputFrames]);
             }
         }
         render_inputs(c, route, sum[c], wet[c], c && stream_present ? stream : nullptr);
@@ -499,10 +502,8 @@ void tick() {
             run_reverb(core, g_next_tick / (2 * kCyclesPerSample), wet[c], echo, g_reverb_history[c]);
             const auto left = master(core.evol[0]), right = master(core.evol[1]);
             for (unsigned n = 0; n < kBatch; ++n) {
-                if constexpr (adapter::mapped_rings) {
-                    rings[c][6][n] = clamp16(wet[c][n][0]);
-                    rings[c][7][n] = clamp16(wet[c][n][1]);
-                }
+                rings[c][6][n] = clamp16(wet[c][n][0]);
+                rings[c][7][n] = clamp16(wet[c][n][1]);
                 sum[c][n][0] += scale15(echo[n][0], left);
                 sum[c][n][1] += scale15(echo[n][1], right);
             }
@@ -513,20 +514,16 @@ void tick() {
     for (unsigned n = 0; n < kBatch; ++n) {
         audio::native_pcm::StereoMixer mix;
         mix.add(sum[0][n][0], sum[0][n][1], left0, right0);
-        if constexpr (adapter::mapped_rings) {
-            const auto first = mix.pcm16();
-            rings[1][0][n] = first[0];
-            rings[1][1][n] = first[1];
-        }
+        const auto first = mix.pcm16();
+        rings[1][0][n] = first[0];
+        rings[1][1][n] = first[1];
         mix.add(sum[1][n][0], sum[1][n][1], left1, right1);
         const auto pcm = mix.pcm16();
         out[n * 2] = pcm[0];
         out[n * 2 + 1] = pcm[1];
     }
-    if constexpr (adapter::mapped_rings) {
-        write_rings(0, rings[0]);
-        write_rings(1, rings[1]);
-    }
+    write_rings(0, rings[0]);
+    write_rings(1, rings[1]);
     if (count && ++ticks % 15000 == 0)
         std::fprintf(stderr, "[spu2] %.1f voices per batch (attack %.1f decay %.1f sustain %.1f release %.1f)\n", static_cast<double>(active) / ticks,
                      static_cast<double>(phases[1]) / ticks, static_cast<double>(phases[2]) / ticks, static_cast<double>(phases[3]) / ticks, static_cast<double>(phases[4]) / ticks);
@@ -746,7 +743,6 @@ void reset() {
     std::fill(g_ram.begin(), g_ram.end(), 0);
     for (Core &k : g_cores) k = Core{};
     std::memset(g_reverb_history, 0, sizeof g_reverb_history);
-    adapter::reset();
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
     g_tick_pending = false;
@@ -794,13 +790,15 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
 
 namespace {
 
-// The producer determines the lead before the first block becomes audible.
+// Begin a new stream in the next half. Silence the remaining slots of the current half.
 void align_input(int core, Core &k) {
     const auto pos = input_batch(g_next_tick);
-    const unsigned silence = adapter::lead_frames(pos);
-    if (!silence) return;
+    constexpr unsigned half = kInputFrames / 2;
+    const unsigned silence = half - pos % half;
     k.input_read = pos;
-    for (unsigned i = 0; i < silence; ++i) k.input[(pos + i) % kInputFrames][0] = k.input[(pos + i) % kInputFrames][1] = 0;
+    auto *plane = g_ram.data() + kInputBase[core] + pos;
+    std::fill_n(plane, silence, 0);
+    std::fill_n(plane + kInputFrames, silence, 0);
     k.input_count = silence;
     audio_clock::rebase(core, silence, kernel::now());
 }
@@ -839,7 +837,7 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         }
     });
     k.tsa = static_cast<std::uint32_t>(k.tsa + halfwords) & kRamMask;
-    if (channel >= 0) kernel::schedule(kernel::now() + adapter::dma_delay(words), kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+    if (channel >= 0) kernel::schedule(kernel::now(), kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
 }
 
 // The game stopped the DMA channel of the core (the start bit written as 0): the auto-DMA blocks that were still waiting to go into the
@@ -969,10 +967,9 @@ void state(ps2::state::Stream &s) {
         audio_clock::discontinuity(true);
     }
     s.tag("spu2");
-    transfer_cores<adapter::Checkpoint>(s, g_ram, g_cores, g_reverb_history);
+    transfer_cores(s, g_ram, g_cores, g_reverb_history);
     s.fields(g_spdif_out, g_spdif_mode, g_spdif_media);
     s.fields(g_next_tick, g_tick_pending);
-    adapter::Checkpoint::finish(s);
 }
 
 }

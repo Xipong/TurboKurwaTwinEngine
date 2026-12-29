@@ -213,6 +213,10 @@ void acknowledge_interrupt(unsigned line) {
     if (!(((g_dicr >> 24) & 0x7Fu) | ((g_dicr2 >> 24) & 0x3Fu))) g_istat &= ~8u;
 }
 
+void dma_progress(unsigned ch, std::uint32_t madr) {
+    if (ch < std::size(g_dma) && (g_dma[ch].chcr & 0x01000000u)) g_dma[ch].madr = madr;
+}
+
 void dma_done(unsigned ch) {
     // a transfer the driver stopped by clearing the start bit never completes (follows upstream 8cb3a92)
     if (!(g_dma[ch].chcr & 0x01000000u)) return;

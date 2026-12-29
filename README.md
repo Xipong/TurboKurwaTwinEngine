@@ -94,8 +94,12 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   `runtime/src/dmac.cpp` owns the DMA channels and bus transfers. The adapter supplies the
   memory map, device endpoints, game calls and guest state sections.
 * `runtime/src/iop/` owns the IOP scheduler and hardware, SIO2 protocol,
-  memory card filesystem, SPU2 mixer, DMA and transfer logic. Local bindings
-  provide the device timing, card paths, mixer hooks and checkpoint encoding.
+  memory card filesystem, SPU2 mixer, DMA and transfer logic. Both SPU cores
+  play directly from their planar RAM banks. A new ADMA stream starts at the
+  next 256-frame boundary. MADR advances as each piece enters RAM and the
+  IOP queues completion on acceptance of the last piece. The checkpoint stores
+  the physical banks once, with the playback cursors and pending transfers.
+  Local bindings supply card paths, native audio sources and game state.
   SIF, CDVD and file service adapters bind shared operations to their disc
   source and RPC endpoints. Their queues preserve the order of guest events.
 * `ps2/vif_unit.hpp` owns FIFO assembly, control commands, status registers

@@ -76,7 +76,6 @@ struct Core {
     std::uint32_t irqa = 0x800u, tsa = 0;
     std::uint16_t mvol[2] = {0x3FFF, 0x3FFF}, bvol[2] = {0x7FFF, 0x7FFF}, avol[2] = {0x7FFF, 0x7FFF}, evol[2] = {};
     bool irq = false;
-    std::int16_t input[kInputFrames][2] = {};
     unsigned input_read = 0, input_count = 0;
     std::deque<Transfer> transfers;
     std::uint16_t regs[0x200] = {};
@@ -85,16 +84,16 @@ struct Core {
     std::uint32_t statx_settling = 0;
 };
 
-// Adapters own the checkpoint framing and voice wire order. Restore the
-// derived active mask and forget cached tap addresses in one place.
-template<class Layout>
-void transfer_cores(ps2::state::Stream &s, std::vector<std::uint16_t> &ram,
-                    Core (&cores)[2], std::int32_t (&history)[2][2]) {
-    Layout layout;
-    layout.memory(s, ram, cores, history);
+// The physical RAM planes are also the playback queue. Save only their cursors.
+inline void transfer_cores(ps2::state::Stream &s, std::vector<std::uint16_t> &ram,
+                           Core (&cores)[2], std::int32_t (&history)[2][2]) {
+    s.bytes(ram.data(), kRamWords * sizeof(std::uint16_t));
+    s.pod(history);
     for (Core &k : cores) {
-        if (s.loading()) k.pending_keys = 0;
-        layout.voices(s, k, ram);
+        for (auto &voice : k.voices) voice.state(s);
+        s.fields(k.pending_keys, k.attr, k.admas, k.irqa, k.tsa, k.statx_settling);
+        if (k.pending_keys >> std::size(k.voices))
+            throw std::runtime_error("invalid SPU2 key mask");
         if (s.loading()) {
             k.active_voices = 0;
             for (unsigned index = 0; index < std::size(k.voices); ++index)
@@ -102,7 +101,7 @@ void transfer_cores(ps2::state::Stream &s, std::vector<std::uint16_t> &ram,
             k.reverb_addressing.reset();
         }
         s.fields(k.mvol, k.bvol, k.avol, k.evol, k.irq);
-        s.fields(k.input, k.input_read, k.input_count);
+        s.fields(k.input_read, k.input_count);
         if (k.input_read >= kInputFrames || k.input_count > kInputFrames)
             throw std::runtime_error("invalid SPU2 input queue");
         s.deque(k.transfers, [&s](Transfer &t) {
