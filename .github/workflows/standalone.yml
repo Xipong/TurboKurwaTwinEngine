@@ -42,17 +42,7 @@ jobs:
         run: cmake --build build --parallel 4 --config Release
       - name: Configure and build with the Visual Studio ClangCL compiler (Windows)
         if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
-          if not defined VSROOT exit /b 1
-          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
-          if errorlevel 1 exit /b 1
-          if not exist "%VSROOT%\VC\Tools\Llvm\x64\bin\clang-cl.exe" exit /b 1
-          python -I -B tools/ci_standalone.py -G Ninja "-DCMAKE_CXX_COMPILER=%VSROOT%\VC\Tools\Llvm\x64\bin\clang-cl.exe" -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          if errorlevel 1 exit /b 1
-          cmake --build build --parallel 4 --config Release
-          if errorlevel 1 exit /b 1
+        run: python -I -B tools/ci_standalone.py --windows-ninja
       - name: Run runtime tests
         run: ctest --test-dir build -C Release --parallel 4 --output-on-failure --no-tests=error
 
@@ -74,7 +64,7 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/tkte-changed"
             full=false
-            if grep -Eq '(^|/)CMakeLists\.txt$|\.cmake$|(^|/)CMake(Presets|UserPresets)\.json$|^cmake/|^\.github/workflows/|^tools/ci_standalone\.py$|^\.cargo/' "$RUNNER_TEMP/tkte-changed"; then
+            if grep -Eq '(^|/)CMakeLists\.txt$|\.cmake$|(^|/)CMake(Presets|UserPresets)\.json$|^cmake/|^\.github/workflows/|^tools/ci_(standalone\.py|windows_ninja\.cmd)$|^\.cargo/' "$RUNNER_TEMP/tkte-changed"; then
               full=true
             fi
           fi
@@ -118,7 +108,8 @@ jobs:
           shopt -s inherit_errexit
           key=$({
             git rev-parse HEAD:engine/vulkan
-            git rev-parse HEAD:.github/workflows/standalone.yml
+            sed -n '1,/^jobs:$/p' .github/workflows/standalone.yml | sha256sum
+            sed -n '/^  immutable-image-vulkan:/,$p' .github/workflows/standalone.yml | sha256sum
             git ls-files -s -- .cargo rust-toolchain rust-toolchain.toml
             printf '%s\n' "$ImageOS" "$ImageVersion" "$RUNNER_ARCH" "$RUNNER_OS"
             rustc +1.93.0 -vV
@@ -159,7 +150,7 @@ jobs:
             ${{ runner.temp }}/turbokurwatwinengine-vulkan/release/libat1_vulkan.a
             ${{ runner.temp }}/turbokurwatwinengine-vulkan/release/libat1_vulkan.so
             ${{ runner.temp }}/turbokurwatwinengine-vulkan/release/ci-products.sha256
-          key: tkte-vulkan-v1-${{ steps.vulkan-input.outputs.key }}
+          key: tkte-vulkan-v2-${{ steps.vulkan-input.outputs.key }}
       - name: Build pinned Vulkan backend or verify exact cached products
         env:
           CACHE_HIT: ${{ steps.vulkan-cache.outputs.cache-hit }}
