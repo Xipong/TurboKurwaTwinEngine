@@ -938,6 +938,49 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan 1.3+ device"]
+    fn small_sampled_images_bound_allocator_growth() {
+        unsafe {
+            let handle = test_api::device(ptr::null());
+            let device = ref_handle::<Device, _>(handle);
+            let desc = At1VkTextureDescriptor {
+                size: At1VkImageSize { width: 512, height: 512, layers: 1 },
+                mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
+                usage: At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst,
+                ..Default::default()
+            };
+            // Keep enough images live to cross the first 32 MiB pool. Live
+            // image bytes alone cannot reveal an oversized backing block.
+            let mut held = Vec::new();
+            let mut previous = device.image_allocator.lock().capacity();
+            let mut growth = Vec::new();
+            let mut dedicated = 0;
+            for n in 1..=40 {
+                let texture = at1VkDeviceCreateTexture(handle, &desc);
+                assert!(!texture.is_null(), "failed to create image {n}");
+                held.push(texture);
+                let image = ref_handle::<Texture, _>(texture);
+                let req = device.raw.get_image_memory_requirements(image.raw);
+                if let TextureStorage::Owned(Some(allocation)) = &image.storage {
+                    dedicated += u32::from(allocation.is_dedicated());
+                }
+                let capacity = device.image_allocator.lock().capacity();
+                if capacity > previous {
+                    growth.push((n, capacity - previous, req.size.next_multiple_of(req.alignment)));
+                }
+                previous = capacity;
+            }
+            for texture in held { at1VkTextureRelease(texture); }
+            at1VkDeviceRelease(handle);
+
+            eprintln!("dedicated images {dedicated}/40, pool growth (image, bytes, aligned requirement): {growth:?}");
+            assert!(!growth.is_empty(), "expected at least one backing allocation");
+            assert!(growth.iter().all(|&(_, bytes, required)| bytes <= required.max(16 * 1024 * 1024)),
+                    "oversized image allocation: {growth:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
     fn invalid_buffer_transfers_fail_the_encoder() {
         unsafe {
             let device = test_api::device(ptr::null());
