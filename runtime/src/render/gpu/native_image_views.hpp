@@ -92,7 +92,7 @@ public:
 
     std::shared_ptr<const Palette> palette(const std::shared_ptr<const Image> &image,
                                           const scene_source::PaletteSource &selection) {
-        if(!image || selection.first>=512)return {};
+        if(!image || !selection.valid_extent())return {};
         const PaletteKey key{image->revision,selection.count,
                              selection.row,selection.column,std::uint32_t(selection.order)};
         if(const auto found=palettes_.find(key);found!=palettes_.end())return found->second.palette;

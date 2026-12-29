@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2/gs_types.hpp"
 #include <compare>
 #include <cstdint>
 
@@ -24,6 +25,20 @@ struct PaletteSource {
     ImageSource image{};
     std::uint32_t first{},count{},row{},column{};
     Order order{Order::linear};
+
+    // first labels the guest destination. count describes the owned source,
+    // starting at (column,row), even when the CLUT write wraps or saturates.
+    constexpr bool valid_extent() const noexcept {
+        return first<512 && count && count<=512;
+    }
+    static constexpr PaletteSource for_texture(ImageSource id,std::uint64_t tex0) noexcept {
+        const auto format=unsigned(tex0>>20)&63u;
+        const auto colors=gs::palette_entries(format);
+        if (!colors) return {};
+        const auto layout=((tex0>>55)&1u) ? Order::linear :
+            gs::is_eight(format) ? Order::index8 : Order::index4;
+        return {id,gs::clut_range(tex0).first,colors,0,0,layout};
+    }
     bool operator==(const PaletteSource &) const = default;
     explicit operator bool() const { return bool(image); }
 };

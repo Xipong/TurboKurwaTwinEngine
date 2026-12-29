@@ -517,7 +517,7 @@ public:
     // coordinates already identify the colors sampled by indices 0..255.
     std::shared_ptr<const Palette> load_palette(const Image &source,const PaletteSource &selection) {
         if(!source.pixels || !palette_format(source.format) || !source.complete() ||
-           selection.first>=512 || !selection.count || selection.count>512)return {};
+           !selection.valid_extent())return {};
         const bool linear=selection.order==PaletteOrder::linear;
         const bool eight=selection.order==PaletteOrder::index8;
         const bool four=selection.order==PaletteOrder::index4;

@@ -69,6 +69,16 @@ static void palette_publication() {
 
 static void palette_layouts() {
     namespace gs=ps2::gs;
+    using ps2::scene_source::PaletteSource;
+    assert(!PaletteSource::for_texture({2},0));
+    PaletteSource tail{{2},508,8};
+    assert(tail.valid_extent());
+    tail.first=512;
+    assert(!tail.valid_extent());
+    tail.first=0;tail.count=513;
+    assert(!tail.valid_extent());
+    tail.count=0;
+    assert(!tail.valid_extent());
     for(unsigned psm=0;psm<64;++psm) {
         const auto expected=psm==19 || psm==27 ? 256u : psm==20 || psm==36 || psm==44 ? 16u : 0u;
         assert(gs::palette_entries(psm)==expected);
@@ -102,12 +112,20 @@ static void palette_layouts() {
             const auto binding=(std::uint64_t(cpsm)<<51)|(std::uint64_t(csa)<<56);
             const auto smallRange=gs::clut_range(binding|(std::uint64_t(gs::PSMT4)<<20));
             const auto largeRange=gs::clut_range(binding|(std::uint64_t(gs::PSMT8)<<20));
+            const auto smallSource=PaletteSource::for_texture({2},binding|(std::uint64_t(gs::PSMT4)<<20));
+            const auto largeSource=PaletteSource::for_texture({2},binding|(std::uint64_t(gs::PSMT8)<<20));
+            assert(smallSource.valid_extent() && smallSource.first==16*bank && smallSource.count==16);
+            assert(largeSource.valid_extent() && largeSource.first==16*bank && largeSource.count==256);
+            assert(smallSource.order==image::PaletteOrder::index4 && largeSource.order==image::PaletteOrder::index8);
+            assert(registry.load_palette(physical,largeSource)==palette);
             assert(smallRange.first==16*bank && smallRange.count==16);
             assert(largeRange.first==16*bank && largeRange.count==(cpsm==gs::PSMCT32 ? 256-16*bank : 256));
         }
         for(const unsigned n:{16u,256u}) {
             const auto psm=n==16 ? gs::PSMT4 : gs::PSMT8;
             const auto linear=gs::clut_range((std::uint64_t(psm)<<20)|(1ull<<55)|(std::uint64_t(csa)<<56));
+            const auto source=PaletteSource::for_texture({2},(std::uint64_t(psm)<<20)|(1ull<<55)|(std::uint64_t(csa)<<56));
+            assert(source.valid_extent() && source.first==16*csa && source.count==n && source.order==image::PaletteOrder::linear);
             assert(linear.first==16*csa && linear.count==n);
         }
     }
