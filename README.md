@@ -69,8 +69,9 @@ completed draws.
 The CPU suite checks geometry before recording. `model_projection` and
 `raster_projection` cover clipping, visibility, winding and transforms.
 `gs_local_memory` and `local_texture` exercise circular GS storage, CLUT
-selection, mip chains and exact comparison of dirty regions. These tests
-run without Vulkan or game data.
+selection, mip chains and exact comparison of dirty regions. `atlas_tiles`
+checks indexed color, border coverage, subpixel alignment and cache reuse
+across alternating palettes. These tests run without Vulkan or game data.
 
 ## Integration
 

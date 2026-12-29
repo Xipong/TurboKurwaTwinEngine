@@ -23,7 +23,7 @@ inline bool atlas_source(const TextureLease &t) {
        t->width<2 || t->height<2 || t->width>AtlasEdge{}.size() || t->height>AtlasEdge{}.size())return false;
     const auto &image=t->images[0];
     return image && image->revision && image->pixels && image->pixels->revision &&
-           (image->format==0x13 || image->format==0x14) &&
+           (image->format==gs::PSMT8 || image->format==gs::PSMT4) &&
            image->width==t->width && image->height==t->height && image->complete();
 }
 
@@ -47,7 +47,7 @@ inline std::uint32_t color(const TextureLease &t,unsigned x,unsigned y) {
     const auto &image=*t->images[0];
     const auto *packed=image.pixels->packed.data();
     const auto i=y*t->width+x;
-    return t->palette->entries[image.format==0x13 ? index<false>(packed,i) : index<true>(packed,i)];
+    return t->palette->entries[image.format==gs::PSMT8 ? index<false>(packed,i) : index<true>(packed,i)];
 }
 
 inline void copy_row(const TextureLease &source,unsigned x,unsigned y,unsigned count,std::uint32_t *out) {
@@ -55,7 +55,7 @@ inline void copy_row(const TextureLease &source,unsigned x,unsigned y,unsigned c
     const auto *packed=image.pixels->packed.data();
     const auto *colors=source->palette->entries.data();
     const auto first=y*source->width+x;
-    if(image.format==0x13) {
+    if(image.format==gs::PSMT8) {
         for(unsigned i=0;i<count;++i)out[i]=colors[packed[first+i]];
     } else {
         for(unsigned i=0;i<count;++i)out[i]=colors[index<true>(packed,first+i)];
@@ -63,11 +63,6 @@ inline void copy_row(const TextureLease &source,unsigned x,unsigned y,unsigned c
 }
 
 } // namespace atlas_detail
-
-inline std::uint32_t atlas_color(const TextureLease &t,unsigned x,unsigned y) {
-    if(!atlas_source(t) || x>=t->width || y>=t->height)return 0;
-    return atlas_detail::color(t,x,y);
-}
 
 inline TextureLease atlas_direct(std::shared_ptr<ImagePixels> pixels,unsigned w,unsigned h) {
     // The decoded view includes at most one extra texel on each side.
@@ -89,7 +84,7 @@ inline AtlasFill atlas_classify(const TextureLease &t,const AtlasCell &cell) {
     // An unknown color has the same rejection rule as signed alpha, but
     // unused holes in a sparse palette must not disqualify the cell.
     std::array<std::uint8_t,256> alpha;
-    const unsigned colors=image.format==0x13 ? 256u : 16u;
+    const unsigned colors=image.format==gs::PSMT8 ? 256u : 16u;
     for(unsigned i=0;i<colors;++i)
         alpha[i]=palette.valid[i] ? std::uint8_t(palette.entries[i]>>24) : std::uint8_t{255};
 
@@ -114,7 +109,7 @@ inline AtlasFill atlas_classify(const TextureLease &t,const AtlasCell &cell) {
         if(rectangle && width)return AtlasFill::rectangle;
         return opaque?AtlasFill::contour:AtlasFill::none;
     };
-    return image.format==0x13 ? scan.template operator()<false>() : scan.template operator()<true>();
+    return image.format==gs::PSMT8 ? scan.template operator()<false>() : scan.template operator()<true>();
 }
 
 inline bool atlas_full(const TextureLease &t,const AtlasCell &cell) {
@@ -123,7 +118,7 @@ inline bool atlas_full(const TextureLease &t,const AtlasCell &cell) {
 }
 
 inline bool atlas_background(const TextureLease &t,const AtlasCell &cell,AtlasFill fill) {
-    return fill==AtlasFill::rectangle && atlas_source(t) && t->images[0]->format==0x13 && atlas_full(t,cell);
+    return fill==AtlasFill::rectangle && atlas_source(t) && t->images[0]->format==gs::PSMT8 && atlas_full(t,cell);
 }
 
 inline int atlas_side(float a,float b,unsigned samples,float c,float d,unsigned peer_samples,bool partial) {
