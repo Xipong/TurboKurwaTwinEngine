@@ -203,14 +203,12 @@ void back_from_driver(Cpu &c, std::uint32_t &device) {
     c.npc = ra + 4;
 }
 
-std::uint32_t g_added_back = 0, g_deleted_back = 0;    // where the two return stubs are now
-std::uint32_t g_added_boot = 0, g_deleted_boot = 0;    // where this boot made them (set by install_io_stubs)
+std::uint32_t g_added_back = 0, g_deleted_back = 0;
 
 }
 
 void install_io() {
     io::reset();
-    register_hle_library("ioman", 0x0104);
     def("ioman", 4, "open", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::open(ram_string(arg(c, 0)), arg(c, 1))); });
     def("ioman", 5, "close", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::close(static_cast<int>(arg(c, 0)))); });
     def("ioman", 6, "read", [](Cpu &c) {
@@ -303,18 +301,6 @@ void install_io_stubs() {
         else std::erase_if(io::g_devices, [&](const io::Device &d) { return d.address == device; });
         c.r[2] = result < 0 ? static_cast<std::uint32_t>(-1) : 0;
     });
-    g_added_boot = g_added_back;
-    g_deleted_boot = g_deleted_back;
-}
-
-// A state saved when these two stubs came first in the kernel area (before the RPC loop's) keeps them at `first` and `first + 16`; any
-// other state has them where this boot made them (`first` is 0). Adds the moves from where they are now, and notes the new places.
-void plan_io_stubs(std::vector<std::pair<std::uint32_t, std::uint32_t>> &moves, std::uint32_t first) {
-    const std::uint32_t added = first ? first : g_added_boot, deleted = first ? first + 16 : g_deleted_boot;
-    moves.emplace_back(g_added_back, added);
-    moves.emplace_back(g_deleted_back, deleted);
-    g_added_back = added;
-    g_deleted_back = deleted;
 }
 
 }

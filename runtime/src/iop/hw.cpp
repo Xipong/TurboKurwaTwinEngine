@@ -379,8 +379,6 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
     g_regs[a] = v;
 }
 
-std::uint16_t *spu2_ram() { return spu2::ram(); }
-
 }
 
 }

@@ -102,8 +102,6 @@ struct Interrupt {
 
 std::map<Import, Binding> g_hle_ids;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
-std::map<std::uint32_t, std::uint32_t> g_replaced;  // a loaded state's word at each stub place, before relink_hle_imports wrote the stub there
-std::map<std::string, std::uint32_t> g_hle_versions;
 std::map<std::string, std::uint32_t> g_libraries;
 std::map<std::string, HleModuleStart> g_hle_modules;
 std::map<int, Module> g_modules;
@@ -197,11 +195,7 @@ void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
 
 void relink_hle_imports() {
     for (const auto &[id, m] : g_modules) link_imports(m.base, m.size, ImportLink::restore);
-    g_replaced.clear();
-    for (const auto &[at, id] : g_hle_stubs) {
-        g_replaced[at] = ram32(at);
-        set_ram32(at, (kHleOpcode << 26) | id);
-    }
+    for (const auto &[at, id] : g_hle_stubs) set_ram32(at, (kHleOpcode << 26) | id);
 }
 
 // A module comes from the disc or from the game's memory, so it is untrusted: every read is checked against the file, and a read
@@ -579,25 +573,6 @@ std::uint32_t hle_stub(HleFunction function) {
     return at;
 }
 
-// A loaded state whose memory holds the stubs at other places than the ones they have now: put each stub where the state has it, and give
-// the old places back the words the state had there (they are data of the state, not stubs). All the old places are given back first and
-// the new ones written after, so a place that one stub leaves and another one takes ends up with the stub, in whatever order the moves come.
-void move_hle_stubs(const std::vector<std::pair<std::uint32_t, std::uint32_t>> &moves) {
-    std::vector<std::pair<std::pair<std::uint32_t, std::uint32_t> *, std::uint32_t>> found;
-    for (const auto &[from, to] : moves)
-        for (auto &stub : g_hle_stubs)
-            if (stub.first == from) {
-                found.emplace_back(&stub, to);
-                break;
-            }
-    for (const auto &[stub, to] : found)
-        if (const auto kept = g_replaced.find(stub->first); kept != g_replaced.end()) set_ram32(stub->first, kept->second);
-    for (const auto &[stub, to] : found) {
-        stub->first = to;
-        set_ram32(to, (kHleOpcode << 26) | stub->second);
-    }
-}
-
 void register_library(const std::string &name, std::uint32_t table) {
     g_libraries[name] = table;
     if (g_trace_modules) std::fprintf(stderr, "[iop] library %s at 0x%08X\n", name.c_str(), table);
@@ -607,10 +582,6 @@ std::uint32_t guest_export(const std::string &name, unsigned ordinal) {
     const auto library = g_libraries.find(name);
     return library == g_libraries.end() ? 0u : ram32(library->second + 20 + ordinal * 4);
 }
-
-void register_hle_library(const std::string &name, std::uint32_t version) { g_hle_versions[name] = version; }
-
-bool library_exists(const std::string &name) { return g_libraries.count(name) || g_hle_versions.count(name); }
 
 const std::map<int, Module> &modules() { return g_modules; }
 
@@ -677,11 +648,9 @@ void boot() {
     g_hle.clear();
     g_hle_ids.clear();
     g_hle_stubs.clear();
-    g_hle_versions.clear();
     g_libraries.clear();
     g_hle_modules.clear();
     g_modules.clear();
-    g_replaced.clear();
     g_switch_count = 0;
     g_current_thread = nullptr;
     g_threads.clear();

@@ -149,7 +149,6 @@ static inline xxh_u64 XXH_readLE64(const void *ptr) {
 constexpr xxh_u32 XXH_PRIME32_1 = 0x9E3779B1U;
 constexpr xxh_u32 XXH_PRIME32_2 = 0x85EBCA77U;
 constexpr xxh_u32 XXH_PRIME32_3 = 0xC2B2AE3DU;
-constexpr xxh_u32 XXH_PRIME32_4 = 0x27D4EB2FU;
 constexpr xxh_u32 XXH_PRIME32_5 = 0x165667B1U;
 
 #define XXH_PRIME64_1  0x9E3779B185EBCA87ULL  /*!< 0b1001111000110111011110011011000110000101111010111100101010000111 */
@@ -1041,9 +1040,6 @@ XXH3_accumulate_##name(xxh_u64* XXH_RESTRICT acc,           \
                  secret + n*XXH_SECRET_CONSUME_RATE);       \
     }                                                       \
 }
-
-
-using xxh_i64 = int64_t;
 
 /*
  * XXH3_accumulate_512 is the tightest loop for long inputs, and it is the most optimized.

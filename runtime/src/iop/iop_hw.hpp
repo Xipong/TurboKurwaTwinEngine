@@ -24,6 +24,4 @@ void dma_progress(unsigned channel, std::uint32_t madr);
 std::uint32_t read(std::uint32_t a, unsigned size);
 void write(std::uint32_t a, std::uint32_t v, unsigned size);
 
-std::uint16_t *spu2_ram();
-
 }

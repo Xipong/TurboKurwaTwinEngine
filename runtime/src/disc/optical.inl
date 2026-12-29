@@ -345,6 +345,5 @@ bool read_boot_elf(std::string &program, std::vector<std::uint8_t> &elf, std::st
 }
 
 std::uint32_t layer1_start() { return g_layer1; }
-std::uint64_t sector_count() { return g_size / kSector; }
 
 }

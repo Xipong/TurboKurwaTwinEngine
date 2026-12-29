@@ -156,9 +156,6 @@ public:
         map(m, [this](V &value) { pod(value); });
     }
 
-    template <typename V, typename F>
-    void string_map(std::map<std::string, V> &m, F each) { map(m, each); }
-
 protected:
     // Writer has no input bound. Reader checks this before any count-driven
     // allocation; the serialized count and payload format remain unchanged.
