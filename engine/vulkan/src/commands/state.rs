@@ -102,6 +102,7 @@ pub(super) struct CommandState {
     graphics: Option<vk::Pipeline>,
     compute: Option<vk::Pipeline>,
     vertices: [Option<(vk::Buffer, u64)>; MAX_VERTEX_BUFFERS as usize],
+    indices: Option<vk::Buffer>,
     material: Option<Arc<RenderPipeline>>,
     descriptors: [DescriptorBindings; 2],
     pub work: At1VkEncodingWorkCounts,
@@ -135,6 +136,7 @@ impl CommandState {
             }
             Compute(pipeline) => changed(&mut self.compute, pipeline.raw),
             Vertex(slot, buffer, offset) => changed(&mut self.vertices[*slot as usize], (*buffer, *offset)),
+            Index(buffer) => changed(&mut self.indices, *buffer),
             Material(pipeline, delta) => {
                 self.work.materialRequests += 1;
                 *delta = MaterialChanges::between(self.material.as_deref(), pipeline);

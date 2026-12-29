@@ -14,7 +14,7 @@ pub(crate) fn aspects(format: vk::Format) -> vk::ImageAspectFlags {
 
 pub(crate) fn unsigned_color(format: vk::Format) -> bool {
     matches!(format, vk::Format::R8_UINT | vk::Format::R16_UINT | vk::Format::R32_UINT |
-        vk::Format::R32G32_UINT | vk::Format::R32G32B32A32_UINT)
+        vk::Format::R8G8B8A8_UINT | vk::Format::R32G32_UINT | vk::Format::R32G32B32A32_UINT)
 }
 
 /// Width, height and byte size of one storage block. Depth/stencil copies select
@@ -33,7 +33,7 @@ pub(crate) fn block_info(format: vk::Format) -> Option<(u32, u32, u32)> {
         }
         vk::Format::R32G32B32A32_SFLOAT | vk::Format::R32G32B32A32_UINT => (1, 1, 16),
         vk::Format::R32_UINT | vk::Format::R32_SFLOAT
-        | vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB
+        | vk::Format::R8G8B8A8_UINT | vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB
         | vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB
         | vk::Format::D24_UNORM_S8_UINT | vk::Format::D32_SFLOAT
         | vk::Format::D32_SFLOAT_S8_UINT => (1, 1, 4),

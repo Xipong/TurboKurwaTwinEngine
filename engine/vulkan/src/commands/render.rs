@@ -73,6 +73,7 @@ pub(super) struct RenderState {
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
     // retain_input pins each buffer in the encoder through GPU completion.
     vertices: [Option<(vk::Buffer, u64)>; MAX_VERTEX_BUFFERS as usize],
+    indices: Option<vk::Buffer>,
     scissor: vk::Rect2D,
     blend: [f32; 4],
     pipeline_dirty: bool,
@@ -273,6 +274,7 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
         pipeline: None,
         sets: std::array::from_fn(|_| None),
         vertices: [None; MAX_VERTEX_BUFFERS as usize],
+        indices: None,
         scissor: render_area,
         blend: [0.; 4],
         pipeline_dirty: true,
@@ -826,6 +828,38 @@ pub unsafe extern "C" fn at1VkRenderPassDrawWithState(
         apply_state(d, e, s, p);
         if !e.failed && s.ready(d, e) {
             e.emit(Command::Draw(v, i, first, instance));
+        }
+    });
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkRenderPassDrawIndexedWithState(
+    h: At1VkRenderPass,
+    p: *const At1VkRenderDrawState,
+    indices: At1VkBuffer,
+    count: u32,
+    first: u32,
+    instance: u32,
+) {
+    with_render(h, |d, e, s| {
+        if indices.is_null() {
+            render_error(d, e, "Missing index buffer");
+            return;
+        }
+        let buffer = ref_handle::<Buffer, _>(indices);
+        if !same_device(d, &buffer.device) || buffer.usage & At1VkBufferUsage_Index == 0
+            || (u64::from(first) + u64::from(count)) * 4 > buffer.size
+        {
+            render_error(d, e, "Invalid index range");
+            return;
+        }
+        apply_state(d, e, s, p);
+        if !e.failed && s.ready(d, e) {
+            if s.indices != Some(buffer.raw) {
+                e.retain_input(buffer);
+                e.emit(Command::Index(buffer.raw));
+                s.indices = Some(buffer.raw);
+            }
+            e.emit(Command::DrawIndexed(count, first, instance));
         }
     });
 }

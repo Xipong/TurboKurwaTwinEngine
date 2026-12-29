@@ -3,11 +3,14 @@
 #include "material_vertex.glsl"
 layout(location=0) in vec3 local_position;
 layout(location=1) in vec2 uv;
-layout(location=2) in vec4 tint;
+layout(location=2) in uvec4 color;
 struct Transform {mat4 object_to_clip; vec4 viewport; vec4 depth;};
 layout(std140,set=2,binding=0) uniform ModelState {
     Transform left, right;
-    vec4 sample_time;
+    vec2 sample_time;
+    vec2 uv_scale;
+    vec2 rgb;
+    vec2 alpha;
 } model;
 
 // Preserve the authored order of operations at both author ticks. In particular,
@@ -37,5 +40,8 @@ void main() {
             else position[i]=position[i]+t*(b[i]-position[i]);
         }
     }
-    emit_vertex(position,uv,tint,uint(gl_InstanceIndex));
+    precise vec2 texcoord=uv*model.uv_scale;
+    precise vec3 tint=vec3(color.rgb)*model.rgb.x+model.rgb.y;
+    precise float opacity=min(1.,float(color.a)*model.alpha.x+model.alpha.y);
+    emit_vertex(position,texcoord,vec4(tint,opacity),uint(gl_InstanceIndex));
 }

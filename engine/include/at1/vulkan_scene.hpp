@@ -48,21 +48,40 @@ struct ParameterBinding {
 };
 
 using SpriteParameters=ParameterBinding;
-// std140 model vertex hook: independently authored endpoints. An adapter
-// publishes only immutable pose parameters; the engine owns projection.
+// A resident mesh retains object space XYZ, unscaled UV and byte colors.
+// A material change does not require baking and uploading new vertices.
+struct ModelVertex {
+    float x,y,z,u,v;
+    std::uint8_t r,g,b,a;
+};
+static_assert(sizeof(ModelVertex)==24 && offsetof(ModelVertex,r)==20);
+
+// Shader inputs at each draw. RGB can exceed one before texture modulation.
+// Coverage saturates at one. Use zero scale and a bias for constant channels.
+struct ModelStyle {
+    float u=1,v=1;
+    float rgb_scale=1.f/255,rgb_bias=0;
+    float alpha_scale=1.f/255,alpha_bias=0;
+    bool operator==(const ModelStyle &) const=default;
+};
+
+// std140 model vertex hook: independently authored pose endpoints.
 struct ModelTransform {
     float matrix[4][4];
     std::array<float,4> viewport,depth;
 };
 struct ModelSample {
     ModelTransform left,right;
-    std::array<float,4> time;
+    std::array<float,2> time;
+    ModelStyle style{};
 };
-static_assert(sizeof(ModelSample)==13*16);
+static_assert(offsetof(ModelSample,style)==12*16+8 && sizeof(ModelSample)==14*16);
 
+// A model page carries both the immutable vertices and their absolute
+// uint32 indices. Draw::first and count select the index range. The page
+// producer must validate indices before publishing a draw.
 struct ModelBinding {
     std::shared_ptr<At1VkBufferImpl> vertices;
-    std::uint64_t offset{};
     ParameterBinding pose;
 };
 

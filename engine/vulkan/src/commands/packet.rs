@@ -15,6 +15,8 @@ pub(super) enum Command {
     Vertex(u32, vk::Buffer, u64),
     Material(Arc<RenderPipeline>, state::MaterialChanges),
     Draw(u32, u32, u32, u32),
+    Index(vk::Buffer),
+    DrawIndexed(u32, u32, u32),
     DrawIndirect(vk::Buffer, u64, u32),
     DrawCount(vk::Buffer, u64, vk::Buffer, u64, u32),
     Dispatch([u32; 3]),
@@ -38,6 +40,8 @@ impl Command {
                 std::slice::from_ref(buffer), std::slice::from_ref(offset)),
             Material(pipeline, changes) => render::record_material(cb, pipeline, *changes),
             Draw(v, i, first, instance) => raw.cmd_draw(cb, *v, *i, *first, *instance),
+            Index(buffer) => raw.cmd_bind_index_buffer(cb, *buffer, 0, vk::IndexType::UINT32),
+            DrawIndexed(n, first, instance) => raw.cmd_draw_indexed(cb, *n, 1, *first, 0, *instance),
             DrawIndirect(b, offset, count) => raw.cmd_draw_indirect(cb, *b, *offset, *count, INDIRECT_STRIDE),
             DrawCount(b, offset, c, count_offset, max) =>
                 raw.cmd_draw_indirect_count(cb, *b, *offset, *c, *count_offset, *max, INDIRECT_STRIDE),
@@ -204,7 +208,7 @@ unsafe fn record_command(op: &Command, raw: &ash::Device, cb: vk::CommandBuffer,
         Command::Compute(pipeline) => {
             detail.bind(cb, vk::PipelineBindPoint::COMPUTE, pipeline.raw, pipeline.profile_label.as_ref()); None
         }
-        Command::Draw(..) | Command::DrawIndirect(..) | Command::DrawCount(..) => {
+        Command::Draw(..) | Command::DrawIndexed(..) | Command::DrawIndirect(..) | Command::DrawCount(..) => {
             detail.draw(cb); None
         }
         Command::Dispatch(..) => detail.dispatch(cb),

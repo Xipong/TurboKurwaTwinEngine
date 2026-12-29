@@ -40,6 +40,26 @@ Cargo dependencies must be available locally for offline builds.
         -DAT1_VULKAN_LIBRARY="$PWD/target/release/libat1_vulkan.a"
     cmake --build build --parallel
 
+### Submit object-space geometry
+
+For an indexed model, publish object-space XYZ, unscaled UV and RGBA bytes
+as `ModelVertex` values. Place absolute 32-bit indices in the same immutable
+buffer with vertex and index usage. `Draw::first` and `Draw::count` select
+indices. `ModelSample` supplies the two poses, interpolation phase and
+material coefficients. The vertex shader projects each point, scales UV,
+applies tint and caps opacity before texture modulation.
+
+[NativeModelStrips](runtime/src/render/gpu/native_model_strips.hpp) accepts
+up to 64 points per batch. Bit i selects the triangle ending at point i.
+Leave a gap for culled faces and the first two points after a restart.
+Flush the writer before submission. A retained draw keeps its page alive
+across rollovers. The caller still owns visibility decisions and any VU
+state that later packets read.
+
+Run `ps2_model_vertex` with a software Vulkan device or add `--gpu` for a
+hardware device. It checks actual pixels after sparse packing, interpolation,
+material changes and page eviction.
+
 ## Integration
 
 When a game exposes a defect, use the [ownership and regression guide](AGENTS.md)

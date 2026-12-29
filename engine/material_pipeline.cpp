@@ -66,13 +66,20 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
         {At1VkTextureFormat_R32Float,offsetof(Vertex,w),3},
     };
     const At1VkVertexBufferLayout vertices{At1VkVertexStepMode_Vertex,sizeof(Vertex),std::size(attributes),attributes};
+    constexpr At1VkVertexAttribute local_attributes[]{
+        {At1VkTextureFormat_RGB32Float,offsetof(ModelVertex,x),0},
+        {At1VkTextureFormat_RG32Float,offsetof(ModelVertex,u),1},
+        {At1VkTextureFormat_RGBA8Uint,offsetof(ModelVertex,r),2},
+    };
+    const At1VkVertexBufferLayout local{At1VkVertexStepMode_Vertex,sizeof(ModelVertex),
+                                        std::size(local_attributes),local_attributes};
     auto desc = At1VkRenderPipelineDescriptor{};
     desc.layout = layout;
     desc.vertex.module = module;
     desc.vertex.entryPoint = name(stream==2 ? "vs_model" : stream==1 ? "vs_sprite" : "vs");
     if (stream!=1) {
         desc.vertex.bufferCount = 1;
-        desc.vertex.buffers = &vertices;
+        desc.vertex.buffers = stream==2 ? &local : &vertices;
     }
     desc.depthStencil = &depth;
     desc.fragment = &fragment;

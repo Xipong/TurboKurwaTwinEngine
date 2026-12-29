@@ -81,8 +81,9 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
             const bool resident=bool(draw.sprite);
             const bool model=bool(draw.model.vertices);
             if(model!=bool(draw.model.pose))return false;
-            if(model && (resident || draw.instances || draw.first || draw.model.offset%sizeof(Vertex) || draw.model.offset/sizeof(Vertex)>UINT32_MAX-draw.count ||
-               !has_vertex_range(draw.model.vertices.get(),draw.model.offset,std::uint64_t(draw.count)*sizeof(Vertex))))return false;
+            if(model && (resident || draw.instances || draw.first>UINT32_MAX-draw.count ||
+               !(at1VkBufferGetUsage(draw.model.vertices.get())&At1VkBufferUsage_Index) ||
+               !has_vertex_range(draw.model.vertices.get(),std::uint64_t(draw.first)*4,std::uint64_t(draw.count)*4)))return false;
             has_draws|=!resident && !model;
             if(resident && (draw.first || draw.count!=6))return false;
             if (!draw.material || !draw.count || draw.count%3 || (!resident && !model && (draw.first>vertex_count ||
@@ -223,21 +224,21 @@ void Painter::record_draws(vulkan_draw_calls::Commands &commands,const Recording
         const auto alpha_test = MaterialPipeline::packed_policy(draw.policy);
         // Validated triangle lists in the same immutable streams. Keep primitive
         // order; never bridge a gap, a clip boundary or a material/snapshot change.
-        const auto first=model ? std::uint32_t(draw.model.offset/sizeof(Vertex)) : draw.first;
+        const auto first=draw.first;
         auto end = first + draw.count;
         while (!resident && i + 1 < ordered_draws.size()) {
             const auto &next = ordered_draws[i + 1];
             if (next.sprite || next.model.vertices!=draw.model.vertices || material_for(next)!=material || next.paint != draw.paint ||
                 next.policy != draw.policy || next.backdrop != draw.backdrop) break;
-            if(model) {
-                if(next.model.offset!=std::uint64_t(end)*sizeof(Vertex) ||
-                   next.model.pose.group!=draw.model.pose.group || next.model.pose.offset!=draw.model.pose.offset)break;
-            } else if(next.first!=end)break;
+            if(next.first!=end)break;
+            if(model && (next.model.pose.group!=draw.model.pose.group ||
+                         next.model.pose.offset!=draw.model.pose.offset))break;
             end += next.count;
             ++i;
         }
         ::at1::vulkan_draw_calls::record();
-        commands.draw(end-first,first,draw.instances ? 0u : alpha_test,draw.instances ? draw.instances : 1);
+        if(model)commands.draw_indexed(draw.model.vertices.get(),end-first,first,alpha_test);
+        else commands.draw(end-first,first,draw.instances ? 0u : alpha_test,draw.instances ? draw.instances : 1);
     }
 }
 
