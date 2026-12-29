@@ -23,20 +23,25 @@ using scene_source::Matrix;
 using scene_source::Vector;
 inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 
+// The camera shader uses the same noncontracted std::lerp sequence.
+// Attributes are independent lanes. In particular -0 to +0 can have a
+// different sign from the first endpoint even when all lanes compare equal.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("fp-contract=off")
+#endif
 inline Vector mix_components(const Vector &a,const Vector &b,float t) noexcept {
-    Vector out;
-    for(unsigned i=0;i<4;++i)out[i]=std::lerp(a[i],b[i],t);
-    return out;
-}
-inline Vector mix(const Vector &a,const Vector &b,float t) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
 #if defined(__SSE2__)
-    // Same rounding as four std::lerps. A line crossing zero uses the
-    // weighted endpoints (its difference could overflow). Other lanes
-    // use a rounded difference and clamp to the destination.
     const auto x=_mm_loadu_ps(a.data()),y=_mm_loadu_ps(b.data());
-    if(t==0 || _mm_movemask_ps(_mm_cmpeq_ps(x,y))==15)return a;
-    if(t==1)return b;
-    if(t>0 && t<1 && _mm_movemask_ps(_mm_cmpord_ps(x,y))==15) {
+    const auto magnitude=_mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+    const auto infinity=_mm_castsi128_ps(_mm_set1_epi32(0x7f800000));
+    const auto finite=[&](auto v){return _mm_cmplt_ps(_mm_and_ps(v,magnitude),infinity);};
+    if(t>0 && t<1 && _mm_movemask_ps(_mm_and_ps(finite(x),finite(y)))==15) {
+        // Weighted endpoints across zero prevent overflow in the difference.
+        // On the same side, round the difference and clamp to the destination.
         const auto zero=_mm_setzero_ps(),weight=_mm_set1_ps(t);
         const auto same=_mm_or_ps(_mm_and_ps(_mm_cmpgt_ps(x,zero),_mm_cmpgt_ps(y,zero)),
                                   _mm_and_ps(_mm_cmplt_ps(x,zero),_mm_cmplt_ps(y,zero)));
@@ -50,20 +55,29 @@ inline Vector mix(const Vector &a,const Vector &b,float t) noexcept {
         _mm_storeu_ps(result.data(),_mm_or_ps(_mm_and_ps(same,clamped),_mm_andnot_ps(same,across)));
         return result;
     }
-#else
+#endif
+    Vector out;
+    for(unsigned i=0;i<4;++i)out[i]=std::lerp(a[i],b[i],t);
+    return out;
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
+inline Vector mix(const Vector &a,const Vector &b,float t) noexcept {
     if(t==0 || a==b)return a;
     if(t==1)return b;
-#endif
     return mix_components(a,b,t);
 }
 inline std::uint32_t mix_tint(std::uint32_t from,std::uint32_t to,float t) noexcept {
     if(from==to || t==0)return from;
     if(t==1)return to;
+    const auto rgba=[](std::uint32_t color) {
+        return Vector{float(color&255),float(color>>8&255),float(color>>16&255),float(color>>24)};
+    };
+    const auto channels=mix_components(rgba(from),rgba(to),t);
     std::uint32_t tint{};
-    for(unsigned shift=0;shift<32;shift+=8) {
-        const auto channel=std::lround(std::lerp(float((from>>shift)&255),float((to>>shift)&255),t));
-        tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
-    }
+    for(unsigned i=0;i<4;++i)
+        tint|=std::uint32_t(std::clamp(std::lround(channels[i]),0l,255l))<<(8*i);
     return tint;
 }
 // A sealed interval owns the sign choice and angular distance. Keep the

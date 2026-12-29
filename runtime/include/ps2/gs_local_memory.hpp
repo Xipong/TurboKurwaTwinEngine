@@ -164,13 +164,16 @@ public:
         }
     }
 
-    // Physical pages of a rectangle starting at (0,0), including row gaps.
-    // High-index formats use the upper bits of a 32-bit page.
-    static std::uint32_t surface_bytes(unsigned psm,unsigned bw,unsigned last_x,unsigned last_y) {
+    struct ByteRange { std::uint32_t offset,bytes; };
+    // High-index formats use the upper bits of a 32-bit page. Calculate
+    // both endpoints before wrapping, so an atlas crop can start past 4 MiB.
+    static ByteRange surface_range(unsigned psm,unsigned bp,unsigned bw,unsigned x0,unsigned y0,unsigned x1,unsigned y1) {
         const auto pw=psm==PSMT4 || psm==PSMT8 ? 128u : 64u;
         const auto ph=psm==PSMT4 ? 128u :
             psm==PSMT8 || psm==PSMCT16 || psm==PSMCT16S || psm==PSMZ16 || psm==PSMZ16S ? 64u : 32u;
-        return std::min(kMemorySize,page_address(0,bw,last_x,last_y,pw,ph)+kPageBytes);
+        const auto first=page_address(bp,bw,x0,y0,pw,ph);
+        const auto last=page_address(bp,bw,x1,y1,pw,ph);
+        return {wrap(first),std::min(kMemorySize,last-first+kPageBytes)};
     }
 
     static void initialize() {

@@ -13,7 +13,36 @@ static Camera camera(std::int64_t time,unsigned sample,float x) {
     return value;
 }
 
+static void camera_projectors() {
+    CameraProjectors cache;
+    auto view=camera(10,1,2);
+    auto model=view.projection;
+    model[1][0]=.25f;
+    using Bits=std::array<std::uint32_t,16>;
+    for(unsigned pass=0;pass<3;++pass) {
+        if(pass==1)view.view[3][0]=1.25f;
+        if(pass==2)view.projection[0][0]=1.5f;
+        cache.select(view);
+        const auto combined=ps2::scene_camera::multiply(view.projection,view.view);
+        for(unsigned i:{0u,1u,2u,3u,1u,4u,5u,0u}) {
+            model[3][1]=float(i);
+            const auto &value=cache.project(model);
+            check(std::bit_cast<Bits>(value)==std::bit_cast<Bits>(ps2::scene_camera::multiply(combined,model)));
+            check(&value==&cache.project(model));
+        }
+        const auto *held=&cache.project(model);
+        auto alternate=model;
+        alternate[0][1]=-0.f;
+        check(&cache.project(alternate)!=held);
+    }
+    cache.reset();
+    cache.select(view);
+    check(cache.project(model)==ps2::scene_camera::multiply(
+        ps2::scene_camera::multiply(view.projection,view.view),model));
+}
+
 int main() {
+    camera_projectors();
     using Timeline=CameraTimeline<CameraTimelineObserver,20>;
     Timeline::Owner owner;
     check(!owner.seal(5).curve);

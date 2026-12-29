@@ -27,6 +27,16 @@ struct LocalTexture {
 
     LocalTexture(ImageBinding b,std::uint64_t alpha,std::uint64_t m1,std::uint64_t m2,unsigned last)
         : binding(b),texa(alpha) {
+        // TFX is applied by the draw. CBP and CLD select a palette upload,
+        // whose latched bytes are checked separately at draw time.
+        constexpr auto address_and_tcc=(1ull<<35)-1;
+        constexpr auto palette_layout=0x3ffull<<51; // CPSM, CSM, CSA
+        binding.tex0&=address_and_tcc|(gs::is_indexed(format())?palette_layout:0);
+        const auto alpha_format=gs::is_indexed(format()) ? cpsm() : format();
+        if(alpha_format==gs::PSMCT32 || (gs::is_indexed(format()) && alpha_format==gs::PSMCT24))texa=0;
+        else texa&=0xff000080ffull; // TA0, AEM, TA1
+        const auto region=[](bool active,unsigned shift) {return active ? 0xfffffull<<shift : 0ull;};
+        binding.clamp&=15ull|region(b.clamp&2,4)|region(b.clamp&8,24);
         top=std::min({last,6u,std::max(tw(),th())});
         const auto mask=[](unsigned count) {return (1ull<<(20*count))-1;};
         bases1=m1&mask(std::min(top,3u));
@@ -54,7 +64,6 @@ struct LocalTexture {
     struct Level {
         unsigned base,stride;
         Axis u,v;
-        unsigned offset() const { return base*256; }
         unsigned count() const { return u.size*v.size; }
     };
     Level level(unsigned i) const {
@@ -141,6 +150,7 @@ class LocalTextureCache {
     Recency recency;
     std::size_t retained{};
     TextureChecks checks;
+    gs::LocalMemory *bank;
     bool verify;
 
     void forget_oldest() {
@@ -176,30 +186,30 @@ class LocalTextureCache {
             const auto l=t.level(i);
             // Axis sizes are powers of two. The last coordinate sets all
             // available bits for region repeat, even if the mask is sparse.
-            const auto size=gs::LocalMemory::surface_bytes(t.format(),l.stride,
-                l.u.address(l.u.size-1),l.v.address(l.v.size-1));
-            rev.levels[i]={l.offset(),bytes,size};
-            bytes+=size;
+            const auto span=gs::LocalMemory::surface_range(t.format(),l.base,l.stride,
+                l.u.address(0),l.v.address(0),l.u.address(l.u.size-1),l.v.address(l.v.size-1));
+            rev.levels[i]={span.offset,bytes,span.bytes};
+            bytes+=span.bytes;
         }
-        rev.source.resize(bytes);
+        rev.source.reserve(bytes);
         for(unsigned i=0;i<=t.top;++i) {
             const auto &l=rev.levels[i];
             const auto head=std::min(l.bytes,gs::kMemorySize-l.offset);
-            auto dst=rev.source.data()+l.begin;
-            std::memcpy(dst,memory.data()+l.offset,head);
-            if(head<l.bytes)std::memcpy(dst+head,memory.data(),l.bytes-head);
+            const auto src=memory.data()+l.offset;
+            rev.source.insert(rev.source.end(),src,src+head);
+            if(head<l.bytes)rev.source.insert(rev.source.end(),memory.data(),memory.data()+(l.bytes-head));
         }
     }
 public:
-    explicit LocalTextureCache(bool validate=false):verify(validate) {}
+    explicit LocalTextureCache(gs::LocalMemory &memory,bool validate=false):bank(&memory),verify(validate) {}
     // A renderer reset replaces the whole cache. Move both containers
     // together so a revision's iterator keeps naming the same list node.
     LocalTextureCache(LocalTextureCache &&)=default;
     LocalTextureCache &operator=(LocalTextureCache &&)=default;
     const TextureChecks &stats() const { return checks; }
 
-    Handle acquire(const LocalTexture &t,gs::LocalMemory &memory,
-                   std::span<const std::uint32_t,512> clut,unsigned epoch,auto select) {
+    Handle acquire(const LocalTexture &t,std::span<const std::uint32_t,512> clut,unsigned epoch,auto select) {
+        auto &memory=*bank;
         // CLUT updates are latched independently of VRAM. CSM2 can wrap
         // through entry zero, including when a 256-entry bank starts late.
         const auto n=gs::palette_entries(t.format()),first=t.palette_start();
@@ -259,8 +269,12 @@ inline void read_scanout(const gs::LocalMemory &memory,unsigned format,unsigned 
                          unsigned w,unsigned h,std::span<std::uint32_t> out,unsigned pitch) {
     if(w>pitch || std::uint64_t(pitch)*h>out.size())throw std::invalid_argument("Invalid GS scanout extent");
     gs::LocalMemory::visit_format(format,[&]<gs::Psm psm,unsigned> {
-        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
-            out[y*pitch+x]=memory.read_pixel(psm,base,stride,x,y)|0xff000000;
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const auto pixel=memory.read_pixel(psm,base,stride,x,y);
+            if constexpr(psm==gs::PSMCT16 || psm==gs::PSMCT16S)
+                out[y*pitch+x]=hw::native_image::expand16(pixel,255,255,false);
+            else out[y*pitch+x]=pixel|0xff000000;
+        }
     });
 }
 } // namespace ps2::renderer::gpu::material

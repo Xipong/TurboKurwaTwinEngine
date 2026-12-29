@@ -1,6 +1,9 @@
 #include "ps2/effect_projection.hpp"
 #include "render/gpu/raster_projection.hpp"
 
+#include <bit>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -15,7 +18,87 @@ static void need(bool ok,const char *reason) {
     }
 }
 
+// Independent integer oracle for the rounded binary64 path in quantize_effect_clip.
+// Reconstruct the binary64 reciprocal of a positive normal binary32
+// denominator. The 77-bit numerator 2^76 is divided in two 64-bit steps.
+// Each projected coordinate then shares this exact 53-bit significand.
+static std::uint64_t reciprocal_significand(std::uint32_t mantissa) noexcept {
+    constexpr auto numerator=1ull<<52;
+    const auto tail=(numerator%mantissa)<<24;
+    auto q=((numerator/mantissa)<<24)+tail/mantissa;
+    const auto rem=tail%mantissa;
+    if(rem*2>mantissa || (rem*2==mantissa && (q&1)))++q;
+    return q;
+}
+
+// Exact truncation of the original rounded binary64 reciprocal/product of
+// two normal binary32 operands, including nonintegral values adjacent to
+// a large integer. Multiplication forms a 77-bit product in two limbs,
+// rounds its significand ties-to-even, and applies the binary exponent.
+// Keep the high bits to check overflows of the signed depth domain.
+static std::uint64_t reference_ratio(float x,float w,unsigned fraction) noexcept {
+    const auto a=std::bit_cast<std::uint32_t>(std::abs(x));
+    const auto b=std::bit_cast<std::uint32_t>(w);
+    if(!a)return 0;
+    const auto mx=(a&0x7fffffu)|0x800000u,mw=(b&0x7fffffu)|0x800000u;
+    const auto scale=int(a>>23)-int(b>>23)+int(fraction);
+    if(mw==0x800000u) {
+        const auto shift=scale-23;
+        if(shift<=-32)return 0;
+        return shift<0 ? mx>>(-shift) : std::uint64_t(mx)<<shift;
+    }
+    const auto r=reciprocal_significand(mw);
+    const std::uint64_t bottom=(r&0xffffffffull)*mx,top=(r>>32)*mx;
+    const std::uint64_t low=bottom+(top<<32),high=(top>>32)+std::uint64_t(low<bottom);
+    const unsigned drop=high>=4096 ? 24u : 23u;
+    auto sig=(low>>drop)|(high<<(64-drop));
+    const auto rem=low&((1ull<<drop)-1),half=1ull<<(drop-1);
+    if(rem>half || (rem==half && (sig&1)))++sig;
+    const auto shift=scale-76+int(drop);
+    if(shift<=-64)return 0;
+    return shift<0 ? sig>>(-shift) : sig<<shift;
+}
+
+static void effect_ratios() {
+    using ps2::screen_source::quantize_effect_clip;
+    // Multiplying by the rounded reciprocal can land just below an integer.
+    const auto boundary=quantize_effect_clip({49,49,49,49},false);
+    need(boundary.valid && boundary.x==15 && boundary.y==15 && boundary.z==0,"rounded reciprocal at one");
+    const auto check=[](float x,float w,unsigned shift) {
+        const auto code=reference_ratio(x,w,shift);
+        const auto depth=quantize_effect_clip({0,0,x,w},shift==4);
+        need(depth.valid==(code<=INT32_MAX) && (!depth.valid || depth.z==code),"signed depth ratio");
+        if(shift==4) {
+            const auto xy=quantize_effect_clip({x,x,0,w},false);
+            need(xy.valid==(code<=65535) && (!xy.valid || (xy.x==code && xy.y==code)),"12.4 XY ratio");
+        }
+    };
+    for(unsigned w=1;w<2048;++w)for(unsigned n:{1u,2u,3u,7u,17u,100u,255u,512u,1023u,65535u})
+        for(unsigned shift:{0u,4u})check(std::ldexp(float(w*n),-int(shift)),float(w),shift);
+    std::uint32_t random=0x9e3779b9u;
+    const auto next=[&] {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
+    for(unsigned i=0;i<200000;++i) {
+        const auto w=std::ldexp(std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu)),int(next()%61)-30);
+        const auto x=std::ldexp(std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu)),int(next()%80)-50+std::ilogb(w));
+        for(unsigned shift:{0u,4u})check(x,w,shift);
+    }
+}
+
+static void invariant_depth() {
+    using namespace ps2::screen_source;
+    EffectProjectionProgram program;
+    for(bool fixed4:{false,true})for(float z:{1.5f,-1.5f,0x1p28f}) {
+        const Vector point{2,3,z,1};
+        program.prepare(0,identity_matrix,point,point,fixed4);
+        need(program.prepared(0),"constant projection was not prepared");
+        for(bool mode:{fixed4,!fixed4,fixed4})
+            need(program.project(0,point,mode)==quantize_effect_clip(point,mode),"cached depth mode");
+    }
+}
+
 int main() {
+    effect_ratios();
+    invariant_depth();
     RigidTriangleChart cache;
     auto camera=identity_matrix,local=identity_matrix;
     camera[0][0]=1.f+0x1p-23f;

@@ -2,13 +2,47 @@
 #include "ps2/published_lease.hpp"
 #include "ps2/visual_interpolation.hpp"
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace ps2::visual_state {
 
 enum class SceneHistory { visual, authored };
+
+// Camera projection and model products are pure functions of their matrix
+// bits. Many native effects (and the vertices of a strip) share these values.
+// A small bounded cache avoids multiplying the same matrices per primitive.
+class CameraProjectors {
+    using Bits=std::array<std::uint32_t,16>;
+    static Bits bits(const Matrix &m) noexcept {return std::bit_cast<Bits>(m);}
+    struct Model {Bits key;Matrix product;};
+    std::optional<Bits> view_,projection_;
+    Matrix camera_{};
+    std::array<Model,4> models_{};
+    unsigned count_{},next_{};
+public:
+    void reset() noexcept {view_.reset();projection_.reset();count_=next_=0;}
+    void select(const Camera &camera) noexcept {
+        const auto v=bits(camera.view),p=bits(camera.projection);
+        if(view_==v && projection_==p)return;
+        view_=v;projection_=p;
+        camera_=scene_camera::multiply(camera.projection,camera.view);
+        count_=next_=0;
+    }
+    const Matrix &project(const Matrix &model) noexcept {
+        const auto key=bits(model);
+        for(unsigned i=0;i<count_;++i)if(models_[i].key==key)return models_[i].product;
+        const auto at=next_;
+        models_[at]={key,scene_camera::multiply(camera_,model)};
+        if(count_<models_.size())++count_;
+        next_=(next_+1)%models_.size();
+        return models_[at].product;
+    }
+};
 
 struct CameraTimelineObserver : NoCameraTrace {
     static void published(const auto &,const Camera &,std::uint64_t) noexcept {}

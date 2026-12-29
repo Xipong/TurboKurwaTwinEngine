@@ -16,10 +16,10 @@ int main() {
     const auto layout=[](std::uint64_t t,std::uint64_t clamp=0,std::uint64_t texa=0) {
         return LocalTexture{{t,clamp,TextureFilter::nearest,false},texa,0,0,0};
     };
-    LocalTextureCache<int> cache(true);
+    LocalTextureCache<int> cache(memory,true);
     int selected=0;
     const auto get=[&](const LocalTexture &t,unsigned epoch=1) {
-        return cache.acquire(t,memory,palette,epoch,[&](const auto &,auto) { return ++selected; });
+        return cache.acquire(t,palette,epoch,[&](const auto &,auto) { return ++selected; });
     };
     std::vector<std::uint32_t> pixels;
     const auto decode=[&](const LocalTexture &t) {
@@ -84,8 +84,51 @@ int main() {
         assert(pixels[10]==0);
         std::array<std::uint32_t,20> view{};
         read_scanout(memory,psm,2000,1,4,4,view,5);
-        assert(view[11]==(0xff000000|memory.read_pixel(psm,2000,1,1,2)) && view[14]==0);
+        assert(view[11]==(psm==PSMCT16 || psm==PSMCT16S ? 0xff102030u : 0xff112233u));
+        assert(view[12]==0xff000000 && view[14]==0);
+        if(psm==PSMCT16 || psm==PSMCT16S) {
+            memory.write_pixel(psm,2000,1,0,0,0x001f);
+            memory.write_pixel(psm,2000,1,1,0,0x83e0);
+            memory.write_pixel(psm,2000,1,2,0,0x7c00);
+            read_scanout(memory,psm,2000,1,3,1,view,3);
+            assert(view[0]==0xff0000f8 && view[1]==0xff00f800 && view[2]==0xfff80000);
+        }
     }
+    // Discard draw-only fields and unused clamp values. A changed TCC or
+    // relevant alpha value must still select a new upload.
+    const auto color=texture(PSMCT32,3400);
+    const auto slot=get(layout(color));
+    assert(get(layout(color|(7ull<<35)|(31ull<<55),0x1ffull<<14,0xff))==slot);
+    assert(get(layout(color^(1ull<<34)))!=slot);
+    const auto indexed16=texture(PSMT4,3410)|(2ull<<51);
+    const auto narrow=get(layout(indexed16,0,0x42));
+    assert(get(layout(indexed16|(7ull<<61)|(31ull<<37),0,0x42))==narrow);
+    assert(get(layout(indexed16,0,0x43))!=narrow);
+
+    // High atlas crop starts beyond the physical wrap, then fits one page.
+    const auto chart=layout(texture(PSMCT32,16383,6,9),8|(384ull<<24)|(415ull<<34));
+    const auto crop=get(chart);
+    assert(crop->source.size()==8192);
+    memory.write_pixel(PSMCT32,16383,1,1,1,0);
+    assert(get(chart)==crop);
+    memory.write_pixel(PSMCT32,16383,1,1,384,0x80112233u);
+    assert(decode(chart)!=crop && pixels[1]==0xff112233);
+
+    // A six-level chain crosses MIPTBP registers. Mip 4 shares the physical
+    // page of mip 3, at a distinct block, and still owns a separate offset.
+    const auto chain_base=layout(texture(PSMCT32,5000,6,6));
+    const auto m1=6000ull|(7000ull<<20)|(8000ull<<40);
+    const auto m2=8001ull|(9000ull<<20)|(10000ull<<40);
+    const LocalTexture deep{chain_base.binding,0,m1,m2,6};
+    const auto all=get(deep);
+    const LocalTexture short_chain{chain_base.binding,0,m1,m2,4};
+    const auto four=get(short_chain);
+    assert(four==get({chain_base.binding,0,m1,m2^(1ull<<20),4}));
+    assert(four!=get({chain_base.binding,0,m1,m2+1,4}));
+    assert(all!=get({chain_base.binding,0,m1,m2^(1ull<<40),6}));
+    memory.write_pixel(PSMCT32,8001,0,0,0,0x80000007);
+    assert(decode(deep)!=all && pixels[4096+1024+256+64]==0xff000007);
+    assert(pixels.size()==4096+1024+256+64+16+4+1);
     const auto last=get(base);
     cache.advance(3);
     assert(get(base,4)==last);
@@ -95,6 +138,6 @@ int main() {
     LocalTextureCache<int> restored(std::move(cache));
     cache=std::move(restored);
     assert(get(base,9)==fresh);
-    cache=LocalTextureCache<int>{};
+    cache=LocalTextureCache<int>{memory};
     assert(get(base,10)!=fresh && fresh->source.size()==16384);
 }
