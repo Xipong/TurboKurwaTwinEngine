@@ -5,13 +5,12 @@
 #define AT1_RIGID_MODEL_TRIANGLES true
 #define MODEL_VERTEX true
 #include "world_vertex.glsl"
-layout(location=0) in uint source_index;
 layout(std140,set=0,binding=2) uniform PoseUniform { WorldView world_view_uniform; };
 void main() {
     world_setup_base=0u;
     world_view=world_view_uniform;
     uint vertex=uint(gl_VertexIndex);
-    RasterVertex value=world_vertex_output(WorldIndex(source_index),0u,vertex,true);
+    RasterVertex value=world_vertex_output(0u,vertex,true);
     value.field_index=vertex/3u;
     emit_raster_vertex(value);
 }

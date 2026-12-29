@@ -67,6 +67,10 @@ public:
         state_.blend={value,value,value,value};
         constant_set_=true;state_.setBlend=true;
     }
+    void draw_indexed(At1VkBuffer indices,std::uint32_t count,std::uint32_t first,std::uint32_t instance) {
+        at1VkRenderPassDrawIndexedWithState(pass_,&state_,indices,count,first,instance);
+        applied();
+    }
     void draw(std::uint32_t count,std::uint32_t first,std::uint32_t instance=0,std::uint32_t instances=1) {
         at1VkRenderPassDrawWithState(pass_,&state_,count,instances,first,instance);
         applied();

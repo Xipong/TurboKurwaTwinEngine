@@ -48,7 +48,6 @@ float interlock_depth_bound(uint maximum) {
 vec4 unpack_source_color(uint c) {
     return vec4(uvec4(c&255u,(c>>8u)&255u,(c>>16u)&255u,c>>24u));
 }
-struct WorldIndex { uint source; };
 struct WorldVertexResult { vec4 clip; vec3 stq; vec4 color; float fog; };
 
 vec4 particle_clip(vec4 local) {
@@ -98,7 +97,7 @@ vec4 world_clip(vec4 local) {
 vec4 world_unskinned_clip(uint index) {
     precise vec4 local=world_local_vec4(index*4u);
     if(world_has_model()) {
-        return model_product(world_rigid_chart,vec4(local.xyz,1.0));
+        return native_model_position(world_rigid_chart,local.xyz);
     }
     return world_clip(local);
 }
@@ -238,33 +237,25 @@ float field_depth_delta(float clip_z,float inverse_w,uint vertex_z,uint origin,
     return float(int(vertex_z)-int(origin));
 }
 
-bool world_model_inside(vec2 screen, float w) {
-    precise vec3 test=vec3((screen-vec2(2048.0))*world_model.clip.xy,world_model.clip.z-w);
-    precise vec3 limit=vec3(abs(world_model.clip.w));
-    return all(lessThanEqual(abs(test),limit));
-}
-
 bool projected_model_visible(uint flags,uint program,vec3 w,vec2 p,vec2 q,vec2 r) {
-    uint kind=flags&7u;
-    if(!world_model_inside(p,w.x) || !world_model_inside(q,w.y) || !world_model_inside(r,w.z)) {return false;}
-    if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
-        precise float area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
-        if((flags&256u)!=0u) {area=-area;}
-        if(area<0.0) {return false;}
-    }
-    return true;
+    bool cull=(flags&7u)>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u);
+    return model_triangle_visible(world_model.clip,vec3(p.x,q.x,r.x),vec3(p.y,q.y,r.y),w,cull,(flags&256u)!=0u);
 }
 
 // The native mesh carries source vertices in authored order. Their topology
 // determines the provoking vertex and strip winding in every material pass.
+uvec3 world_triangle_indices(uint topology,uint ordinal) {
+    uint first=topology==3u ? ordinal*3u : ordinal;
+    return uvec3(topology==5u ? 0u : first,first+1u,first+2u);
+}
+
 uvec3 world_primitive_indices(uint topology,uint ordinal) {
     if(topology==0u) return uvec3(ordinal);
     if(topology==1u || topology==2u || topology==6u) {
         uint first=topology==2u ? ordinal : ordinal*2u;
         return uvec3(first,first+1u,first+1u);
     }
-    uint first=topology==3u ? ordinal*3u : ordinal;
-    return uvec3(topology==5u ? 0u : first,first+1u,first+2u);
+    return world_triangle_indices(topology,ordinal);
 }
 
 uint world_mesh_metadata() {
@@ -408,12 +399,6 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
 
 // HiP triangle lists, strips and fans use the immutable WorldMeshPack order.
 // The pose carries that topology alongside its existing geometry flags.
-vec3 unlit_triangle_row(mat4 chart,uint row,vec3 x,vec3 y,vec3 z) {
-    precise vec3 sum=x*chart[0][row];
-    sum=sum+y*chart[1][row];
-    sum=sum+z*chart[2][row];
-    return sum+vec3(chart[3][row]);
-}
 RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bool compact) {
     uint triangle=vertex/3u,corner=vertex%3u;
     uint mesh_flags=uint(world_view.xy_kind.z);
@@ -421,30 +406,23 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
         triangle=world_local_word(world_mesh_metadata()+triangle);
     }
     uint topology=(mesh_flags>>5u)&7u;
-    uint base=topology==3u ? triangle*3u : triangle;
-    uvec3 indices=uvec3(topology==5u ? 0u : base,base+1u,base+2u);
+    uvec3 indices=world_triangle_indices(topology,triangle);
     uint source_index=indices[corner];
     precise mat4 chart=world_unlit_chart(world_model.camera);
     vec3 a=world_local_vec4(indices.x*4u).xyz;
     vec3 b=world_local_vec4(indices.y*4u).xyz;
     vec3 c=world_local_vec4(indices.z*4u).xyz;
-    precise vec3 x=vec3(a.x,b.x,c.x),y=vec3(a.y,b.y,c.y),z_input=vec3(a.z,b.z,c.z);
-    precise vec3 w=unlit_triangle_row(chart,3u,x,y,z_input);
-    precise vec3 inverse=vec3(model_reciprocal(w.x),model_reciprocal(w.y),model_reciprocal(w.z));
-    precise vec3 sx=unlit_triangle_row(chart,0u,x,y,z_input)*inverse;
-    precise vec3 sy=unlit_triangle_row(chart,1u,x,y,z_input)*inverse;
+    ModelTriangle tri=project_model_triangle(chart,a,b,c);
     uint program=world_model.info.x;
-    uint primitive_flags=topology | (topology==4u ? (triangle&1u)<<8u : 0u);
-    if(!projected_model_visible(primitive_flags,program,w,vec2(sx.x,sy.x),vec2(sx.y,sy.y),vec2(sx.z,sy.z))) {
+    bool odd=topology==4u && (triangle&1u)!=0u;
+    if(!model_triangle_visible(world_model.clip,tri.x,tri.y,tri.w,program==6u || program==9u,odd)) {
         RasterVertex rejected=empty_raster_vertex();
         rejected.pos=vec4(-2.0,-2.0,-1.0,1.0);
         return rejected;
     }
-    uvec2 fixed_xy=uvec2(model_fixed(sx[corner],4u),model_fixed(sy[corner],4u))&uvec2(65535u);
+    uvec2 fixed_xy=uvec2(model_fixed(tri.x[corner],4u),model_fixed(tri.y[corner],4u))&uvec2(65535u);
     precise vec2 logical=(vec2(fixed_xy)-world_view.xy_kind.xy)/16.0;
-    // The visibility test needs only XY/W. Project depth only for accepted
-    // triangles, preserving the original per-corner product and rounding.
-    precise vec3 depth=unlit_triangle_row(chart,2u,x,y,z_input)*inverse;
+    precise vec3 depth=tri.z;
     uvec3 codes=(uvec3(model_fixed(max(depth.x,0.0),4u),model_fixed(max(depth.y,0.0),4u),
         model_fixed(max(depth.z,0.0),4u))>>4u)&16777215u;
     uint origin=codes.x,z=codes[corner];
@@ -456,7 +434,7 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     if(program==9u || program==10u) color=color*world_model.color;
     precise vec3 stq=world_local_vec4(count*12u+source_index*4u).xyz;
     if(program==7u || program==10u) stq.xy=stq.xy+world_model_uv_offset();
-    stq=stq*inverse[corner];
+    stq=stq*tri.inverse[corner];
     VIn pose=empty_input();
     pose.pos=world_aperture(logical);
     pose.col=(model_color(color)*255.0)*world_view.tint;
@@ -464,7 +442,10 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     pose.z=float(int(z)-int(origin));
     pose.fog=255.0*world_view.parameters.x;
     pose.si=(setups[setup+25u]&1048576u)!=0u?MATERIAL_AF:0u;
-    if((flags&(F_ATE|1u))==(F_ATE|1u) && (setups[setup+7u]&7u)>1u) {
+    // A single mesh alpha stays uniform through both the sampled model
+    // gain and the draw tint. No other corner needs to be fetched then.
+    if((mesh_flags&WORLD_CONSTANT_MODEL_ALPHA_BIT)==0u &&
+       (flags&(F_ATE|1u))==(F_ATE|1u) && (setups[setup+7u]&7u)>1u) {
         precise float av=world_vertex_alpha(indices.x);
         precise float bv=world_vertex_alpha(indices.y);
         precise float cv=world_vertex_alpha(indices.z);
@@ -507,7 +488,9 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     return result;
 }
 
-RasterVertex panorama_vertex(uint index,uint instance,bool conservative_depth) {
+RasterVertex panorama_vertex(uint vertex,uint instance,bool conservative_depth) {
+    // A projected panel is always a four-point fan (012, 023).
+    uint index=world_triangle_indices(5u,vertex/3u)[vertex%3u];
     precise vec4 corner=world_view.billboard[index];
     precise vec2 xy=corner.xy;
     if(instance!=0u) {
@@ -530,7 +513,13 @@ RasterVertex panorama_vertex(uint index,uint instance,bool conservative_depth) {
     return result;
 }
 
-RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index, bool conservative_depth) {
+// Both triangles of a point, line or rectangle share the same four corners.
+uint world_quad_corner(uint vertex) {
+    const uint corners[6]=uint[6](0u,1u,2u,1u,3u,2u);
+    return corners[vertex%6u];
+}
+
+RasterVertex world_vertex_output(uint instance, uint vertex_index, bool conservative_depth) {
     // All exact World depth exports are at most 0xffffff / 2^24.
     // The full-range bound is also valid for clipped/sloped/discrete geometry.
     // Keep Z proportional to W across homogeneous clipping; rejected
@@ -544,11 +533,11 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     return floor_vertex(vertex_index,default_z);
 #endif
 #ifdef AT1_FIELD_PANORAMA_ONLY
-    return panorama_vertex(v.source,instance,conservative_depth);
+    return panorama_vertex(vertex_index,instance,conservative_depth);
 #endif
 #ifndef MODEL_VERTEX
     if(!AT1_SIMPLE_FIELD_SURFACE && !PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
-        return panorama_vertex(v.source,instance,conservative_depth);
+        return panorama_vertex(vertex_index,instance,conservative_depth);
     }
 #endif
     if(!AT1_SIMPLE_FIELD_SURFACE && !AT1_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
@@ -556,7 +545,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
         world_rigid_chart=model_compose(world_model.camera,world_view.model);
     if (!UNLIT_MODEL && !QMAP_BILLBOARD && !world_is_particle() && (!world_has_model() || instance!=0u))
         prepare_field_chart();
-    // Each topology stream starts at local vertex zero for every mesh.
+    // gl_VertexIndex includes firstVertex for subranges of the original mesh.
     bool discrete=!AT1_SIMPLE_FIELD_SURFACE && !AT1_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     bool rectangle=!AT1_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
     uint ordinal=vertex_index/((rectangle || discrete)?6u:3u);
@@ -564,7 +553,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     uvec3 indices=world_primitive_indices(topology,ordinal);
     uint first_index=indices.x,second_index=indices.y,third_index=indices.z;
     uint flags=topology|(topology==4u ? (ordinal&1u)<<8u : 0u);
-    uint source_index=(discrete?first_index:(rectangle?second_index:v.source));
+    uint source_index=discrete ? first_index : rectangle ? second_index : indices[vertex_index%3u];
     bool flat_triangle=!rectangle && !discrete && !world_uniform_rgba() && (setups[world_setup_base]&1u)==0u;
     // Field and unlit colors use only their own attribute. Fetch the
     // provoking color with the primary vertex, without running its UV,
@@ -584,7 +573,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
         if (which==0u) source=result;
         else other=result;
     }
-    if(discrete) {return world_discrete_vertex(v.source,flags,third_index,default_z,source,other);}
+    if(discrete) {return world_discrete_vertex(world_quad_corner(vertex_index),flags,third_index,default_z,source,other);}
     precise vec4 first=source.clip;precise vec4 second=source.clip;precise vec4 third=source.clip;
     bool modeled=world_has_model();
     bool particle=world_is_particle();
@@ -601,7 +590,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     if(rectangle) {
         WorldVertexResult a=other;
         first=a.clip;
-        uvec2 corner=uvec2(v.source)&uvec2(1u,2u);
+        uvec2 corner=uvec2(world_quad_corner(vertex_index))&uvec2(1u,2u);
         xy=mix(world_xy(first),xy,notEqual(corner,uvec2(0u)));
         if((setups[world_setup_base]&16u)!=0u) {
             precise vec2 ua=a.stq.xy/16.0;precise vec2 ub=source.stq.xy/16.0;

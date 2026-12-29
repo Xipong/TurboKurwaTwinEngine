@@ -124,7 +124,7 @@ struct At1VkLimits {
 enum At1VkTextureFormat : uint32_t {
     At1VkTextureFormat_Undefined = 0,
     At1VkTextureFormat_R8Unorm = 9, At1VkTextureFormat_R8Uint = 13, At1VkTextureFormat_RG8Unorm = 16,
-    At1VkTextureFormat_RGBA8Unorm = 37, At1VkTextureFormat_RGBA8UnormSrgb = 43,
+    At1VkTextureFormat_RGBA8Unorm = 37, At1VkTextureFormat_RGBA8Uint = 41, At1VkTextureFormat_RGBA8UnormSrgb = 43,
     At1VkTextureFormat_BGRA8Unorm = 44, At1VkTextureFormat_BGRA8UnormSrgb = 50,
     At1VkTextureFormat_R16Uint = 74, At1VkTextureFormat_R16Float = 76, At1VkTextureFormat_RGBA16Float = 97,
     At1VkTextureFormat_R32Uint = 98, At1VkTextureFormat_R32Float = 100,
@@ -656,6 +656,9 @@ At1VkBool at1VkUploadRgba8MipChain(At1VkDevice device, At1VkTexture texture, uin
 void at1VkRenderPassDraw(At1VkRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 /* Apply the pending state and record this draw under the same encoder lease. */
 void at1VkRenderPassDrawWithState(At1VkRenderPass pass, At1VkRenderDrawState const * state, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
+/* Absolute uint32_t indices. The producer validates each referenced vertex
+ * when publishing its immutable stream. firstIndex is in elements. */
+void at1VkRenderPassDrawIndexedWithState(At1VkRenderPass pass, At1VkRenderDrawState const * state, At1VkBuffer indices, uint32_t indexCount, uint32_t firstIndex, uint32_t firstInstance);
 /* Trusted GPU-generated non-indexed arguments: four uint32_t words per draw.
  * All arguments must reference the bound streams. A nonzero firstInstance
  * requires IndirectFirstInstance. Count draws require MultiDrawIndirectCount.

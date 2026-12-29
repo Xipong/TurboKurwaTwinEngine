@@ -1,5 +1,6 @@
 #ifndef AT1_WORLD_POSE_GLSL
 #define AT1_WORLD_POSE_GLSL
+#include "native_model.glsl"
 // Native host pose ABI. Preserve the source matrix multiply/add ordering
 // and packed integer rounding, including signed zero and denormal handling.
 struct WorldView {
@@ -23,6 +24,7 @@ struct WorldCamera {
 WorldView world_view;
 WorldCamera world_camera;
 const uint WORLD_PACKED_CHART_BIT=512u;
+const uint WORLD_CONSTANT_MODEL_ALPHA_BIT=8192u;
 const uint WORLD_MODEL_AXES_BIT=1024u;
 const uint WORLD_MODEL_IDENTITY_BIT=2048u;
 const uint WORLD_BILLBOARD_AXES_BIT=4096u;
@@ -102,6 +104,36 @@ mat4 world_field_projection() {
 float model_reciprocal(float value) {
     if(value==0.0) {return uintBitsToFloat(0x7f7fffffu|(floatBitsToUint(value)&0x80000000u));}
     return 1.0/value;
+}
+
+// Retain the three authored corners until clipping, facing and the shared
+// depth origin have been resolved. A strip restart cannot change parity.
+struct ModelTriangle {
+    vec3 x,y,z,w,inverse;
+};
+ModelTriangle project_model_triangle(mat4 chart, vec3 a, vec3 b, vec3 c) {
+    precise vec4 p=native_model_position(chart,a);
+    precise vec4 q=native_model_position(chart,b);
+    precise vec4 r=native_model_position(chart,c);
+    precise vec3 inv=vec3(model_reciprocal(p.w),model_reciprocal(q.w),model_reciprocal(r.w));
+    precise vec3 x=vec3(p.x,q.x,r.x)*inv;
+    precise vec3 y=vec3(p.y,q.y,r.y)*inv;
+    precise vec3 z=vec3(p.z,q.z,r.z)*inv;
+    return ModelTriangle(x,y,z,vec3(p.w,q.w,r.w),inv);
+}
+
+bool model_triangle_visible(vec4 clip, vec3 x, vec3 y, vec3 w, bool cull, bool odd) {
+    precise vec3 horizontal=(x-vec3(2048.0))*clip.x;
+    precise vec3 vertical=(y-vec3(2048.0))*clip.y;
+    precise vec3 distance=vec3(clip.z)-w;
+    vec3 limit=vec3(abs(clip.w));
+    if(!all(lessThanEqual(abs(horizontal),limit)) || !all(lessThanEqual(abs(vertical),limit)) ||
+       !all(lessThanEqual(abs(distance),limit))) return false;
+    if(cull) {
+        precise float area=(x.y-x.x)*(y.z-y.x)-(y.y-y.x)*(x.z-x.x);
+        if((odd ? -area : area)<0.0) return false;
+    }
+    return true;
 }
 
 uint model_fixed(float value, uint fraction) {
