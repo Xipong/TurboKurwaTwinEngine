@@ -98,10 +98,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Install software Vulkan and shader build prerequisites
+      - name: Resolve authenticated software Vulkan prerequisites
+        id: apt-input
         run: |
-          (sudo apt-get update -qq &&
-            sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build) &
+          (sudo apt-get update -qq -o APT::Update::Error-Mode=any &&
+            python -I -B tools/ci_apt_archives.py resolve "$RUNNER_TEMP/tkte-apt-manifest.json" "$RUNNER_TEMP/tkte-apt-archives" libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build) &
           apt_pid=$!
           (rustup toolchain install 1.93.0 --profile minimal &&
             cargo +1.93.0 fetch --manifest-path engine/vulkan/Cargo.toml --locked) &
@@ -109,7 +110,24 @@ jobs:
           status=0
           wait "$apt_pid" || status=1
           wait "$rust_pid" || status=1
-          exit "$status"
+          test "$status" = 0
+          echo "key=$(sha256sum "$RUNNER_TEMP/tkte-apt-manifest.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore exact authenticated APT archives
+        id: apt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tkte-apt-archives/*.deb
+          key: tkte-apt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt-input.outputs.key }}
+      - name: Verify and install software Vulkan and shader build prerequisites
+        run: |
+          manifest="$RUNNER_TEMP/tkte-apt-manifest.json"
+          archives="$RUNNER_TEMP/tkte-apt-archives"
+          python -I -B tools/ci_apt_archives.py partial "$manifest" "$archives"
+          # Download only the missing archives, using the original APT resolver.
+          sudo apt-get install -y --download-only --no-install-recommends -o "Dir::Cache::archives=$archives" libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build
+          install_archives="$RUNNER_TEMP/tkte-apt-install"
+          python -I -B tools/ci_apt_archives.py stage "$manifest" "$archives" "$install_archives"
+          sudo apt-get install -y --no-download --no-install-recommends -o "Dir::Cache::archives=$install_archives" libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build
       - name: Fingerprint every Vulkan build input
         id: vulkan-input
         shell: bash
