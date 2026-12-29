@@ -1,5 +1,5 @@
 #pragma once
-#include "ps2/visual_time.hpp"
+#include "ps2/clip_transform.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -23,14 +23,10 @@ struct Evaluation {
 };
 
 inline Matrix multiply(const Matrix &a, const Matrix &b) noexcept {
-    Matrix result{};
+    const scene_source::ClipTransform transform(a);
+    Matrix result;
     for (unsigned column=0;column!=4;++column)
-        for (unsigned row=0;row!=4;++row) {
-            float v=a[0][row]*b[column][0];
-            v=v+a[1][row]*b[column][1];
-            v=v+a[2][row]*b[column][2];
-            result[column][row]=v+a[3][row]*b[column][3];
-        }
+        result[column]=transform.multiply_first(b[column]);
     return result;
 }
 

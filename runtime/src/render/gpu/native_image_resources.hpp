@@ -4,6 +4,7 @@
 // resolves placement and aliases before publishing these resources: neither
 // their identity nor their samples depend on an address in graphics memory.
 #include "ps2/image_source.hpp"
+#include "ps2/gs_types.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -209,11 +210,6 @@ struct Palette {
 
 using scene_source::PaletteSource;
 using PaletteOrder=PaletteSource::Order;
-
-// The CSM1 8-bit permutation exchanges bits 3 and 4 in either direction.
-inline unsigned index8_position(unsigned i) noexcept {
-    return (i&~24u)|((i&8u)<<1)|((i&16u)>>1);
-}
 
 inline bool palette_format(std::uint32_t format) noexcept {
     return format == 0 || format == 1 || format == 2 || format == 0x0a;
@@ -540,7 +536,7 @@ public:
             const auto row=std::size_t(selection.row+y)*source.width+selection.column;
             for(unsigned x=0;x<columns;++x) {
                 const auto i=y*width+x;
-                entries[eight ? index8_position(i) : i]=source.sample(row+x);
+                entries[eight ? gs::index8_position(i) : i]=source.sample(row+x);
             }
         }
         return intern_palette(entries,Palette::prefix(height*columns));
@@ -573,8 +569,8 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
         return cropped;
     }
     const auto psm = image.format;
-    const bool four = psm == 0x14 || psm == 0x24 || psm == 0x2c;
-    const bool indexed = four || psm == 0x13 || psm == 0x1b;
+    const bool four = gs::is_four(psm);
+    const bool indexed = gs::is_indexed(psm);
     if (indexed && (!palette || !palette_format(palette_storage_format))) return {};
     const auto alpha0 = std::uint32_t(texa) & 255u;
     const auto alpha1 = std::uint32_t(texa >> 32) & 255u;
@@ -582,7 +578,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
         return expand16(value,alpha0,alpha1,aem);
     };
     std::vector<std::uint32_t> result(std::size_t(width) * height);
-    const unsigned colors = four ? 16u : 256u;
+    const unsigned colors = gs::palette_entries(psm);
     if (indexed && result.size() > colors) {
         // Prove coverage once for this bank, not once for every texel. Keep
         // the checked path for tiny crops and for sparse CLUTs: an unused

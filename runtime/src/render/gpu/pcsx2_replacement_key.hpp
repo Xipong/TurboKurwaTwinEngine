@@ -1,6 +1,7 @@
 // Project-owned format adapter, not a renderer or a VRAM->PCSX2 hash function.
 // Contract evidence: docs/content/textures/hd-textures.md, PCSX2 TextureName/HashCacheKey::Create.
 #pragma once
+#include "ps2/gs_types.hpp"
 #include <cstdint>
 #include <iomanip>
 #include <sstream>
@@ -12,10 +13,6 @@ struct ReplacementKey {
     std::uint64_t tex0_hash = 0, clut_hash = 0;
     std::uint32_t region_width = 0, region_height = 0, bits = 0;
 
-    static constexpr bool has_palette(std::uint32_t psm) {
-        return psm == 0x13 || psm == 0x14 || psm == 0x1b || psm == 0x24 || psm == 0x2c;
-    }
-
     // Digests MUST already be PCSX2-compatible: XXH3 over the exact texture-level
     // byte stream and expanded 32-bit CLUT entries, not native cache identities,
     // PNG/DDS bytes, upload packet bytes or linear RGBA pixels indiscriminately.
@@ -24,7 +21,7 @@ struct ReplacementKey {
         std::uint64_t tex0, std::uint64_t texa,
         std::uint32_t region_w = 0, std::uint32_t region_h = 0) {
         const auto psm = static_cast<std::uint32_t>((tex0 >> 20) & 63);
-        const bool palette = has_palette(psm);
+        const bool palette = ps2::gs::is_indexed(psm);
         const bool expand_alpha = psm == 1 || psm == 2 || psm == 0x0a ||
                                   psm == 0x31 || psm == 0x32 || psm == 0x3a;
         if (!palette && !expand_alpha && psm != 0 && psm != 0x30)
@@ -55,7 +52,7 @@ struct ReplacementKey {
         // cached identity. Let the caller retry the complete lookup.
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out << std::hex << tex0_hash;
-        if (has_palette(bits & 63)) out << '-' << clut_hash;
+        if (ps2::gs::is_indexed(bits & 63)) out << '-' << clut_hash;
         if (region_width || region_height)
             out << "-r" << std::dec << region_width << 'x' << region_height;
         out << '-' << std::hex << std::setfill('0') << std::setw(8) << (bits & ~(1u << 14));

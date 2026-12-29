@@ -113,14 +113,12 @@ public:
         if(!selection.image.object || !selection.width || !selection.height ||
            !selection.levels || selection.levels>7)return {};
         const auto format=selection.format;
-        const bool four=format==0x14 || format==0x24 || format==0x2c;
-        const bool indexed=four || format==0x13 || format==0x1b;
-        const unsigned colors=four ? 16 : 256;
+        const unsigned colors=gs::palette_entries(format);
         Texture texture;
         texture.width=selection.width;texture.height=selection.height;
         texture.levels=selection.levels;texture.texa=selection.texa;texture.aem=selection.aem;
         Dependencies dependencies;
-        if(indexed) {
+        if(colors) {
             const auto &source=selection.palette;
             if(!source.image.object || source.count<colors)return {};
             auto image=observe(source.image,dependencies);

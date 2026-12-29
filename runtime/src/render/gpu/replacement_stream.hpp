@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include "ps2/gs_types.hpp"
 
 namespace ps2::renderer::gpu::replacement {
 
@@ -35,14 +36,6 @@ inline Region source_region(std::uint64_t tex0, std::uint64_t clamp) {
     axis(static_cast<std::uint32_t>((clamp >> 2) & 3), static_cast<std::uint32_t>((clamp >> 24) & 1023),
          static_cast<std::uint32_t>((clamp >> 34) & 1023), 1u << ((tex0 >> 30) & 15), r.y, r.height);
     return r;
-}
-
-inline std::uint32_t palette_entries(std::uint32_t psm) {
-    switch (psm) {
-    case 0x13: case 0x1b: return 256;
-    case 0x14: case 0x24: case 0x2c: return 16;
-    default: return 0;
-    }
 }
 
 // Full replacement keys serialize native 256-byte blocks. Compute the
@@ -99,7 +92,7 @@ bool stream_level(const Image &image, unsigned width, unsigned height, Region re
     }
     if (region.y+height>image.height) return false;
     const auto bytes=image.source_bytes();
-    if (image.format==0 || palette_entries(image.format)==256) {
+    if (image.format==0 || gs::is_eight(image.format)) {
         // The CT32 filename schema adds the sub-block X offset in bytes.
         const auto scale=image.format==0 ? 4u : 1u;
         const auto offset=(region.x&~7u)*scale+(region.x&7u);

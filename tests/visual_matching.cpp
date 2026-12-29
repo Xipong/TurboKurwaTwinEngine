@@ -1,0 +1,110 @@
+#include "ps2/visual_matching.hpp"
+#include "ps2/visual_order.hpp"
+#include "../runtime/src/render/gpu/native_parameter_cache.hpp"
+#include <array>
+#include <cstdlib>
+#include <numeric>
+#include <stdexcept>
+
+using namespace ps2::visual_state;
+static void check(bool passed) {if(!passed)std::abort();}
+
+static void index_cases() {
+    auto hint=[](unsigned){return 42u;};
+    unsigned calls=0;
+    const auto full=[&](unsigned i){++calls;return i%128;};
+    for(unsigned count:{0u,2u,8u}) {
+        CandidateIndex small(count,hint);
+        check(small.candidates(42,[]{return 0;},full).size()==count && calls==0);
+    }
+    CandidateIndex index(512,hint);
+    for(unsigned key=0;key<128;++key) {
+        const auto group=index.candidates(42,[&]{return key;},full);
+        check(group.size()==4 && calls==512);
+        for(auto row:group)check(row.index%128==key);
+    }
+    check(index.candidates(42,[]{return 129;},full).empty());
+
+    MutualMatches matches(3,3,.35f);
+    matches.offer(0,0,.2f);matches.offer(0,1,.3f);matches.offer(1,0,.1f);
+    matches.offer(2,2,.35f);
+    check(matches.match(0)==~0u && matches.match(1)==0 && matches.match(2)==~0u);
+    matches.offer(2,0,.1f);
+    check(matches.match(1)==~0u && matches.match(2)==~0u);
+
+    std::array<ps2::scene_source::Vector,7> left{},right{};
+    for(unsigned i=0;i<left.size();++i) {
+        left[i]={float(i),1,0,float(i)};
+        right[i]={float(i)+1,3,7,-float(i)};
+    }
+    float expected=0;
+    for(unsigned i=1;i<left.size();++i)expected+=(3.f+2.f*i)/i;
+    check(mean_clip_distance(left,right)==expected/left.size());
+    check(std::isinf(mean_clip_distance(left,{})));
+}
+
+template<unsigned Buckets> void order_case() {
+    std::array<unsigned,9> keys{0,Buckets-1,63,64,63,0,Buckets-1,1,63};
+    std::array<std::uint32_t,9> links,expected,actual;
+    std::iota(expected.begin(),expected.end(),0);
+    std::sort(expected.begin(),expected.end(),[&](unsigned i,unsigned j) {
+        return keys[i]==keys[j] ? i>j : keys[i]<keys[j];
+    });
+    unsigned next=0;
+    prepend_order<Buckets>(links,[&](unsigned i){return keys[i];},[&](unsigned i){actual[next++]=i;});
+    check(next==actual.size() && actual==expected);
+}
+
+template<unsigned Slots> void reuse() {
+    using U=std::array<float,56>;
+    ps2::renderer::gpu::hw::NativeParameterCache<U,unsigned,Slots> cache;
+    unsigned uploads=0;
+    const auto upload=[&]{return ++uploads;};
+    U a{},b{};
+    b.back()=-0.f;
+    check(cache.acquire(a,upload)==1 && cache.acquire(a,upload)==1);
+    try {
+        cache.acquire(b,[]()->unsigned{throw std::runtime_error("upload failed");});
+        check(false);
+    } catch(const std::runtime_error &) {}
+    check(cache.acquire(a,upload)==1 && cache.acquire(b,upload)==2);
+    if constexpr(Slots==2)check(cache.acquire(a,upload)==1);
+    a[0]=std::bit_cast<float>(0x7fc00001u);
+    check(cache.acquire(a,upload)==3 && cache.acquire(a,upload)==3);
+    a[0]=std::bit_cast<float>(0x7fc00002u);
+    check(cache.acquire(a,upload)==4);
+}
+
+static void failed_eviction() {
+    using U=std::array<unsigned,56>;
+    ps2::renderer::gpu::hw::NativeParameterCache<U,unsigned,16> cache;
+    std::array<U,16> values{};
+    unsigned seen=0,id=0;
+    while(seen!=0xffff) {
+        U key{++id};
+        const auto slot=XXH3_64bits(&key,sizeof(key))%16;
+        seen|=1u<<slot;
+        values[slot]=key;
+    }
+    unsigned uploads=0;
+    for(const auto &key:values)cache.acquire(key,[&]{return ++uploads;});
+    check(uploads==16);
+    const U next{++id};
+    try {
+        cache.acquire(next,[]()->unsigned{throw std::runtime_error("page failed");});
+        check(false);
+    } catch(const std::runtime_error &) {}
+    for(unsigned i=0;i<16;++i)
+        check(cache.acquire(values[i],[&]{return ++uploads;})==i+1);
+    check(cache.acquire(next,[&]{return ++uploads;})==17);
+    const auto evicted=XXH3_64bits(&next,sizeof(next))%16;
+    check(cache.acquire(values[evicted],[&]{return ++uploads;})==18);
+}
+
+int main() {
+    failed_eviction();
+    index_cases();
+    order_case<1024>();
+    order_case<4096>();
+    reuse<1>();reuse<2>();reuse<16>();
+}

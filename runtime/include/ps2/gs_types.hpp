@@ -4,11 +4,42 @@
 
 namespace ps2::gs {
 
+inline constexpr std::uint32_t kMemorySize = 4u << 20;
+inline constexpr std::uint32_t kPageBytes = 8192;
+
 enum Psm : std::uint32_t {
     PSMCT32 = 0x00, PSMCT24 = 0x01, PSMCT16 = 0x02, PSMCT16S = 0x0A,
     PSMT8 = 0x13, PSMT4 = 0x14, PSMT8H = 0x1B, PSMT4HL = 0x24, PSMT4HH = 0x2C,
     PSMZ32 = 0x30, PSMZ24 = 0x31, PSMZ16 = 0x32, PSMZ16S = 0x3A,
 };
+
+constexpr bool is_four(unsigned psm) noexcept {
+    return psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH;
+}
+constexpr bool is_eight(unsigned psm) noexcept {
+    return psm==PSMT8 || psm==PSMT8H;
+}
+constexpr bool is_indexed(unsigned psm) noexcept {
+    return is_four(psm) || is_eight(psm);
+}
+constexpr unsigned palette_entries(unsigned psm) noexcept {
+    return is_four(psm) ? 16u : is_eight(psm) ? 256u : 0u;
+}
+
+// CSM1 exchanges bits 3 and 4 in either direction for the 256-color
+// layout. A 16-color bank is two rows of eight. CSM2 addresses a line.
+constexpr unsigned index8_position(unsigned i) noexcept {
+    return (i&~24u)|((i&8u)<<1)|((i&16u)>>1);
+}
+struct ClutPosition { unsigned x,y; };
+constexpr unsigned clut_first(bool eight,bool linear,unsigned csa) noexcept {
+    return linear ? (csa&31u)*16 : eight ? 0u : (csa&15u)*16;
+}
+constexpr ClutPosition csm1_position(unsigned i,bool eight) noexcept {
+    if(!eight)return {i&7u,i>>3};
+    const unsigned slot=index8_position(i);
+    return {slot&15u,slot>>4};
+}
 
 struct Vertex {
     std::uint32_t x, y, z;

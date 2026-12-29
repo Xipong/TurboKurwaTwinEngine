@@ -2,6 +2,7 @@
 
 #include "at1/vulkan_scene.hpp"
 #include "at1_hd_xxhash.h"
+#include "ps2/primitive_topology.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstddef>
@@ -12,7 +13,6 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
-#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -21,10 +21,8 @@ namespace ps2::renderer::gpu::hw {
 // Transient strips of up to 64 object-space points. Bit i selects the
 // ordered triangle (i-2,i-1,i). A restart or a culled face leaves a gap.
 // A page owns both streams, so retained draws can outlive cache eviction.
-template<class Point>
 class NativeModelStrips {
-    static_assert(std::is_trivially_copyable_v<Point>);
-    using Vertex=at1::vulkan_scene::ModelVertex;
+    using Vertex=ps2::mesh::ModelVertex;
     using Page=std::shared_ptr<At1VkBufferImpl>;
 public:
     struct Range {
@@ -34,7 +32,7 @@ public:
     };
 private:
     struct Strip {
-        std::pmr::vector<Point> source;
+        std::pmr::vector<Vertex> source;
         std::uint64_t faces;
         bool flat;
         Range range;
@@ -77,7 +75,7 @@ private:
         ++pages;
     }
 
-    Range pack(At1VkDevice device,std::span<const Point> points,std::uint64_t faces,bool flat) {
+    Range pack(At1VkDevice device,std::span<const Vertex> points,std::uint64_t faces,bool flat) {
         const auto corners=3*std::popcount(faces);
         const auto count=flat ? corners : std::popcount(faces | (faces>>1) | (faces>>2));
         const auto bytes=count*sizeof(Vertex)+corners*sizeof(std::uint32_t);
@@ -89,20 +87,26 @@ private:
         // Visit triangles in draw order. A smooth triangle can reuse zero,
         // one or both preceding points. A flat one needs its own corners
         // because the last point supplies all three colors.
-        while(faces) {
-            const unsigned last=std::countr_zero(faces);
-            faces&=faces-1;
-            for(unsigned i=flat ? last-2 : std::max(last-2,copied);i<=last;++i) {
-                const auto &p=points[i],&color=flat ? points[last] : p;
-                const Vertex vertex{p.x,p.y,p.z,p.u,p.v,color.r,color.g,color.b,color.a};
-                std::memcpy(mapped_+next*sizeof(Vertex),&vertex,sizeof vertex);
-                ++next;
+        ps2::mesh::for_each_strip_triangle(faces,[&](unsigned first,unsigned,unsigned last) {
+            if(flat) {
+                const auto &color=points[last];
+                for(unsigned i=first;i<=last;++i) {
+                    const auto &p=points[i];
+                    const Vertex vertex{p.x,p.y,p.z,p.u,p.v,color.r,color.g,color.b,color.a};
+                    std::memcpy(mapped_+next*sizeof(Vertex),&vertex,sizeof vertex);
+                    ++next;
+                }
+            } else {
+                for(unsigned i=std::max(first,copied);i<=last;++i) {
+                    std::memcpy(mapped_+next*sizeof(Vertex),&points[i],sizeof(Vertex));
+                    ++next;
+                }
+                copied=last+1;
             }
-            copied=last+1;
             const std::uint32_t indices[]{next-3,next-2,next-1};
             std::memcpy(mapped_+head_,indices,sizeof indices);
             head_+=sizeof indices;
-        }
+        });
         uploaded+=bytes;
         return range;
     }
@@ -121,7 +125,7 @@ public:
         published_head_=head_=(head_+atom_-1)/atom_*atom_;
         published_tail_=tail_=tail_/atom_*atom_;
     }
-    Range acquire(At1VkDevice device,std::span<const Point> points,std::uint64_t faces,bool flat) {
+    Range acquire(At1VkDevice device,std::span<const Vertex> points,std::uint64_t faces,bool flat) {
         if(!faces || (faces&3) || points.size()>64 || std::size_t(std::bit_width(faces))>points.size())
             throw std::invalid_argument("Invalid model strip");
         // The first two points can never end a triangle. Use a vacant bit for flat shading.

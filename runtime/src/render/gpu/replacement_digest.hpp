@@ -13,7 +13,7 @@ inline std::optional<std::uint64_t> level_digest(const hw::native_image::Image &
         unsigned width,unsigned height,Region region) {
     if (!width || !height || width>1024 || height>1024 || !image.complete() ||
         region.x>1024-width || region.y>1024-height ||
-        (!palette_entries(image.format) && image.format!=0)) return {};
+        (!gs::is_indexed(image.format) && image.format!=0)) return {};
     XXH3_state_t state;
     XXH3_64bits_reset(&state);
     const auto update=[&](const void *bytes,std::size_t length) { XXH3_64bits_update(&state,bytes,length); };
@@ -23,7 +23,7 @@ inline std::optional<std::uint64_t> level_digest(const hw::native_image::Image &
 
 inline std::string lookup_name(std::uint64_t digest,std::uint64_t tex0,std::uint64_t texa,Region region,
         unsigned palette_format,std::span<const std::uint32_t> palette) {
-    const auto count=palette_entries(unsigned(tex0>>20)&63u);
+    const auto count=gs::palette_entries(unsigned(tex0>>20)&63u);
     if (palette.size()!=count || (count && !hw::native_image::palette_format(palette_format))) return {};
     std::uint64_t palette_hash=0;
     if (count) {

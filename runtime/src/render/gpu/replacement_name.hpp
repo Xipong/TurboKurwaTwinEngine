@@ -2,6 +2,9 @@
 #include "pcsx2_replacement_key.hpp"
 
 #include <array>
+#include <bitset>
+#include <filesystem>
+#include <stdexcept>
 #include <charconv>
 #include <cstdint>
 #include <string>
@@ -12,6 +15,37 @@ struct NormalizedName {
     std::string key;
     std::uint32_t compatible_bits = 0;
 };
+
+// Only TEX0.PSM, TW and TH participate in this prefilter. A positive
+// result still requires an exact name match.
+class SignatureIndex {
+    static constexpr unsigned count = 1u << 14;
+    std::bitset<count> entries_;
+public:
+    void add(const NormalizedName &name) { entries_[name.compatible_bits & (count - 1)] = true; }
+    bool contains(std::uint64_t tex0) const { return entries_[(tex0 >> 20) & (count - 1)]; }
+    void reset() { entries_.reset(); }
+};
+
+inline std::filesystem::path user_root(const std::filesystem::path &root) {
+    auto child = root / "replacements";
+    return std::filesystem::is_directory(child) ? child : root;
+}
+
+// All lanes traverse a bounded tree under a previously selected root.
+// The consumer owns the accepted filename grammar and override precedence.
+inline void visit_files(const std::filesystem::path &root, auto visit) {
+    namespace fs = std::filesystem;
+    if (fs::is_symlink(root)) throw std::runtime_error("replacement root must not be a symlink");
+    std::size_t files = 0;
+    for (const auto &entry : fs::recursive_directory_iterator(root)) {
+        if (++files > 100000 || entry.is_symlink())
+            throw std::runtime_error("replacement root too large or contains symlinks");
+        if (!entry.is_regular_file()) continue;
+        const auto n = entry.path().filename().u8string();
+        visit(entry.path(), std::string(n.begin(), n.end()));
+    }
+}
 
 inline std::string dds_stem(std::string name) {
     for (char &c : name) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
@@ -46,7 +80,7 @@ inline NormalizedName replacement_name(std::string_view stem) {
     key.bits &= ~(1u << 14); // Ignore the historical TCC bit.
     const auto format = key.bits & 63u;
     unsigned index = 1;
-    if (ReplacementKey::has_palette(format)) {
+    if (ps2::gs::is_indexed(format)) {
         if (index >= count - 1 || !parse(fields[index++], key.clut_hash)) return {};
     } else if (format != 0 && format != 1 && format != 2 && format != 10 &&
                (format < 48 || format > 58)) return {};
