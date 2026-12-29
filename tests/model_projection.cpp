@@ -25,6 +25,9 @@ ModelTransform identity() {
 }
 
 void products() {
+    constexpr auto vertex=ModelVertex::from_words({0x80000000u,0x3f800000u,0x40000000u,0,0x3f000000u,0x80402010u});
+    static_assert(std::bit_cast<std::uint32_t>(vertex.x)==0x80000000u && vertex.y==1 && vertex.z==2 &&
+                  vertex.u==0 && vertex.v==.5f && vertex.r==16 && vertex.g==32 && vertex.b==64 && vertex.a==128);
     // The second product rounds to one. A fused add leaves -2^-46.
     const Matrix m{{{-1,-0.f,-2,0},{1.f+0x1p-23f,-0.f,3,0},{0,-0.f,-4,0},{0,-0.f,-1,1}}};
     const Vector v{1,1.f-0x1p-23f,1,1};

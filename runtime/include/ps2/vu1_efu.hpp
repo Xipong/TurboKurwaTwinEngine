@@ -41,6 +41,12 @@ inline std::uint32_t efu_squares(const Reg128 &v) {
     return fp::add(fp::add(fp::mul(v.w[0], v.w[0]), fp::mul(v.w[1], v.w[1])), fp::mul(v.w[2], v.w[2]));
 }
 
+// ERLENG ignores W. The intermediate root has its own rounding before
+// the reciprocal, even for already normalized reflection vectors.
+inline std::uint32_t efu_inverse_length(const Reg128 &v) {
+    return efu_reciprocal(efu_root(efu_squares(v)));
+}
+
 // The quotient of the arctangent argument is the numerator times the reciprocal of the denominator, the reciprocal
 // rounded to nearest and the product cut off, both with the exponent range of a double (a huge denominator must not
 // turn the reciprocal into zero before the product). A plain quotient cannot give the console's arguments: -2 / 6 needs
@@ -122,7 +128,7 @@ inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
     case 0x70: r.p = efu_squares(v); break;
     case 0x71: r.p = efu_reciprocal(efu_squares(v)); break;
     case 0x72: r.p = efu_root(efu_squares(v)); break;
-    case 0x73: r.p = efu_reciprocal(efu_root(efu_squares(v))); break;
+    case 0x73: r.p = efu_inverse_length(v); break;
     case 0x74: r.p = efu_arctangent(v.w[1], v.w[0]); break;
     case 0x75: r.p = efu_arctangent(v.w[2], v.w[0]); break;
     case 0x76: r.p = fp::add(fp::add(fp::add(v.w[0], v.w[1]), v.w[2]), v.w[3]); break;

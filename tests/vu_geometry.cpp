@@ -1,3 +1,4 @@
+#include "ps2/vu1_efu.hpp"
 #include "ps2/vu_lighting.hpp"
 #include "ps2/vu_matrix.hpp"
 #include "ps2/vertex_channels.hpp"
@@ -89,6 +90,18 @@ int main() {
                                             vsplat(0x437f0000u))) == Vec{0,3,255,1}));
     assert(power(vsplat(0x40000000u), 3)[0] == 0x43800000u);
     assert(sum3(v4u{one,one,one,0xffffffffu})[0] == 0x40400000u);
+
+    // 1 / length(1,2,3) uses a truncated root and ignores the W lane.
+    Vu0Regs regs{};
+    auto &direction = regs.vf[2];
+    assert(efu_inverse_length(direction) == fp::kAbs);
+    direction.w[0] = one;
+    direction.w[1] = 0x40000000u;
+    direction.w[2] = 0x40400000u;
+    direction.w[3] = 0xffffffffu;
+    assert(efu_inverse_length(direction) == 0x3e88d677u);
+    efu(regs, 0x73, 2, 0);
+    assert(regs.p == 0x3e88d677u);
 
     // One ULP between rounded lighting and truncating clip arithmetic.
     const auto x = 0x3f800a00u;

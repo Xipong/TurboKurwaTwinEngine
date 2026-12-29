@@ -96,9 +96,22 @@ static void invariant_depth() {
     }
 }
 
+static void screen_morph() {
+    using namespace ps2::screen_source;
+    need(morph_component(65535,0,0)==65535 && morph_component(65535,65535,32768)==65535,
+         "maximum screen coordinate");
+    need(morph_component(0,65535,32768)==32767 && morph_component(0,65535,65535)==65534 &&
+         morph_component(0,65535,65536)==65535,"Q16 coordinate truncation and final key");
+    constexpr auto a=0xff800100u,b=0x00ff0001u;
+    need(morph_rgba(a,b,0)==a && morph_rgba(a,b,65536)==b,"Q16 color endpoints");
+    need(morph_rgba(a,b,32767)==0x80bf0100u && morph_rgba(a,b,32768)==0x80c00101u &&
+         morph_rgba(a,b,32769)==0x7fc00001u,"Q16 per-channel half-up rounding");
+}
+
 int main() {
     effect_ratios();
     invariant_depth();
+    screen_morph();
     RigidTriangleChart cache;
     auto camera=identity_matrix,local=identity_matrix;
     camera[0][0]=1.f+0x1p-23f;

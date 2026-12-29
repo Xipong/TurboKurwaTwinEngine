@@ -159,6 +159,21 @@ inline std::optional<EffectPerspectiveKeys> perspective_keys(std::span<const Eff
     return varying ? std::optional{keys} : std::nullopt;
 }
 
+// Mirror screen.vert for a Q16 phase in [0,65536], including the last key.
+// The weighted sum of two 16-bit coordinates fits uint32 and truncates.
+// Only the byte channels below add half a unit to round ties upwards.
+inline constexpr std::uint32_t morph_component(std::uint32_t a,std::uint32_t b,std::uint32_t phase,
+                                               std::uint32_t rounding=0) noexcept {
+    return (a*(65536u-phase)+b*phase+rounding)>>16;
+}
+
+inline constexpr std::uint32_t morph_rgba(std::uint32_t a,std::uint32_t b,std::uint32_t phase) noexcept {
+    std::uint32_t result{};
+    for(unsigned shift=0;shift<32;shift+=8)
+        result|=morph_component((a>>shift)&255u,(b>>shift)&255u,phase,32768u)<<shift;
+    return result;
+}
+
 inline std::uint32_t effect_rational_component(std::uint32_t a,std::uint32_t b,std::uint32_t weights,
                                                 std::uint32_t phase) noexcept {
     const auto left=65536u-phase;
