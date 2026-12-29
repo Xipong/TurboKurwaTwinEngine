@@ -21,6 +21,8 @@ void set_reg(std::uint32_t reg, std::uint32_t value);
 std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count);
 int dma_stat(std::uint32_t id);
 void packet_processed();
+// ReleaseWaitThread cancels a wait, not a transfer already sent to the EE.
+void unlink_waiter(int tid);
 void pump();
 void dump();
 bool guest_server_ready(std::uint32_t sid);

@@ -115,6 +115,23 @@ void block(Cpu &c, WaitKind kind, int id);
 void wake(Thread &t, std::uint32_t result);
 void reschedule();
 bool in_interrupt();
+
+// Only publish a waiter after block accepted the call. A guest interrupt
+// handler can run with a current thread but cannot put it to sleep.
+inline Thread *queue_wait(Cpu &c, WaitKind kind, int id, auto &queue) {
+    block(c, kind, id);
+    Thread *t = current();
+    if (!t || in_interrupt() || !t->waiting(kind, id)) return nullptr;
+    queue.push_back(t->id);
+    return t;
+}
+
+// Saved queues can still contain IDs of terminated or restarted threads.
+inline Thread *waiter(int tid, WaitKind kind, int id) {
+    auto *t = tid > 0 ? thread(tid) : nullptr;
+    return t && t->waiting(kind, id) ? t : nullptr;
+}
+
 std::uint32_t call_guest(std::uint32_t address, std::uint32_t a0 = 0, std::uint32_t a1 = 0, std::uint32_t a2 = 0, std::uint32_t a3 = 0);
 
 std::uint32_t alloc(std::uint32_t size, int mode = 0, std::uint32_t at = 0);

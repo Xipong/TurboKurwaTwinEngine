@@ -1,6 +1,8 @@
 #include "iop/kernel.hpp"
 
+#include "iop/cdvd.hpp"
 #include "iop/iop_hw.hpp"
+#include "iop/sif.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -184,16 +186,6 @@ T *object(Cpu &c, std::map<int, T> &objects, int missing) {
     return it == objects.end() ? nullptr : &it->second;
 }
 
-// Only publish a waiter after block accepted the call. A guest interrupt
-// handler can run with a current thread but cannot put it to sleep.
-Thread *queue_wait(Cpu &c, WaitKind kind, int id, auto &queue) {
-    block(c, kind, id);
-    Thread *t = current();
-    if (!t || in_interrupt() || !t->waiting(kind, id)) return nullptr;
-    queue.push_back(t->id);
-    return t;
-}
-
 void unlink_waiter(const Thread &t) {
     if (!t.waiting()) return;
     if (t.wait == kWaitSema) {
@@ -209,13 +201,11 @@ void unlink_waiter(const Thread &t) {
             std::erase_if(it->second.waiters, [&](const VplWaiter &w) { return w.thread == t.id; });
     } else if (t.wait == kWaitVblank && (t.wait_id == 0 || t.wait_id == 1)) {
         std::erase(g_vblank_waiters[t.wait_id], t.id);
+    } else if (t.wait == kWaitRpc) {
+        ps2::sif::unlink_waiter(t.id);
+    } else if (t.wait == kWaitHle) {
+        cdvd::unlink_waiter(t);
     }
-}
-
-// Saved queues can still contain IDs of terminated or restarted threads.
-Thread *waiter(int tid, WaitKind kind, int id) {
-    auto *t = tid ? thread(tid) : nullptr;
-    return t && t->waiting(kind, id) ? t : nullptr;
 }
 
 void delete_object(Cpu &c, auto &objects, WaitKind kind, int missing) {
@@ -502,7 +492,9 @@ void install_thbase() {
     def("thbase", 15, "iChangeThreadPriority", change_priority);
     auto rotate = [](Cpu &c) {
         Thread *t = current();
-        if (t && (arg(c, 0) == 0 || static_cast<int>(arg(c, 0)) == t->priority)) {
+        // An interrupt can run after block() but before the scheduler
+        // selects the next thread. The waiter is no longer runnable.
+        if (t && t->status == kRun && (arg(c, 0) == 0 || static_cast<int>(arg(c, 0)) == t->priority)) {
             t->order = ++g_rotate_order;
             reschedule();
         }
@@ -1223,22 +1215,34 @@ std::string module_args(std::uint32_t length, std::uint32_t at) {
     return std::string(reinterpret_cast<const char *>(ram_ptr(at)), length);
 }
 
+// The same caller can abandon a start and immediately wait on the same
+// module again. Only becoming ready again changes the waiter's order.
+auto module_reply(const Thread &caller, std::uint32_t result_at) {
+    return [tid = caller.id, order = caller.order, result_at](int module, int result) {
+        auto *t = waiter(tid, kWaitHle, 0);
+        if (!t || t->order != order) return;
+        if (result_at) write32(result_at, static_cast<std::uint32_t>(result));
+        wake(*t, static_cast<std::uint32_t>(module));
+    };
+}
+
 void install_modload() {
     // LoadStartModule, StartModule and LoadModuleBuffer (follows upstream 5bcd5fe). The calling thread waits until the module's start
     // routine returns; what it returned goes to *result. Modules handled natively finish at once, before there is anything to wait for.
     def("modload", 7, "LoadStartModule", [](Cpu &c) {
+        if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
         Thread *caller = current();
         if (!caller) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
         const std::uint32_t result_at = arg(c, 3);
         const std::string text = module_args(arg(c, 1), arg(c, 2));
-        const int waiter = caller->id;
+        const auto reply = module_reply(*caller, result_at);
         struct Wait { bool blocked = false, finished = false; };
         const auto wait = std::make_shared<Wait>();
-        const std::int32_t id = load_module(ram_string(arg(c, 0), 256), text, [waiter, result_at, wait](int module, int result) {
+        const std::int32_t id = load_module(ram_string(arg(c, 0), 256), text, [reply, result_at, wait](int module, int result) {
+            if (wait->blocked) return reply(module, result);
+            // A native module can finish before load_module returns.
             if (result_at) write32(result_at, static_cast<std::uint32_t>(result));
             wait->finished = true;
-            if (wait->blocked)
-                if (Thread *t = thread(waiter)) wake(*t, static_cast<std::uint32_t>(module));
         });
         if (id < 0) { c.r[2] = static_cast<std::uint32_t>(kErrorIllegalObject); return; }
         if (wait->finished) { c.r[2] = static_cast<std::uint32_t>(id); return; }
@@ -1246,16 +1250,13 @@ void install_modload() {
         block(c, kWaitHle, 0);
     });
     def("modload", 8, "StartModule", [](Cpu &c) {
+        if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
         Thread *caller = current();
         if (!caller) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
         const int id = static_cast<int>(arg(c, 0));
         const std::uint32_t result_at = arg(c, 4);
         const std::string text = module_args(arg(c, 2), arg(c, 3));
-        const int waiter = caller->id;
-        const bool started = start_module(id, text, [waiter, result_at](int module, int result) {
-            if (result_at) write32(result_at, static_cast<std::uint32_t>(result));
-            if (Thread *t = thread(waiter)) wake(*t, static_cast<std::uint32_t>(module));
-        });
+        const bool started = start_module(id, text, module_reply(*caller, result_at));
         if (!started) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
         block(c, kWaitHle, 0);
     });

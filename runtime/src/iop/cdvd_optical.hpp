@@ -16,7 +16,7 @@ struct Optical {
     static void prepare(const Job &job, ReadSource) { prefetch(job.a, job.b); }
 
     static bool publish(const Job &job) {
-        if (!disc::ready(job.a, job.b)) return false;
+        if (!disc::read_ready(disc::ready(job.a, job.b))) return false;
         if (job.kind == kJobFsvRead) disc::read_sectors(job.a, job.b, ee_sink(job));
         else read_disc_to_iop(job.a, job.b, job.c);
         return true;

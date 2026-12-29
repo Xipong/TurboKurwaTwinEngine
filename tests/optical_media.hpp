@@ -28,6 +28,9 @@ inline void cold_stream() {
           "mount cold media for direct streaming");
     constexpr std::uint32_t dst = 0x120000;
     iop::set_ram32(dst, file_rpc::kSentinel);
+    static std::vector<bool> decisions;
+    decisions.clear();
+    disc::observe_read_poll = [](bool value) { decisions.push_back(value); return value; };
     call("cdvdman", 59, {24});
     iop::run(kernel::usec_to_cycles(650) * iop::kClockDivider);
     check(!call("cdvdman", 57, {1, dst, 0, 0}) && !reads && iop::ram32(dst) == file_rpc::kSentinel,
@@ -35,6 +38,22 @@ inline void cold_stream() {
     ready = true;
     check(call("cdvdman", 57, {1, dst, 0, 0}) == 1 && reads == 1 && iop::ram32(dst) == 0x18181818u,
           "the first ready poll receives the original sector");
+    check(decisions == std::vector<bool>{false, true}, "only publication polls reach the recording");
+
+    // Reverse the host readiness on replay. The synchronous reader can
+    // fetch a cold sector when the recorded completion becomes due.
+    static unsigned cursor;
+    cursor = 0;
+    disc::observe_read_poll = [](bool) { return cursor < decisions.size() && decisions[cursor++]; };
+    iop::set_ram32(dst, file_rpc::kSentinel);
+    call("cdvdman", 59, {24});
+    iop::run(kernel::usec_to_cycles(650) * iop::kClockDivider);
+    check(!call("cdvdman", 57, {1, dst, 0, 0}) && reads == 1 && iop::ram32(dst) == file_rpc::kSentinel,
+          "warm optical delivery waits for the recorded poll");
+    ready = false;
+    check(call("cdvdman", 57, {1, dst, 0, 0}) == 1 && reads == 2 && iop::ram32(dst) == 0x18181818u && cursor == 2,
+          "cold backing data joins on the recorded poll");
+    disc::observe_read_poll = nullptr;
     call("cdvdman", 61, {});
 }
 

@@ -42,6 +42,77 @@ void restore(const Bytes &saved) {
     reader.require_end();
 }
 
+// Exercise the IOP client imports with real EE RPC_END packets. Releasing
+// a wait leaves its packet in flight while the thread can issue another RPC.
+void check_client_waits(int tid) {
+    constexpr unsigned a = 0x32000, b = 0x32100, stack = 0x32200;
+    constexpr unsigned bind = 0x80000009u, call = 0x8000000au;
+    const auto issue = [tid](unsigned client, unsigned command, unsigned mode = 0) {
+        iop::Cpu cpu = kernel::thread(tid)->context;
+        cpu.r[4] = client;
+        cpu.r[5] = 42;
+        cpu.r[6] = mode;
+        cpu.r[7] = 0;
+        cpu.r[29] = stack;
+        for (unsigned i = 4; i <= 8; ++i) iop::set_ram32(stack + 4 * i, 0);
+        invoke(cpu, command == bind ? 15 : 16);
+        return cpu.r[2];
+    };
+    const auto reply = [](unsigned client, unsigned command, unsigned rpc, unsigned address = 0, unsigned sd = 0) {
+        const sif::Rend end{{sizeof(sif::Rend), 0, sif::kCmdRend, 0}, 0, address, rpc, client, command, sd, 0x124000, 0};
+        ps2::copy_to_ram(packet, &end, sizeof end);
+        const unsigned transfer[]{packet, sif::get_reg(2), sizeof end, 0x44};
+        ps2::copy_to_ram(list, transfer, sizeof transfer);
+        sif::set_dma(list, 1);
+    };
+    const auto waiting = [tid] { return kernel::thread(tid)->waiting(kernel::kWaitRpc); };
+    const auto release = [tid](unsigned ordinal) {
+        iop::Cpu cpu{};
+        cpu.r[4] = tid;
+        iop::call_hle(cpu, kernel::def("thbase", ordinal, nullptr, nullptr));
+        check(cpu.r[2] == 0 && kernel::thread(tid)->context.r[2] == static_cast<unsigned>(-418), "RPC wait not released");
+        iop::run(16 * iop::kClockDivider);
+        check(kernel::current() == kernel::thread(tid), "released thread not running");
+    };
+
+    check(!issue(a, call) && waiting(), "first blocking call");
+    const auto old = iop::ram32(a + 4), reserved = iop::ram32(a);
+    release(18);
+    check(issue(a, bind) != 0 && iop::ram32(a) == reserved, "released RPC must retain its packet");
+    check(!issue(b, call) && waiting(), "same thread waits on another client");
+    const auto active = iop::ram32(b);
+    restore(save());
+    reply(a, call, old);
+    check(waiting() && !iop::ram32(a) && iop::ram32(b) == active, "late reply woke a reused tid");
+    reply(b, call, old, active);
+    check(waiting() && iop::ram32(b) == active, "stale RPC ID consumed a newer packet");
+    reply(b, call, 0);
+    check(!waiting() && !iop::ram32(b), "SDK CALL response without packet address or ID was lost");
+    iop::run(16 * iop::kClockDivider);
+
+    check(!issue(a, bind) && waiting(), "blocking bind");
+    const auto failed = iop::ram32(a + 4);
+    reply(a, bind, failed, iop::ram32(a));
+    check(waiting(), "bind did not wait for retry");
+    release(19);
+    check(!issue(a, bind) && waiting(), "new bind on the same client and SID");
+    const auto fresh = iop::ram32(a), rpc = iop::ram32(a + 4);
+    iop::run((kernel::usec_to_cycles(1000) + 1) * iop::kClockDivider);
+    check(iop::ram32(a) == fresh && iop::ram32(a + 4) == rpc, "old retry reissued a new bind");
+    reply(a, bind, failed, fresh, 0x1111);
+    check(waiting() && !iop::ram32(a + 36) && !iop::ram32(a + 20), "stale bind overwrote the new endpoint");
+    reply(a, bind, 0, fresh, 0x2222);
+    check(!waiting() && iop::ram32(a + 36) == 0x2222, "fresh bind lost");
+    iop::run(16 * iop::kClockDivider);
+
+    check(!issue(a, bind, 1) && !waiting(), "NOWAIT bind blocked");
+    check(!issue(b, call) && waiting(), "blocking call alongside NOWAIT");
+    reply(a, bind, 0, iop::ram32(a), 0x3333);
+    check(waiting() && iop::ram32(a + 36) == 0x3333, "NOWAIT bind failed or woke a different wait");
+    reply(b, call, iop::ram32(b + 4));
+    check(!waiting() && !iop::ram32(b), "later blocking call did not complete");
+}
+
 void submit() {
     sif::Call call{};
     call.header = {sizeof(call), 0, 0x8000000a, 0};
@@ -131,6 +202,7 @@ int main() try {
     check(take() == next, "completed state lost the next handle");
     restore(queued);
     check(save() == queued && take() == handle, "ordinary state inherited a later request");
+    check_client_waits(id);
     std::puts("PASS SIF manual RPC checkpoints");
 } catch (const std::exception &error) {
     std::fprintf(stderr, "FAIL: %s\n", error.what());

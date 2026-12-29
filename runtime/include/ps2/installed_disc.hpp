@@ -11,12 +11,6 @@
 #include <string_view>
 
 namespace ps2::disc {
-// Only the emulation thread samples these promise futures. Recording captures
-// the decision, replay may defer a warm result or join a cold one at that poll.
-inline bool (*observe_read_poll)(bool ready) = nullptr;
-inline bool read_ready(bool ready) {
-    return observe_read_poll ? observe_read_poll(ready) : ready;
-}
 template<class T>
 bool read_ready(const std::future<T> &result) {
     return read_ready(result.wait_for(std::chrono::seconds::zero()) == std::future_status::ready);

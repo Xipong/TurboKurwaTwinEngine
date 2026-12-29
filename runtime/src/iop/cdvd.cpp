@@ -89,8 +89,7 @@ void finish_read() {
     drive.read_start = 0;
     drive.read_sectors = 0;
     for (int id : drive.sync_waiters)
-        if (Thread *t = thread(id)) wake(*t, 0);
-    if (!drive.sync_waiters.empty()) reschedule();
+        if (auto *t = waiter(id, kWaitHle, kJobCdRead)) wake(*t, 0);
     drive.sync_waiters.clear();
     if (drive.callback) call_guest(drive.callback, 1);
 }
@@ -130,9 +129,7 @@ void install_commands() {
     def("cdvdman", 11, "sceCdSync", [](Cpu &c) {
         if (c.r[4] == 1 || c.r[4] == 17) { c.r[2] = drive.busy ? 1u : 0u; return; }
         c.r[2] = 0;
-        if (!drive.busy || !current()) return;
-        drive.sync_waiters.push_back(current()->id);
-        block(c, kWaitHle, 0);
+        if (drive.busy) queue_wait(c, kWaitHle, kJobCdRead, drive.sync_waiters);
     });
     def("cdvdman", 12, "sceCdGetDiskType", [](Cpu &c) { c.r[2] = 0x14; });
     def("cdvdman", 13, "sceCdDiskReady", [](Cpu &c) { c.r[2] = 2; });

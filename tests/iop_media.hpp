@@ -86,7 +86,11 @@ inline void module_checkpoint(int id) {
 
 inline bool modules() {
     iop::reset();
-    const iop_fixture::Imports libs[]{{0, "modload", {9, 10, 22}}, {0x100, "cdvdman", {6, 28, 44, 56, 57, 58, 59, 60, 61}}};
+    const iop_fixture::Imports libs[]{
+        {0, "modload", {9, 10, 22}},
+        {0x100, "cdvdman", {6, 11, 28, 44, 56, 57, 58, 59, 60, 61}},
+        {0x200, "thbase", {18}},
+    };
     const int caller = iop::load_module_buffer(module(libs, 0x7F0, 0xCAFE0001u), "iop-media.irx", "");
     check(caller > 0, "synthetic IOP module loads");
     if (caller <= 0) return false;
@@ -236,6 +240,42 @@ inline void direct_stream(std::uint32_t lsn, const std::vector<std::uint8_t> &ex
     iop::state(restore);
     restore.require_end();
     finish();
+
+    // Release a sceCdSync waiter and put it back to sleep on the stream.
+    // The raw read completes first. Only the other sync waiter may resume.
+    constexpr auto sync = entry + 0x40, raw = dst + 0x4000;
+    iop::set_ram32(sync, (std::uint32_t{iop::kHleOpcode} << 26) | g_hle.at("cdvdman").at(11));
+    const auto peer = kernel::create_thread(sync, 0x1000, 20, 0, 0, 0);
+    if (peer <= 0) return check(false, "create second sync waiter");
+    check(call("cdvdman", 6, {lsn, 2, raw}) == 1, "start concurrent raw read");
+    kernel::thread(id)->entry = sync;
+    kernel::start_thread(id, 0);
+    kernel::start_thread(peer, 0);
+    advance(8);
+    check(kernel::thread(id)->waiting() && kernel::thread(peer)->waiting(), "both callers wait for raw read");
+    check(call("thbase", 18, {static_cast<std::uint32_t>(id)}) == 0, "release the first sync waiter");
+    advance(8);
+    kernel::thread(id)->entry = entry;
+    begin();
+    ps2::state::Writer overlap;
+    iop::state(overlap);
+    const auto complete_both = [&] {
+        advance(ticks - 20);
+        check(!kernel::thread(peer)->waiting() && !kernel::thread(peer)->context.r[2] &&
+              std::equal(expected.begin(), expected.end(), iop::g_ram + raw),
+              "raw completion still reaches its remaining sync waiter");
+        check(kernel::thread(id)->waiting() && !iop::ram32(dst), "old sync cannot wake a later stream read");
+        advance(20);
+        check(!kernel::thread(id)->waiting() && kernel::thread(id)->context.r[2] == 2 &&
+              std::equal(expected.begin(), expected.end(), iop::g_ram + dst),
+              "only the stream job delivers and releases the reader");
+    };
+    complete_both();
+    ps2::state::Reader reload(overlap.out.data(), overlap.out.size());
+    iop::state(reload);
+    reload.require_end();
+    complete_both();
+    check(kernel::delete_thread(peer), "remaining sync waiter exits");
     check(kernel::delete_thread(id), "completed stream waiter exits");
     call("cdvdman", 61, {});
 }

@@ -21,7 +21,7 @@ bool replay_begin(bool (*restore_boot_mode)(std::string_view)) {
         return false;
     }
     if (!g_options.rtc_epoch) g_options.rtc_epoch = r.rtc;  // --rtc wins
-    quick::observe_recording_reads([](bool) { return quick::g_rep.read_ready(); });
+    disc::observe_read_poll = [](bool) { return quick::g_rep.read_ready(); };
     r.active = true;
     std::fprintf(stderr, "[replay] %s: frames %llu to %llu, %zu checkpoints\n", g_options.replay_path.c_str(), static_cast<unsigned long long>(r.began),
                  static_cast<unsigned long long>(r.end), r.checks.size());

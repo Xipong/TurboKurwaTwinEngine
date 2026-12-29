@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -142,6 +143,8 @@ std::map<std::uint32_t, std::uint64_t> g_unhandled_commands;
 std::map<std::uint32_t, std::uint64_t> g_ee_binds;
 std::map<std::uint32_t, std::uint64_t> g_ee_calls;  // RPC calls by server id (the server of an endpoint the EE called)
 std::uint32_t g_sreg[32] = {};
+// Blocking requests only. A zero tid keeps the client reserved until
+// its outstanding reply arrives without waking the released thread.
 std::map<std::uint32_t, int> g_iop_clients;
 // A packet stays reserved until its command or result DMA completes.
 struct IopPackets {
@@ -165,6 +168,7 @@ struct IopPackets {
             const auto packet = address(slot);
             std::memset(iop::ram_ptr(packet), 0, kIopRpcPacketSize);
             record_id = (slot << 16u) | 5u;
+            if (!id) ++id;  // zero is reserved for a missing ID in RPC_END
             const auto rpc = id++;
             iop::write32(packet + 16, record_id);
             iop::write32(packet + 24, rpc);
@@ -196,14 +200,23 @@ struct IopPackets {
         }
     }
 
-    void complete_client(std::uint32_t client) {
-        // PS2SDK's end handler uses cd->hdr.pkt_addr. The EE leaves the
-        // reply's packet address zero on calls. A newer RPC can reuse a slot.
-        if (!base) return;
+    unsigned client_slot(std::uint32_t client) const {
+        if (!base) return kIopRpcPacketCount;
         const auto packet = iop::phys(iop::read32(client));
         const auto slot = index(packet);
-        if (slot < busy.size() && busy[slot] && iop::read32(packet + 24) == iop::read32(client + 4))
-            release(slot);
+        if (slot >= busy.size() || !busy[slot] || iop::read32(packet + 24) != iop::read32(client + 4))
+            return kIopRpcPacketCount;
+        return slot;
+    }
+
+    bool complete_client(std::uint32_t client, std::uint32_t rpc = 0, std::uint32_t bind_packet = 0) {
+        // PS2SDK resolves CALL via cd->hdr.pkt_addr. Its RPC_END may omit
+        // rpc_id and does not populate pkt_addr. BIND echoes the packet.
+        const auto slot = client_slot(client);
+        if (slot == kIopRpcPacketCount || (rpc && rpc != iop::read32(client + 4)) ||
+            (bind_packet && iop::phys(bind_packet) != address(slot))) return false;
+        release(slot);
+        return true;
     }
 };
 IopPackets g_packets;
@@ -249,20 +262,24 @@ void send(const auto &packet) {
     pump();
 }
 
+bool client_busy(std::uint32_t client) {
+    return g_iop_binds.contains(client) || g_iop_clients.contains(client) ||
+           g_packets.client_slot(client) != kIopRpcPacketCount;
+}
+
 void wait_for_reply(iop::Cpu &c, std::uint32_t client, std::uint32_t mode) {
     c.r[2] = 0;
     auto *t = iop::kernel::current();
     if (!(mode & 1u) && t && !iop::kernel::in_interrupt()) {
-        g_iop_clients[client] = t->id;
         iop::kernel::block(c, iop::kernel::kWaitRpc, 0);
+        if (t->waiting(iop::kernel::kWaitRpc)) g_iop_clients[client] = t->id;
     }
 }
 
 void finish_client(std::uint32_t client) {
     iop::write32(client, 0);
     if (auto entry = g_iop_clients.extract(client)) {
-        auto *t = iop::kernel::thread(entry.mapped());
-        if (t && t->waiting(iop::kernel::kWaitRpc)) iop::kernel::wake(*t, 0);
+        if (auto *t = iop::kernel::waiter(entry.mapped(), iop::kernel::kWaitRpc, 0)) iop::kernel::wake(*t, 0);
     }
 }
 
@@ -524,11 +541,19 @@ void command(std::uint32_t src, std::uint32_t size) {
         break;
     }
     case 0x80000008u: {
+        if (size < offsetof(Rend, server_data)) break;
         const auto reply = ee_read<Rend>(src);
         const auto client = reply.client_data;
-        g_packets.complete_client(client);
-        g_packets.complete(reply.packet_addr);
-        if (reply.command == 0x80000009u) {
+        const bool binding = reply.command == 0x80000009u;
+        if (binding ? size < sizeof(Rend) : reply.command != 0x8000000Au) break;
+        if (binding != g_iop_binds.contains(client)) break;
+        if (!g_packets.complete_client(client, reply.rpc_id, binding ? reply.packet_addr : 0)) break;
+        if (auto waiter = g_iop_clients.find(client); waiter != g_iop_clients.end() && !waiter->second) {
+            g_iop_binds.erase(client);
+            finish_client(client);
+            break;
+        }
+        if (binding) {
             auto pending = g_iop_binds.find(client);
             if (pending != g_iop_binds.end()) {
                 const std::uint32_t server = pending->second.server;
@@ -542,7 +567,7 @@ void command(std::uint32_t src, std::uint32_t size) {
                     // A job, not a lambda: an IOP event that is a lambda cannot be saved, so a save state taken while the bind
                     // waits would fail (kernel.cpp).
                     iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindRetryUsec),
-                                          iop::kernel::Job{iop::kernel::kJobSifBindRetry, client, server});
+                                          iop::kernel::Job{iop::kernel::kJobSifBindRetry, client, server, iop::read32(client + 4)});
                     break;
                 }
                 if (!reply.server_data) std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) timed out\n", server, client);
@@ -553,11 +578,11 @@ void command(std::uint32_t src, std::uint32_t size) {
             finish_iop_bind(client, reply.server_data, reply.buffer, reply.cbuffer);
             break;
         }
-        if (reply.command == 0x8000000Au) {
-            const std::uint32_t end = iop::read32(client + 28);
-            if (end) iop::kernel::call_guest(end, iop::read32(client + 32));
-        }
-        finish_client(client);
+        const auto rpc = iop::read32(client + 4);
+        const std::uint32_t end = iop::read32(client + 28);
+        if (end) iop::kernel::call_guest(end, iop::read32(client + 32));
+        // A NOWAIT callback can start another call on this client.
+        if (iop::read32(client + 4) == rpc) finish_client(client);
         break;
     }
     case 0x80000009u: bind(ee_read<Bind>(src)); break;
@@ -777,6 +802,20 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
 // The list has been copied before sceSifSetDma returns its ID. Pending
 // server replies and unread SIF0 packets do not keep that transfer busy.
 int dma_stat(std::uint32_t) { return -1; }
+
+void unlink_waiter(int tid) {
+    for (auto &[client, waiter] : g_iop_clients) {
+        if (waiter != tid) continue;
+        waiter = 0;
+        // A failed BIND has no packet in flight while awaiting its retry.
+        // The retry job carries the old ID and cannot claim a new request.
+        if (g_iop_binds.contains(client) && g_packets.client_slot(client) == kIopRpcPacketCount) {
+            g_iop_binds.erase(client);
+            finish_client(client);
+        }
+        return;
+    }
+}
 
 void packet_processed() {
     g_processed = true;

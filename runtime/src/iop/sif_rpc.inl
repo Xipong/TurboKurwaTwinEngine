@@ -93,9 +93,9 @@ void rpc_finish(iop::Cpu &c) {
     c.npc = c.pc + 4;
 }
 
-void retry_bind(std::uint32_t client, std::uint32_t server) {
+void retry_bind(std::uint32_t client, std::uint32_t server, std::uint32_t rpc) {
     const auto pending = g_iop_binds.find(client);
-    if (pending == g_iop_binds.end() || pending->second.server != server) return;
+    if (pending == g_iop_binds.end() || pending->second.server != server || iop::read32(client + 4) != rpc) return;
     if (!send_iop_bind(client, server)) {
         std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) has no request packet\n", server, client);
         g_iop_binds.erase(client);
@@ -112,7 +112,7 @@ void queue_dma_callback(std::uint32_t callback, std::uint32_t data) {
 
 void install_iop_side() {
     iop::kernel::register_job(iop::kernel::kJobSifDmaCallback, [](const iop::kernel::Job &j) { iop::kernel::call_guest(j.a, j.b); });
-    iop::kernel::register_job(iop::kernel::kJobSifBindRetry, [](const iop::kernel::Job &j) { retry_bind(j.a, j.b); });
+    iop::kernel::register_job(iop::kernel::kJobSifBindRetry, [](const iop::kernel::Job &j) { retry_bind(j.a, j.b, j.c); });
     g_loop_stub = iop::kernel::hle_stub(rpc_loop);
     g_finish_stub = iop::kernel::hle_stub(rpc_finish);
     g_exec_stub = iop::kernel::hle_stub(exec_finish);
@@ -195,12 +195,13 @@ void install_iop_side() {
     def("sifcmd", 14, "sceSifInitRpc", fixed_result<0>);
     def("sifcmd", 15, "sceSifBindRpc", [](iop::Cpu &c) {
         const std::uint32_t client = arg(c, 0), server = arg(c, 1), mode = arg(c, 2);
-        if (!send_iop_bind(client, server)) { c.r[2] = static_cast<std::uint32_t>(-1); return; }
+        if (client_busy(client) || !send_iop_bind(client, server)) { c.r[2] = static_cast<std::uint32_t>(-1); return; }
         g_iop_binds[client] = IopBind{server, iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindTimeoutUsec), false};
         wait_for_reply(c, client, mode);
     });
     def("sifcmd", 16, "sceSifCallRpc", [](iop::Cpu &c) {
         const std::uint32_t client = arg(c, 0), fn = arg(c, 1), mode = arg(c, 2);
+        if (client_busy(client)) { c.r[2] = static_cast<std::uint32_t>(-1); return; }
         const std::uint32_t send_ptr = arg(c, 3), send_size = arg(c, 4), recv = arg(c, 5), recv_size = arg(c, 6);
         const std::uint32_t end_function = arg(c, 7);
         iop::write32(client + 28, end_function);

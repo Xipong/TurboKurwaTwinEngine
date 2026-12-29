@@ -113,6 +113,9 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   complete when the copy returns. Interrupt callbacks run on a permitted
   dispatch. Timer status, mailbox payloads, registered drivers, RPC
   ownership, queued device work and interrupts survive a checkpoint.
+  Releasing a thread detaches its current wait. A late disc, module or
+  RPC completion cannot wake a later wait on that thread. An RPC request
+  packet remains reserved until the outstanding transfer completes.
   CDVD jobs retain their own SIF reply handles. On restore each handle must
   be unique among outstanding jobs and match the held server and method.
 * CDVD and CDVDFSV share one drive, stream cursor, ring capacity and bank
@@ -177,8 +180,12 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * Playback requires `ps2-inputs 2` and `check-every 15 slices 64`. Both pad
   records include L2, R2, Cross and Square pressure. A power-on recording
   can also name a boot mode. Only its adapter can accept that mode before
-  execution. A recording made from a checkpoint cannot set it. The parser rejects the
-  retired pace directive, out-of-range values and ambiguous checkpoints.
+  execution. A recording made from a checkpoint cannot set it. The parser
+  rejects the retired pace directive, out-of-range values and ambiguous
+  checkpoints. Both installed and optical media journal guest-visible
+  readiness polls as `io-wait` ranges. A replay holds a warm result or
+  waits for the backing reader at the recorded poll. Speculative reads
+  never advance the journal.
 * `runtime/src/replay_queue.hpp` serializes recording jobs and closes their
   file. The journal captures CPU terms at the source frame, preserves the
   order of outstanding device writes and rejects frames and flushes after close.

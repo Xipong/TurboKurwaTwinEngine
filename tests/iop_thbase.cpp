@@ -149,6 +149,76 @@ void check_extended_threads(const std::vector<unsigned> &thbase) {
     check_eq(status(T), kernel::kDormant, "the self-suspended thread goes on and exits");
 }
 
+void check_module_wait(int module, const std::vector<unsigned> &modload, std::uint32_t rotate) {
+    // A is still running the spin loop. Park the two real module entry
+    // threads before their first instruction to control completion order.
+    auto *caller = kernel::current();
+    if (!caller) return check(false, "StartModule needs a running thread");
+    const int tid = caller->id;
+    const auto load = stub_address(modload, 7, 0x160), start = stub_address(modload, 8, 0x160);
+    constexpr std::uint32_t sentinel = 0xfeed1234;
+    const auto old_result = g_scratch + 0x200, new_result = old_result + 4;
+    constexpr char path[] = "rom0:SYNCTEST";
+    kernel::register_hle_module("SYNCTEST", {});
+    std::memcpy(iop::ram_ptr(g_scratch), path, sizeof path);
+    iop::set_ram32(old_result, sentinel);
+    std::map<unsigned, std::uint32_t> imports{{7, iop::ram32(load) & 0x03ffffffu}};
+    const auto loaded = call(imports, 7, g_scratch, 0, 0, old_result);
+    check(kernel::modules().contains(static_cast<int>(loaded)) && status(tid) == kernel::kRun,
+          "native LoadStartModule returns without blocking");
+    check_eq(iop::ram32(old_result), 0, "native LoadStartModule publishes its immediate result");
+    const auto count = kernel::thread_count();
+    check_eq(kernel::call_guest(start, module), static_cast<std::uint32_t>(-100),
+             "an interrupt cannot wait for StartModule");
+    check_eq(kernel::thread_count(), count, "rejected StartModule creates no entry thread");
+    const auto running_order = caller->order;
+    kernel::call_guest(rotate, 0);
+    check(caller->order != running_order, "iRotate moves a running thread");
+    run();
+
+    const auto begin = [&](std::uint32_t result) {
+        iop::set_ram32(result, sentinel);
+        auto &c = iop::g_cpu;
+        c.r[4] = module;
+        c.r[5] = c.r[6] = c.r[7] = 0;
+        c.r[29] = g_scratch + 0x300;
+        iop::set_ram32(c.r[29] + 16, result);
+        iop::call_hle(c, iop::ram32(start) & 0x03ffffffu);
+        const int child = kernel::thread_ids().back();
+        check_eq(status(tid), kernel::kWait, "StartModule blocks the caller");
+        const auto waiting_order = caller->order;
+        kernel::call_guest(rotate, 0); // interrupt before the first scheduler switch
+        check(caller->order == waiting_order, "iRotate cannot invalidate an outstanding wait");
+        check_eq(th(29, child), 0, "hold module entry");
+        run();
+        return child;
+    };
+    const int old = begin(old_result);
+    check_eq(th(29, tid), 0, "suspend first module wait");
+    check_eq(th(18, tid), 0, "release first module wait");
+    check_eq(status(tid), kernel::kSuspend, "release does not resume a suspended caller");
+    check_eq(th(31, tid), 0, "resume released caller");
+    run();
+    const int next = begin(new_result);
+    check_eq(th(29, tid), 0, "suspend the replacement wait");
+    check_eq(th(31, old), 0, "allow the abandoned start to finish");
+    run();
+    check_eq(status(old), kernel::kDormant, "the abandoned entry actually returned");
+    check_eq(status(tid), kernel::kWaitSuspend, "old module exit cannot wake the new wait");
+    check_eq(iop::ram32(old_result), sentinel, "old module exit cannot overwrite the released address");
+    check_eq(iop::ram32(new_result), sentinel, "the current result is still pending");
+    check_eq(th(31, tid), 0, "resume while still waiting");
+    check_eq(status(tid), kernel::kWait, "resume keeps the same module wait");
+    check_eq(th(29, tid), 0, "suspend again before the matching completion");
+    check_eq(th(31, next), 0, "allow the replacement start to finish");
+    run();
+    check_eq(status(tid), kernel::kSuspend, "matching completion preserves suspension");
+    check_eq(caller->context.r[2], module, "matching completion returns the module id");
+    check_eq(iop::ram32(new_result), 0, "matching completion publishes the entry result");
+    check_eq(th(31, tid), 0, "resume the completed caller");
+    run();
+}
+
 void check_semaphore_list(int W, int sema) {
     check_eq(th(45, W, g_scratch, 0x2C), 0, "ReferThreadRunStatus on a semaphore waiter");
     check_eq(iop::ram32(g_scratch + 8), 3, "wait type SEMA");
@@ -167,9 +237,10 @@ void check_semaphore_list(int W, int sema) {
 }  // namespace
 
 int main() {
-    const std::vector<unsigned> thbase{6, 10, 22, 24, 25, 26, 29, 30, 31, 32, 33, 42, 44, 45, 46, 47};
+    const std::vector<unsigned> thbase{6, 10, 17, 18, 22, 24, 25, 26, 29, 30, 31, 32, 33, 42, 44, 45, 46, 47};
     const std::vector<unsigned> thsemap{4, 6, 8, 9};
-    const iop_fixture::Imports imports[]{{0, "thbase", thbase}, {0x100, "thsemap", thsemap}};
+    const std::vector<unsigned> modload{7, 8};
+    const iop_fixture::Imports imports[]{{0, "thbase", thbase}, {0x100, "thsemap", thsemap}, {0x160, "modload", modload}};
     auto module = iop_fixture::module(0x200, 0x1E0, imports);
     const std::uint32_t spin = 0x1000FFFFu;  // 0x1C0 in the image: beq zero, zero, .
     std::memcpy(&module.at(0x2C0), &spin, sizeof spin);
@@ -256,6 +327,7 @@ int main() {
     run();
     check_eq(status(W), kernel::kDormant, "the permit is still available to the next waiter");
 
+    check_module_wait(module_id, modload, stub_address(thbase, 17, 0));
     std::printf("thbase: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }

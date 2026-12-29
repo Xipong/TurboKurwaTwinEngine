@@ -1,5 +1,5 @@
-// Included inside ps2::quick after the recording format and replay
-// observation source. Only the emulation thread samples live pads and RAM.
+// Included inside ps2::quick after the recording and adapter declarations.
+// Only the emulation thread samples live pads, read readiness and RAM.
 // ReplayQueue serializes those samples and owns the output file.
 
 constexpr int kFlushEvery = 60;        // frames between requested flushes; a stalled writer can increase the crash-loss window
@@ -60,7 +60,7 @@ void close_recording() {
         (void)recording_active();
         g_rec.sink.reset();
     }
-    observe_recording_reads(nullptr);
+    disc::observe_read_poll = nullptr;
     g_rec.read_poll = g_rec.first_miss = 0;
     g_rec.pad_lines.clear();
     g_rec.unflushed = 0;
@@ -159,7 +159,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at, s
         close_recording();
         return;
     }
-    observe_recording_reads([](bool ready) { return !g_rec.error.empty() ? ready : g_rec.observe_read(ready); });
+    disc::observe_read_poll = [](bool ready) { return !g_rec.error.empty() ? ready : g_rec.observe_read(ready); };
     std::fprintf(stderr, "[replay] recording the pad from frame %llu into %s\n", static_cast<unsigned long long>(g_frames), os::utf8(file).c_str());
 }
 
