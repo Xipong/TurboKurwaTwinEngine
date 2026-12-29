@@ -15,16 +15,6 @@ def main():
         ],
     }
 
-    if sys.argv[1:] == ['--windows-ninja']:
-        # Let the independent Git fixtures run while VS initializes and Ninja
-        # configures/builds. One serial boundary worker plus at most three
-        # build workers keeps the standard four-vCPU runner bounded.
-        tasks['Core boundary checks'][-1] = '-v'
-        tasks.pop('Configure standalone build')
-        tasks['Configure and build standalone'] = [
-            'cmd.exe', '/d', '/c', r'tools\ci_windows_ninja.cmd',
-        ]
-
     def run(command):
         return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, errors='backslashreplace')
