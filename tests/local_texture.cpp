@@ -102,8 +102,17 @@ int main() {
     assert(get(layout(color^(1ull<<34)))!=slot);
     const auto indexed16=texture(PSMT4,3410)|(2ull<<51);
     const auto narrow=get(layout(indexed16,0,0x42));
-    assert(get(layout(indexed16|(7ull<<61)|(31ull<<37),0,0x42))==narrow);
+    assert(get(layout(indexed16|(7ull<<61)|(3ull<<35),0,0x42))==narrow);
     assert(get(layout(indexed16,0,0x43))!=narrow);
+    // One chart can alternate between palettes loaded from two different
+    // addresses. Retain both immutable publications across A/B/A draws.
+    const auto original=palette[3];
+    palette[3]^=0x7fffu;
+    assert(get(layout(indexed16|(31ull<<37),0,0x42))!=narrow);
+    palette[3]=original;
+    assert(get(layout(indexed16,0,0x42))==narrow);
+    palette[3]^=1u;
+    assert(get(layout(indexed16,0,0x42))!=narrow);
 
     // High atlas crop starts beyond the physical wrap, then fits one page.
     const auto chart=layout(texture(PSMCT32,16383,6,9),8|(384ull<<24)|(415ull<<34));

@@ -27,10 +27,11 @@ struct LocalTexture {
 
     LocalTexture(ImageBinding b,std::uint64_t alpha,std::uint64_t m1,std::uint64_t m2,unsigned last)
         : binding(b),texa(alpha) {
-        // TFX is applied by the draw. CBP and CLD select a palette upload,
-        // whose latched bytes are checked separately at draw time.
+        // TFX belongs to the draw and CLD to the transfer. Keep the palette
+        // address in the key so alternating banks do not evict each other.
+        // The latched entries themselves still decide if a revision is valid.
         constexpr auto address_and_tcc=(1ull<<35)-1;
-        constexpr auto palette_layout=0x3ffull<<51; // CPSM, CSM, CSA
+        constexpr auto palette_layout=0xffffffull<<37; // CBP, CPSM, CSM, CSA
         binding.tex0&=address_and_tcc|(gs::is_indexed(format())?palette_layout:0);
         const auto alpha_format=gs::is_indexed(format()) ? cpsm() : format();
         if(alpha_format==gs::PSMCT32 || (gs::is_indexed(format()) && alpha_format==gs::PSMCT24))texa=0;
