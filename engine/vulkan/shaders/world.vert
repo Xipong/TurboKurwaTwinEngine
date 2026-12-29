@@ -1,9 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "world_vertex.glsl"
-#ifndef AT1_UNLIT_TRIANGLE_ENTRY
-layout(location=0) in uint source_index;
-#endif
 layout(std140,set=0,binding=2) uniform PoseUniform { WorldView world_view_uniform; };
 layout(std140,set=1,binding=2) uniform CameraUniform { WorldCamera world_camera_uniform; };
 void main() {
@@ -17,7 +14,14 @@ void main() {
     world_view.parameters.x=world_view_uniform.parameters.x;
     world_view.source_count=world_view_uniform.source_count;
     world_view.floor_info.w=world_view_uniform.floor_info.w;
-    emit_raster_vertex(unlit_model_triangle(uint(gl_VertexIndex),0u,false,false));
+#ifdef AT1_INTERLOCK_DEPTH
+    // Ordered whole meshes use the same compact index stream as indirect draws.
+    const bool compact=true;
+#else
+    // Snapshot ranges are still addressed by the original primitive ordinal.
+    const bool compact=false;
+#endif
+    emit_raster_vertex(unlit_model_triangle(uint(gl_VertexIndex),0u,false,compact));
 #else
     world_view=world_view_uniform;
     // The packed object chart needs no camera reads. A shared identity
@@ -35,9 +39,9 @@ void main() {
     }
 #ifdef AT1_COVERED_FIELD
     if(world_view.parameters.z>=0.0)qmap_chart=world_billboard_chart();
-    emit_raster_vertex(world_vertex_output(WorldIndex(source_index),0u,uint(gl_VertexIndex),true));
+    emit_raster_vertex(world_vertex_output(0u,uint(gl_VertexIndex),true));
 #else
-    emit_raster_vertex(world_vertex_output(WorldIndex(source_index),AT1_MODEL_TRIANGLES ? 0u : uint(gl_InstanceIndex),uint(gl_VertexIndex),true));
+    emit_raster_vertex(world_vertex_output(AT1_MODEL_TRIANGLES ? 0u : uint(gl_InstanceIndex),uint(gl_VertexIndex),true));
 #endif
 #endif
 }

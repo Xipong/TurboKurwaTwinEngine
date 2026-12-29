@@ -528,6 +528,7 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
     let (mut sets, mut bindings, mut types, mut variables) =
         (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let (mut block, mut buffer_block) = (BTreeSet::new(), BTreeSet::new());
+    let mut locations = BTreeMap::new();
     let mut entry_points = 0;
     let mut modes = BTreeSet::new();
     let (mut begin_interlock, mut end_interlock, mut terminates) = (0, 0, false);
@@ -554,6 +555,7 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
             71 => match inst[2] { // OpDecorate
                 2 => { block.insert(inst[1]); }
                 3 => { buffer_block.insert(inst[1]); }
+                30 => { locations.insert(inst[1], inst[3]); }
                 33 => { bindings.insert(inst[1], inst[3]); }
                 34 => { sets.insert(inst[1], inst[3]); }
                 _ => {}
@@ -566,6 +568,22 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
         i += count;
     }
     assert_eq!(entry_points, 1, "expected exactly one entry point: {}", entry.file);
+    // Resident World meshes use VertexIndex. Only the indirect roster
+    // consumes a candidate ID. Prepared and indexed models have real inputs.
+    let vertex_inputs: Option<&[u32]> = match entry.source {
+        "world.vert" | "world_feedback_capture.vert" => Some(&[]),
+        "world_indirect.vert" => Some(&[0]),
+        "paired_world.vert" => Some(&[0, 1, 2, 3]),
+        "material_model.vert" => Some(&[0, 1, 2]),
+        _ => None,
+    };
+    if let Some(expected) = vertex_inputs {
+        let mut inputs: Vec<_> = locations.into_iter()
+            .filter_map(|(id, location)| (variables[&id].1 == 1).then_some(location))
+            .collect();
+        inputs.sort_unstable();
+        assert_eq!(inputs, expected, "vertex input ABI mismatch: {}", entry.file);
+    }
     if matches!(entry.source, "raster_map_ordered.frag" | "raster_field_ordered.frag" | "ct24_ordered.frag") {
         // Keep this compiler contract independent of inlining/DCE choices.
         // No late depth export or invocation termination may reintroduce the

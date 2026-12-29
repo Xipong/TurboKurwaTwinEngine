@@ -118,7 +118,7 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
         result.clip=model_product(p.camera,position);
         source_stq.z=1.0;
     } else {
-        result.clip=model_product(world_rigid_chart,position);
+        result.clip=native_model_position(world_rigid_chart,position.xyz);
     }
     precise vec4 color=vertex.color;
     if(!UNLIT_MODEL && (program==0u || program==1u || program==5u || program==11u)) {

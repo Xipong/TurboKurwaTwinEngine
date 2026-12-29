@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "material_vertex.glsl"
+#include "native_model.glsl"
 layout(location=0) in vec3 local_position;
 layout(location=1) in vec2 uv;
 layout(location=2) in uvec4 color;
@@ -16,8 +17,7 @@ layout(std140,set=2,binding=0) uniform ModelState {
 // Preserve the authored order of operations at both author ticks. In particular,
 // composing viewport with the matrix first would change depth at shared edges.
 vec4 project(Transform pose) {
-    mat4 m=pose.object_to_clip;
-    precise vec4 p=m[0]*local_position.x+m[1]*local_position.y+m[2]*local_position.z+m[3];
+    precise vec4 p=native_model_position(pose.object_to_clip,local_position);
     precise vec2 xy=p.xy*pose.viewport.xy+p.w*pose.viewport.zw;
     // Hardware division may use a rounded reciprocal. Correct its residual
     // before comparing coplanar road decals against the depth attachment.
