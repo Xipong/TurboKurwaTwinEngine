@@ -47,7 +47,7 @@ bool ImageMaterial::upload(const MaterialPipeline &materials, At1VkDevice device
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding,unsigned repeat_axes,unsigned mip_count) {
     if (texture_ || !device) return false;
-    auto limits=AT1_VK_LIMITS_INIT;
+    auto limits=At1VkLimits{};
     if (at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success) return false;
     std::vector<std::byte> scratch;
     return upload_reusing(materials,device,width,height,rgba,linear,encoding,
@@ -76,11 +76,11 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
     }
     if (!prepared.empty()) rgba=prepared;
 
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={width,height,1};
     desc.mipLevelCount=mip_count;
     desc.format=MaterialPipeline::color_format;
-    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
     const auto texture=at1VkDeviceCreateTexture(device,&desc);
     if (!texture) return false;
     const auto group=materials.create_material(device,texture,linear,repeat_axes);
@@ -89,11 +89,11 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
         return false;
     }
 
-    auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto dst=At1VkImageSlice{};
     dst.texture=texture;
-    auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout.bytesPerRow=width*4;
-    layout.rowsPerImage=height;
+    auto layout=At1VkBufferPitch{};
+    layout.rowLength=width;
+    layout.imageHeight=height;
     const auto upload=[&]() -> bool {
         if (mip_count==1) return at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
         return levels.upload_packed(device,texture,rgba);
@@ -112,7 +112,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
 TextureResourceManager::TextureResourceManager(const MaterialPipeline &materials,
         At1VkDevice device)
     : materials_(materials), device_(device) {
-    auto limits = AT1_VK_LIMITS_INIT;
+    auto limits = At1VkLimits{};
     if (materials.ready() && device && at1VkDeviceGetLimits(device, &limits) == At1VkStatus_Success)
         max_extent_ = limits.maxTextureDimension2D;
 }
@@ -136,10 +136,10 @@ TextureSurface::~TextureSurface() {
 std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(
         TextureExtent size,bool snapshot,bool needs_depth) const {
     auto surface = std::make_unique<TextureSurface>();
-    auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc = At1VkTextureDescriptor{};
     desc.size = {size.width,size.height,1};
     desc.format = MaterialPipeline::color_format;
-    desc.usage = At1VkTextureUsage_TextureBinding | (snapshot ? At1VkTextureUsage_CopyDst : At1VkTextureUsage_CopySrc);
+    desc.usage = At1VkTextureUsage_Sampled | (snapshot ? At1VkTextureUsage_TransferDst : At1VkTextureUsage_TransferSrc);
     if (needs_depth) desc.usage |= At1VkTextureUsage_ColorAttachment;
     if (!snapshot && materials_.supports_local_color()) desc.usage |= At1VkTextureUsage_InputAttachment;
     surface->color = at1VkDeviceCreateTexture(device_, &desc);

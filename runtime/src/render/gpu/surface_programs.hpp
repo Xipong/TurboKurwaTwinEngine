@@ -50,19 +50,19 @@ inline constexpr At1VkPresentMode choose_surface_mode(const At1VkSurfaceCapabili
 
 inline const char *acquire_status_name(unsigned status) {
     switch (status) {
-    case At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal: return "SuccessOptimal";
-    case At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal: return "SuccessSuboptimal";
-    case At1VkSurfaceGetCurrentTextureStatus_Timeout: return "Timeout";
-    case At1VkSurfaceGetCurrentTextureStatus_Outdated: return "Outdated";
-    case At1VkSurfaceGetCurrentTextureStatus_Lost: return "Lost";
-    case At1VkSurfaceGetCurrentTextureStatus_Error: return "Error";
-    case At1VkSurfaceGetCurrentTextureStatus_Occluded: return "Occluded";
+    case At1VkAcquireResult_Ready: return "SuccessOptimal";
+    case At1VkAcquireResult_Suboptimal: return "SuccessSuboptimal";
+    case At1VkAcquireResult_Timeout: return "Timeout";
+    case At1VkAcquireResult_Outdated: return "Outdated";
+    case At1VkAcquireResult_Lost: return "Lost";
+    case At1VkAcquireResult_Error: return "Error";
+    case At1VkAcquireResult_Occluded: return "Occluded";
     default: return "unknown";
     }
 }
 
 inline At1VkSampler create_blit_sampler(At1VkDevice device) {
-    auto sampler=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+    auto sampler=At1VkSamplerDescriptor{};
     sampler.minFilter=sampler.magFilter=At1VkFilterMode_Nearest;
     sampler.addressModeU=sampler.addressModeV=At1VkAddressMode_ClampToEdge;
     return at1VkDeviceCreateSampler(device,&sampler);
@@ -126,22 +126,19 @@ struct SurfaceShader {
         if(!module)module.reset(at1VkLoadShaderProgram(device,program));
         if(!layout)layout=descriptors::single_set(device,bindings);
         if(!module || !layout)return false;
-        auto blend=AT1_VK_BLEND_STATE_INIT;
-        blend.color.operation=blend.alpha.operation=At1VkBlendOperation_Add;
-        blend.color.srcFactor=At1VkBlendFactor_SrcAlpha;
-        blend.alpha.srcFactor=At1VkBlendFactor_One;
-        blend.color.dstFactor=blend.alpha.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
-        auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
-        color.blend=blending ? &blend : nullptr;
+        At1VkColorTargetState color{};
+        color.blend.blendEnable=blending;
+        color.blend.srcColorBlendFactor=At1VkBlendFactor_SrcAlpha;
+        color.blend.dstColorBlendFactor=color.blend.dstAlphaBlendFactor=At1VkBlendFactor_OneMinusSrcAlpha;
         color.format=pending.format;
-        auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+        auto fragment=At1VkFragmentState{};
         fragment.module=module.get();fragment.targetCount=1;fragment.targets=&color;
-        auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto desc=At1VkRenderPipelineDescriptor{};
         desc.layout=layout.get();desc.vertex.module=module.get();desc.fragment=&fragment;
         for(const auto &[entry,slot,vertex,unorm_only]:fragments) {
             if(unorm_only && !pending.unorm8())continue;
-            desc.vertex.entryPoint={vertex,AT1_VK_STRLEN};
-            fragment.entryPoint={entry,AT1_VK_STRLEN};
+            desc.vertex.entryPoint=at1VkText(vertex);
+            fragment.entryPoint=at1VkText(entry);
             pending.*slot=at1VkDeviceCreateRenderPipeline(device,&desc);
             if(!(pending.*slot))return false;
         }

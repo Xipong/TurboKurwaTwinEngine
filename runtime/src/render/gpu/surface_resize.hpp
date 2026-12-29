@@ -56,32 +56,32 @@ private:
         return z>=1.f ? std::bit_cast<std::uint32_t>(1.f) : word;
     }
     static void upload_plane(At1VkDevice device, At1VkEncoder encoder, At1VkTexture target,
-                             At1VkTextureAspect aspect, At1VkExtent3D extent,
+                             At1VkImageAspect aspect, At1VkImageSize extent,
                              std::span<const std::uint32_t> samples,std::uint32_t top=0) {
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto desc=At1VkBufferDescriptor{};
         desc.label={"native plane restore",20};
         desc.size=samples.size_bytes();
-        desc.usage=At1VkBufferUsage_CopySrc;
+        desc.usage=At1VkBufferUsage_TransferSrc;
         desc.memory=At1VkMemory_Upload;
         using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
         Buffer buffer(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
         auto *mapped=buffer ? at1VkBufferHostPointer(buffer.get()) : nullptr;
         if (!mapped) throw std::runtime_error("Cannot map native restore plane");
         if constexpr(std::endian::native==std::endian::little) {
-            if(aspect==At1VkTextureAspect_DepthOnly)
+            if(aspect==At1VkImageAspect_Depth)
                 std::ranges::transform(samples,static_cast<std::uint32_t *>(mapped),raster_depth_bits);
             else
                 std::memcpy(mapped,samples.data(),samples.size_bytes());
         } else {
             auto *bytes=static_cast<std::uint8_t *>(mapped);
             for(auto word:samples) {
-                if(aspect==At1VkTextureAspect_DepthOnly)word=raster_depth_bits(word);
+                if(aspect==At1VkImageAspect_Depth)word=raster_depth_bits(word);
                 for(unsigned shift=0;shift<32;shift+=8)*bytes++=std::uint8_t(word>>shift);
             }
         }
-        auto from=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+        auto from=At1VkBufferSlice{};
         from.buffer=buffer.get();
-        auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto to=At1VkImageSlice{};
         to.texture=target;to.aspect=aspect;to.origin.y=top;
         if (!at1VkBufferFlush(buffer.get(),0,desc.size) ||
             !at1VkEncoderCopyBufferToTexture(encoder,&from,&to,&extent))
@@ -96,7 +96,7 @@ private:
         unsigned n=0;
         if (color) {
             auto &attachment=colors[n++];
-            attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            attachment=At1VkRenderPassColorAttachment{};
             attachment.view=color;
             attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
             attachment.clearValue={double(rgba&255u)/255,double((rgba>>8)&255u)/255,
@@ -104,14 +104,14 @@ private:
         }
         if(integer) {
             auto &exact=colors[n++];
-            exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            exact=At1VkRenderPassColorAttachment{};
             exact.view=integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
-            exact.clearValue.r=raw;
+            exact.clearValue.uint32[0]=raw;
         }
-        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto z=At1VkRenderPassDepthStencilAttachment{};
         z.view=depth;z.depthLoadOp=At1VkLoadOp_Clear;z.depthStoreOp=At1VkStoreOp_Store;
         z.depthClearValue=floating;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto desc=At1VkRenderPassDescriptor{};
         desc.colorAttachments=colors.data();desc.colorAttachmentCount=n;desc.depthStencilAttachment=&z;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
         if (!pass) throw std::runtime_error("Cannot clear constant saved surface planes");
@@ -121,15 +121,15 @@ private:
         descriptors::Shader shader(at1VkLoadShaderProgram(device_,At1VkShaderProgram_SurfaceResize),at1VkShaderModuleRelease);
         const auto module=shader.get();
         if(!module)throw std::runtime_error("Cannot load native surface resize");
-        auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto descriptor=At1VkRenderPipelineDescriptor{};
         descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
-        std::array<At1VkColorTargetState,2> targets{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
+        std::array<At1VkColorTargetState,2> targets{At1VkColorTargetState{},At1VkColorTargetState{}};
         targets[0].format=At1VkTextureFormat_RGBA8Unorm;targets[1].format=At1VkTextureFormat_R32Uint;
-        auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+        auto fragment=At1VkFragmentState{};
         fragment.module=module;fragment.entryPoint={"fragment",8};
         fragment.targetCount=targets.size();fragment.targets=targets.data();descriptor.fragment=&fragment;
-        auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-        depth.format=At1VkTextureFormat_Depth32Float;depth.depthWriteEnabled=AT1_VK_TRUE;
+        auto depth=At1VkDepthStencilState{};
+        depth.format=At1VkTextureFormat_D32Float;depth.depthWriteEnabled=1u;
         depth.depthCompare=At1VkCompareFunction_Always;descriptor.depthStencil=&depth;
         constexpr At1VkDescriptorSetLayoutEntry entries[]{
             {0,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
@@ -162,11 +162,11 @@ private:
     void record(At1VkDevice device,At1VkEncoder encoder,Attachments source,Attachments destination,
                 const std::array<std::uint32_t,12> &values) {
         std::array<At1VkDescriptorSetEntry,4> entries;
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=At1VkDescriptorSetEntry{};entries[i].binding=i;}
         entries[0].textureView=source.color;entries[1].textureView=source.integer;entries[2].textureView=source.depth;
         parameters_.upload(device,values).bind(entries[3]);
         parameters_.flush();
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto descriptor=At1VkDescriptorSetDescriptor{};
         const bool depth_write=destination.depth!=nullptr;
         const bool color_write=destination.color!=nullptr;
         const std::array color_entries{entries[0],entries[3]};
@@ -188,13 +188,13 @@ private:
         if(!group)throw std::runtime_error("Cannot bind native surface resize");
         std::array<At1VkRenderPassColorAttachment,2> colors;
         for(auto &color:colors) {
-            color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-            color.loadOp=At1VkLoadOp_Undefined;color.storeOp=At1VkStoreOp_Store;
+            color=At1VkRenderPassColorAttachment{};
+            color.loadOp=At1VkLoadOp_DontCare;color.storeOp=At1VkStoreOp_Store;
         }
         colors[0].view=destination.color;colors[1].view=destination.integer;
-        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=destination.depth;depth.depthLoadOp=At1VkLoadOp_Undefined;depth.depthStoreOp=At1VkStoreOp_Store;
-        auto pass_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto depth=At1VkRenderPassDepthStencilAttachment{};
+        depth.view=destination.depth;depth.depthLoadOp=At1VkLoadOp_DontCare;depth.depthStoreOp=At1VkStoreOp_Store;
+        auto pass_descriptor=At1VkRenderPassDescriptor{};
         pass_descriptor.label={"native surface resize",21};
         pass_descriptor.colorAttachmentCount=unsigned(color_write)+unsigned(destination.integer!=nullptr);
         pass_descriptor.colorAttachments=color_write ? colors.data() : &colors[1];
@@ -225,7 +225,7 @@ public:
         reset();device_=device;
         try {
             initialize_resize(false);
-            auto limits=AT1_VK_LIMITS_INIT;
+            auto limits=At1VkLimits{};
             if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
                 throw std::runtime_error("Cannot query native surface restore limits");
             restore_buffer_limit_=limits.maxBufferSize;
@@ -288,14 +288,14 @@ public:
         if(clear_depth && (!with_color || clear_color))return;
         for(std::uint32_t top=0;top<height;) {
             const auto n=std::min<std::uint32_t>(rows,height-top);
-            const At1VkExtent3D extent{width,n,1};
+            const At1VkImageSize extent{width,n,1};
             const auto offset=std::size_t(top)*width,length=std::size_t(n)*width;
             if(with_color)
-                upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color.subspan(offset,length),top);
+                upload_plane(device,encoder,destination.color,At1VkImageAspect_Auto,extent,color.subspan(offset,length),top);
             if(with_depth && !clear_depth) {
                 if(with_raw)
-                    upload_plane(device,encoder,destination.integer,At1VkTextureAspect_All,extent,raw_depth.subspan(offset,length),top);
-                upload_plane(device,encoder,destination.depth,At1VkTextureAspect_DepthOnly,extent,float_depth_bits.subspan(offset,length),top);
+                    upload_plane(device,encoder,destination.integer,At1VkImageAspect_Auto,extent,raw_depth.subspan(offset,length),top);
+                upload_plane(device,encoder,destination.depth,At1VkImageAspect_Depth,extent,float_depth_bits.subspan(offset,length),top);
             }
             top+=n;
         }

@@ -12,17 +12,17 @@ unsafe fn make_group(device: At1VkDevice, layout: At1VkDescriptorSetLayout,
 }
 
 pub(super) unsafe fn outputs(device: At1VkDevice) {
-    let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
+    let extent = At1VkImageSize { width: 2, height: 2, layers: 1 };
     let texture = |rgba: [u8; 4]| {
         let image = at1VkDeviceCreateTexture(device, &At1VkTextureDescriptor {
             size: extent, format: At1VkTextureFormat_RGBA8Unorm, mipLevelCount: 1,
-            usage: At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst, ..Default::default()
+            usage: At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst, ..Default::default()
         });
         assert!(!image.is_null());
         let pixels = [rgba; 4];
-        assert_ne!(at1VkUploadTexture(device, &At1VkTexelCopyTextureInfo {
+        assert_ne!(at1VkUploadTexture(device, &At1VkImageSlice {
             texture: image, ..Default::default()
-        }, pixels.as_ptr().cast(), 16, &At1VkTexelCopyBufferLayout::default(), &extent), 0);
+        }, pixels.as_ptr().cast(), 16, &At1VkBufferPitch::default(), &extent), 0);
         image
     };
     let red = texture([255, 0, 0, 255]);
@@ -32,7 +32,7 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
     let stride = ref_handle::<Device, _>(device).adapter.properties.limits
         .min_uniform_buffer_offset_alignment.max(16);
     let tint = at1VkDeviceCreateBuffer(device, &At1VkBufferDescriptor {
-        size: stride + 16, usage: At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst, ..Default::default()
+        size: stride + 16, usage: At1VkBufferUsage_Uniform | At1VkBufferUsage_TransferDst, ..Default::default()
     });
     assert!(!tint.is_null());
     for (offset, value) in [(0, 1f32), (stride, 0.5)] {
@@ -85,7 +85,7 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
     });
     assert!(!layout.is_null());
     let color = At1VkColorTargetState {
-        format: At1VkTextureFormat_RGBA8Unorm, writeMask: At1VkColorWriteMask_All, ..Default::default()
+        format: At1VkTextureFormat_RGBA8Unorm, blend: vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA), ..Default::default()
     };
     let fragment = At1VkFragmentState {
         module: shader, entryPoint: message_view("fs"), targetCount: 1, targets: &color, ..Default::default()
@@ -109,10 +109,10 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
     let pixels = compare_recorders(device, 64, |encoder| {
         let target = at1VkDeviceCreateTexture(device, &At1VkTextureDescriptor {
             size: extent, format: At1VkTextureFormat_RGBA8Unorm, mipLevelCount: 1,
-            usage: At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc, ..Default::default()
+            usage: At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc, ..Default::default()
         });
         let output = at1VkDeviceCreateBuffer(device, &At1VkBufferDescriptor {
-            size: 64, usage: At1VkBufferUsage_CopyDst, memory: At1VkMemory_Readback, ..Default::default()
+            size: 64, usage: At1VkBufferUsage_TransferDst, memory: At1VkMemory_Readback, ..Default::default()
         });
         assert!(!target.is_null() && !output.is_null());
         for (index, group) in [peer, blue_group, half_group, whole_group].into_iter().enumerate() {
@@ -126,11 +126,11 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
             at1VkRenderPassSetDescriptorSet(pass, 0, group, 0, ptr::null());
             at1VkRenderPassDraw(pass, 3, 1, 0, 0);
             at1VkRenderPassEnd(pass);
-            at1VkEncoderCopyTextureToBuffer(encoder, &At1VkTexelCopyTextureInfo {
+            at1VkEncoderCopyTextureToBuffer(encoder, &At1VkImageSlice {
                 texture: target, ..Default::default()
-            }, &At1VkTexelCopyBufferInfo {
-                buffer: output, layout: At1VkTexelCopyBufferLayout {
-                    offset: (index * 16) as u64, bytesPerRow: 8, rowsPerImage: 2, ..Default::default()
+            }, &At1VkBufferSlice {
+                buffer: output, layout: At1VkBufferPitch {
+                    offset: (index * 16) as u64, rowLength: 2, imageHeight: 2, ..Default::default()
                 }
             }, &extent);
         }

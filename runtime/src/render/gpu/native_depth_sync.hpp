@@ -74,7 +74,7 @@ private:
             if(!module)return false;
             auto &pipeline=depth_sync_pipeline_[unsigned(derive)];
             pipeline=descriptors::compute(device_,layout.get(),module.get(),{"main",4},
-                {derive ? "native depth export" : "native authored depth",AT1_VK_STRLEN});
+                at1VkText(derive ? "native depth export" : "native authored depth"));
             if(!pipeline)return false;
         }
         return true;
@@ -87,14 +87,14 @@ private:
         const auto layout=descriptors::single_set(device_,depth_import_layout_);
         descriptors::Shader module(at1VkLoadShaderProgram(device_,At1VkShaderProgram_DepthImport),at1VkShaderModuleRelease);
         if(layout && module) {
-            auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-            depth.format=At1VkTextureFormat_Depth32Float;
-            depth.depthWriteEnabled=AT1_VK_TRUE;depth.depthCompare=At1VkCompareFunction_Always;
-            auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-            fragment.module=module.get();fragment.entryPoint={"fs_depth_import",AT1_VK_STRLEN};
-            auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-            desc.label={"native interlock depth publication",AT1_VK_STRLEN};
-            desc.layout=layout.get();desc.vertex.module=module.get();desc.vertex.entryPoint={"vs_depth_import",AT1_VK_STRLEN};
+            auto depth=At1VkDepthStencilState{};
+            depth.format=At1VkTextureFormat_D32Float;
+            depth.depthWriteEnabled=1u;depth.depthCompare=At1VkCompareFunction_Always;
+            auto fragment=At1VkFragmentState{};
+            fragment.module=module.get();fragment.entryPoint=at1VkText("fs_depth_import");
+            auto desc=At1VkRenderPipelineDescriptor{};
+            desc.label=at1VkText("native interlock depth publication");
+            desc.layout=layout.get();desc.vertex.module=module.get();desc.vertex.entryPoint=at1VkText("vs_depth_import");
             desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
             desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
             desc.fragment=&fragment;desc.depthStencil=&depth;
@@ -116,17 +116,17 @@ public:
         if(!box.area())return;
         if(!device_ || !build_depth_import())throw std::runtime_error("Native interlock depth publication unavailable");
         if(!cache.group || cache.layout!=depth_import_layout_ || cache.source!=raw) {
-            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=raw;
-            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            auto entry=At1VkDescriptorSetEntry{};entry.textureView=raw;
+            auto desc=At1VkDescriptorSetDescriptor{};
             desc.layout=depth_import_layout_;desc.entryCount=1;desc.entries=&entry;
             const auto group=at1VkDeviceCreateDescriptorSet(device_,&desc);
             if(!group)throw std::runtime_error("Native interlock depth publication bindings unavailable");
             cache.reset();cache.layout=depth_import_layout_;cache.source=raw;cache.group=group;
         }
-        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto depth=At1VkRenderPassDepthStencilAttachment{};
         depth.view=floating;depth.depthLoadOp=At1VkLoadOp_Load;depth.depthStoreOp=At1VkStoreOp_Store;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        desc.label={"native interlock depth publication",AT1_VK_STRLEN};desc.depthStencilAttachment=&depth;
+        auto desc=At1VkRenderPassDescriptor{};
+        desc.label=at1VkText("native interlock depth publication");desc.depthStencilAttachment=&depth;
         desc.renderArea[0]=box.x;desc.renderArea[1]=box.y;desc.renderArea[2]=box.w;desc.renderArea[3]=box.h;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
         if(!pass)throw std::runtime_error("Cannot begin native interlock depth publication");
@@ -158,12 +158,12 @@ public:
         const auto region=regions_.upload(device_,{box.x,box.y,box.w,box.h,unsigned(preserve_float)});
         regions_.flush();
         if(!cache.group || cache.layout!=layout || cache.source!=source || cache.target!=target || cache.regions!=region.buffer) {
-            At1VkDescriptorSetEntry e[3]={AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-                                         AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+            At1VkDescriptorSetEntry e[3]={At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},
+                                         At1VkDescriptorSetEntry{}};
             e[0].textureView=source;
             e[1].binding=1;e[1].buffer=region.buffer;e[1].size=region.size;
             e[2].binding=2;e[2].textureView=target;
-            auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout;gd.entryCount=std::size(e);gd.entries=e;
+            auto gd=At1VkDescriptorSetDescriptor{};gd.layout=layout;gd.entryCount=std::size(e);gd.entries=e;
             const auto group=at1VkDeviceCreateDescriptorSet(device_,&gd);
             if(!group)throw std::runtime_error("Native depth export bindings unavailable");
             cache.reset();cache.layout=layout;cache.source=source;

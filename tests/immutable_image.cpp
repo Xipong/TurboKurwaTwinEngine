@@ -6,6 +6,14 @@
 #include <cstdio>
 #include <map>
 #include <stdexcept>
+#include <string_view>
+
+// The renderer shares these records with ash without repacking the fields.
+static_assert(sizeof(At1VkAttachmentBlend)==32 && alignof(At1VkAttachmentBlend)==4);
+static_assert(offsetof(At1VkAttachmentBlend,colorWriteMask)==28);
+static_assert(sizeof(At1VkStencilOpState)==28 && alignof(At1VkStencilOpState)==4);
+static_assert(offsetof(At1VkStencilOpState,compareMask)==16);
+static_assert(sizeof(At1VkClearColor)==16 && alignof(At1VkClearColor)==4);
 
 namespace {
 using namespace at1::texture_sampling;
@@ -17,7 +25,7 @@ void check(bool ok,const char *why) {
 }
 
 At1VkBuffer buffer(At1VkDevice device,unsigned bytes,At1VkBufferUsage usage,At1VkMemory memory) {
-    auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto desc=At1VkBufferDescriptor{};
     desc.size=bytes;desc.usage=usage;desc.memory=memory;
     auto result=at1VkDeviceCreateBuffer(device,&desc);
     check(result,"buffer");
@@ -39,7 +47,7 @@ void promotion(At1VkDevice device,unsigned af) {
     const Key rgb{pixels,pixels->data(),rgba};
     const Key sampled{pixels,pixels->data(),{4,2,1,false}};
     std::map<Key,At1VkBuffer> sources;
-    auto base=buffer(device,sizeof(Words),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc,At1VkMemory_Upload);
+    auto base=buffer(device,sizeof(Words),At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc,At1VkMemory_Upload);
     sources.emplace(rgb,base);
     auto mapped=at1VkBufferHostPointer(base);
     check(mapped,"map");
@@ -51,7 +59,7 @@ void promotion(At1VkDevice device,unsigned af) {
           !sources.contains({std::make_shared<int>(1),pixels->data(),rgba}),"immutable slice identity");
 
     // One reader has been submitted. Another is held past owner release.
-    auto readback=buffer(device,112,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    auto readback=buffer(device,112,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
     const auto reader=[&](unsigned offset) {
         auto old=at1VkBeginEncoding(device);
         at1VkEncoderCopyBufferToBuffer(old,base,0,readback,offset,sizeof(Words));
@@ -62,9 +70,9 @@ void promotion(At1VkDevice device,unsigned af) {
     at1VkCommandBufferRelease(submitted);
     auto before=reader(sizeof(Words));
     const unsigned levels=af ? 3 : 1;
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={4,2,1};desc.format=At1VkTextureFormat_RGBA8Unorm;
-    desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
+    desc.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_Sampled;
     desc.mipLevelCount=levels;
     auto texture=at1VkDeviceCreateTexture(device,&desc);
     auto sampler=create_sampler(device,0,true,af);
@@ -83,11 +91,11 @@ void promotion(At1VkDevice device,unsigned af) {
     receipt.use(next);
     unsigned offset=2*sizeof(Words);
     for(unsigned i=0;i<levels;++i) {
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto src=At1VkImageSlice{};
         src.texture=texture;src.mipLevel=i;
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        const At1VkExtent3D size{4u>>i,std::max(1u,2u>>i),1};
-        dst.buffer=readback;dst.layout={offset,size.width*4,size.height};
+        auto dst=At1VkBufferSlice{};
+        const At1VkImageSize size{4u>>i,std::max(1u,2u>>i),1};
+        dst.buffer=readback;dst.layout={offset,size.width,size.height};
         at1VkEncoderCopyTextureToBuffer(next,&src,&dst,&size);
         offset+=size.width*size.height*4;
     }
@@ -108,20 +116,21 @@ void promotion(At1VkDevice device,unsigned af) {
 }
 }
 
-int main() try {
-    auto instance_desc=AT1_VK_INSTANCE_DESCRIPTOR_INIT;
+int main(int argc,char **argv) try {
+    check(argc==1 || (argc==2 && std::string_view(argv[1])=="--gpu"),"usage: ps2_immutable_image [--gpu]");
+    auto instance_desc=At1VkInstanceDescriptor{};
     auto instance=at1VkCreateInstance(&instance_desc);
     check(instance,"instance");
     std::atomic<unsigned> errors{};
-    auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
-    desc.preference=At1VkDevicePreference_Software;
-    desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice,At1VkErrorType,At1VkStringView message,void *context) {
+    auto desc=At1VkDeviceDescriptor{};
+    desc.preference=argc==2 ? At1VkDevicePreference_HighPerformance : At1VkDevicePreference_Software;
+    desc.uncapturedErrorCallbackInfo.context=&errors;
+    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice,At1VkErrorType,At1VkText message,void *context) {
         ++*static_cast<std::atomic<unsigned> *>(context);
         std::fprintf(stderr,"%.*s\n",int(message.length),message.data);
     };
     auto device=at1VkCreateDevice(instance,&desc);
-    check(device,"software Vulkan device");
+    check(device,"Vulkan device");
     for(unsigned af:{0u,1u,8u})promotion(device,af);
     at1VkDeviceRelease(device);
     at1VkInstanceRelease(instance);

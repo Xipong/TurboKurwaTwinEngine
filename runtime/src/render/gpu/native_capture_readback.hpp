@@ -170,11 +170,11 @@ public:
         const auto required=tiles*capture_tiles::tile_bytes;
         auto result=std::make_shared<Result>(device_,*lost_,output(required),frame,required);
         std::array<At1VkDescriptorSetEntry,3> entries;
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=At1VkDescriptorSetEntry{};entries[i].binding=i;}
         entries[0].textureView=source;
         entries[1].buffer=coordinates_.get();entries[1].size=(width+height)*sizeof(std::uint32_t);
         entries[2].buffer=result->buffer.get();entries[2].size=result->size;
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto descriptor=At1VkDescriptorSetDescriptor{};
         descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1VkDeviceCreateDescriptorSet(device_,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native capture source");

@@ -177,7 +177,7 @@ impl Default for SurfaceState {
             retired: Vec::new(),
             texture: None,
             next_slot: 0,
-            unavailable: At1VkSurfaceGetCurrentTextureStatus_Error,
+            unavailable: At1VkAcquireResult_Error,
             occluded_device: None,
             timing: wsi_timing_requested().then(WsiTiming::new),
         }
@@ -286,7 +286,7 @@ pub(crate) struct SurfaceFrame {
 
 // The window is an attachment and a capture/copy target. Shader inputs and
 // storage outputs belong to offscreen scene images with stable read layouts.
-const WINDOW_USAGE: u32 = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
+const WINDOW_USAGE: u32 = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst;
 
 impl SurfaceFrame {
     pub fn needs_initial_layout(&self) -> bool { !self.reacquired_present }
@@ -443,7 +443,7 @@ impl SurfaceFrame {
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
-        let transfer = generation.usage & At1VkTextureUsage_CopyDst != 0;
+        let transfer = generation.usage & At1VkTextureUsage_TransferDst != 0;
         let attachment = generation.usage & At1VkTextureUsage_ColorAttachment != 0;
         let (layout, stage, access) = if transfer {
             (
@@ -1083,7 +1083,7 @@ impl Surface {
         state.texture = None;
         let result = unsafe { texture.surface_frame().unwrap().discard() };
         if result.is_err() {
-            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+            state.unavailable = At1VkAcquireResult_Error;
         }
         drop(state);
         if let Err(error) = result {
@@ -1181,7 +1181,7 @@ unsafe fn configure(
     let surface = ref_handle::<Surface, _>(surface);
     let device = clone_handle::<Device, _>(config.device);
     let mut state = surface.state.lock();
-    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+    state.unavailable = At1VkAcquireResult_Error;
     state.occluded_device = None;
     if let Err(error) = state.discard_current() {
         drop(state);
@@ -1195,7 +1195,7 @@ unsafe fn configure(
     if config.width == 0 || config.height == 0 {
         // Minimize does not manufacture a 1x1 swapchain or repeatedly churn
         // its allocations. The dormant generation can seed restoration.
-        state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Occluded;
+        state.unavailable = At1VkAcquireResult_Occluded;
         return;
     }
     if let Some(old) = &state.generation {
@@ -1230,14 +1230,14 @@ unsafe fn configure(
             state.reap_retired();
         }
         Err(ConfigureError::Minimized) => {
-            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Occluded;
+            state.unavailable = At1VkAcquireResult_Occluded;
             state.occluded_device = Some(device);
         }
         Err(ConfigureError::Driver(vk::Result::ERROR_OUT_OF_DATE_KHR)) => {
-            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+            state.unavailable = At1VkAcquireResult_Outdated;
         }
         Err(ConfigureError::Driver(vk::Result::ERROR_SURFACE_LOST_KHR)) => {
-            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
+            state.unavailable = At1VkAcquireResult_Lost;
         }
         Err(ConfigureError::Driver(vk::Result::ERROR_DEVICE_LOST)) => {
             drop(state);
@@ -1261,7 +1261,7 @@ pub unsafe extern "C" fn at1VkSurfaceUnconfigure(surface: At1VkSurface) {
     }
     let surface = ref_handle::<Surface, _>(surface);
     let mut state = surface.state.lock();
-    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+    state.unavailable = At1VkAcquireResult_Error;
     state.occluded_device = None;
     if let Err(error) = state.discard_current() {
         eprintln!("[at1-vulkan] unconfigure surface: {error}");
@@ -1287,18 +1287,18 @@ pub unsafe extern "C" fn at1VkSurfaceUnconfigure(surface: At1VkSurface) {
 pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
     surface: At1VkSurface,
     wait: At1VkBool,
-    output: *mut At1VkSurfaceTexture,
+    output: *mut At1VkAcquiredImage,
 ) {
     let Some(out) = output.as_mut() else { return };
     out.texture = ptr::null_mut();
-    out.status = At1VkSurfaceGetCurrentTextureStatus_Error;
+    out.status = At1VkAcquireResult_Error;
     if surface.is_null() {
         return;
     }
     let surface = clone_handle::<Surface, _>(surface);
     let mut state = if wait == 0 {
         let Some(state) = surface.state.try_lock() else {
-            out.status = At1VkSurfaceGetCurrentTextureStatus_Timeout;
+            out.status = At1VkAcquireResult_Timeout;
             return;
         };
         state
@@ -1314,16 +1314,16 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
             Ok(caps) if caps.current_extent.width == 0 || caps.current_extent.height == 0 ||
                     caps.max_image_extent.width == 0 || caps.max_image_extent.height == 0 => {}
             Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+                state.unavailable = At1VkAcquireResult_Outdated;
                 state.occluded_device = None;
             }
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
+                state.unavailable = At1VkAcquireResult_Lost;
                 state.occluded_device = None;
             }
             Err(error) => {
                 let device = state.occluded_device.take().unwrap();
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+                state.unavailable = At1VkAcquireResult_Error;
                 drop(state);
                 if error == vk::Result::ERROR_DEVICE_LOST {
                     device.device_lost("device lost checking occluded surface");
@@ -1366,7 +1366,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
     match generation.slot_ready(slot, timeout, sample.as_mut()) {
         Ok(true) => {}
         Ok(false) => {
-            out.status = At1VkSurfaceGetCurrentTextureStatus_Timeout;
+            out.status = At1VkAcquireResult_Timeout;
             record(&mut state, sample, out.status, false);
             return;
         }
@@ -1398,7 +1398,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
         Ok((image, suboptimal)) => {
             if image as usize >= generation.images.len() {
                 generation.poisoned.store(true, Ordering::Release);
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+                state.unavailable = At1VkAcquireResult_Error;
                 record(&mut state, sample, out.status, false);
                 drop(state);
                 generation
@@ -1416,6 +1416,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                     height: generation.extent.height,
                     depth: 1,
                 },
+                layers: 1,
                 mip_count: 1,
                 format: generation.format,
                 usage: generation.usage,
@@ -1443,27 +1444,27 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
             out.texture = arc_handle(texture.clone());
             state.texture = Some(texture);
             out.status = if suboptimal {
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
-                At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal
+                state.unavailable = At1VkAcquireResult_Outdated;
+                At1VkAcquireResult_Suboptimal
             } else {
-                At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal
+                At1VkAcquireResult_Ready
             };
             record(&mut state, sample, out.status, true);
         }
         Err(error) => {
             out.status = match error {
                 vk::Result::TIMEOUT | vk::Result::NOT_READY => {
-                    At1VkSurfaceGetCurrentTextureStatus_Timeout
+                    At1VkAcquireResult_Timeout
                 }
                 vk::Result::ERROR_OUT_OF_DATE_KHR => {
-                    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
-                    At1VkSurfaceGetCurrentTextureStatus_Outdated
+                    state.unavailable = At1VkAcquireResult_Outdated;
+                    At1VkAcquireResult_Outdated
                 }
                 vk::Result::ERROR_SURFACE_LOST_KHR => {
-                    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
-                    At1VkSurfaceGetCurrentTextureStatus_Lost
+                    state.unavailable = At1VkAcquireResult_Lost;
+                    At1VkAcquireResult_Lost
                 }
-                _ => At1VkSurfaceGetCurrentTextureStatus_Error,
+                _ => At1VkAcquireResult_Error,
             };
             record(&mut state, sample, out.status, false);
             drop(state);
@@ -1471,7 +1472,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                 generation
                     .device
                     .device_lost("device lost during Vulkan image acquisition");
-            } else if out.status == At1VkSurfaceGetCurrentTextureStatus_Error {
+            } else if out.status == At1VkAcquireResult_Error {
                 generation
                     .device
                     .report_error(At1VkErrorType_Internal, &format!("acquire image: {error}"));
@@ -1557,7 +1558,7 @@ pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStat
             frame.retired.store(true, Ordering::Release);
             state.texture = None;
             if suboptimal {
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+                state.unavailable = At1VkAcquireResult_Outdated;
             }
             At1VkStatus_Success
         }
@@ -1567,15 +1568,15 @@ pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStat
             frame.retired.store(true, Ordering::Release);
             state.texture = None;
             if result == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+                state.unavailable = At1VkAcquireResult_Outdated;
                 At1VkStatus_Outdated
             } else {
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
+                state.unavailable = At1VkAcquireResult_Lost;
                 At1VkStatus_SurfaceLost
             }
         }
         Err(error) => {
-            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+            state.unavailable = At1VkAcquireResult_Error;
             state.texture = None;
             if matches!(
                 error,
@@ -1654,13 +1655,13 @@ mod tests {
     }
 
     unsafe fn acquire(surface: At1VkSurface) -> At1VkTexture {
-        let mut acquired = At1VkSurfaceTexture::default();
+        let mut acquired = At1VkAcquiredImage::default();
         at1VkSurfaceGetCurrentTexture(surface, 1, &mut acquired);
         assert!(
             matches!(
                 acquired.status,
-                At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal
-                    | At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal
+                At1VkAcquireResult_Ready
+                    | At1VkAcquireResult_Suboptimal
             ),
             "acquire status {}",
             acquired.status
@@ -1678,12 +1679,7 @@ mod tests {
             view,
             loadOp: At1VkLoadOp_Clear,
             storeOp: At1VkStoreOp_Store,
-            clearValue: At1VkColor {
-                r: 0.125,
-                g: 0.25,
-                b: 0.5,
-                a: 1.0,
-            },
+            clearValue: At1VkClearColor { float32: [0.125, 0.25, 0.5, 1.0] },
         };
         let pass = at1VkEncoderBeginRenderPass(
             encoder,
@@ -1806,9 +1802,9 @@ mod tests {
             }
             at1VkTextureRelease(retained_default);
 
-            if surface_usages & At1VkTextureUsage_CopyDst != 0 {
+            if surface_usages & At1VkTextureUsage_TransferDst != 0 {
                 // Copy-only configurations do not support native image views.
-                config.usage = At1VkTextureUsage_CopyDst;
+                config.usage = At1VkTextureUsage_TransferDst;
                 at1VkSurfaceConfigure(surface, &config);
                 at1VkTextureRelease(acquire(surface));
                 let transfer_only = acquire(surface);
@@ -1817,22 +1813,22 @@ mod tests {
                 let texel = [17u8, 34, 51, 255];
                 at1VkUploadTexture(
                     queue,
-                    &At1VkTexelCopyTextureInfo {
+                    &At1VkImageSlice {
                         texture: transfer_only,
-                        origin: At1VkOrigin3D { x: 1, y: 2, z: 0 },
+                        origin: At1VkImageOffset { x: 1, y: 2 },
                         ..Default::default()
                     },
                     texel.as_ptr().cast(),
                     texel.len(),
-                    &At1VkTexelCopyBufferLayout {
-                        bytesPerRow: 4,
-                        rowsPerImage: 1,
+                    &At1VkBufferPitch {
+                        rowLength: 1,
+                        imageHeight: 1,
                         ..Default::default()
                     },
-                    &At1VkExtent3D {
+                    &At1VkImageSize {
                         width: 1,
                         height: 1,
-                        depthOrArrayLayers: 1,
+                        layers: 1,
                     },
                 );
                 assert_ne!(at1VkSubmit(queue, 0, ptr::null()), 0);
@@ -1884,11 +1880,11 @@ mod tests {
 
             config.width = 0;
             at1VkSurfaceConfigure(surface, &config);
-            let mut minimized = At1VkSurfaceTexture::default();
+            let mut minimized = At1VkAcquiredImage::default();
             at1VkSurfaceGetCurrentTexture(surface, 0, &mut minimized);
             assert_eq!(
                 minimized.status,
-                At1VkSurfaceGetCurrentTextureStatus_Occluded
+                At1VkAcquireResult_Occluded
             );
             assert!(minimized.texture.is_null());
             config.width = 48;
@@ -1905,7 +1901,7 @@ mod tests {
             let retained_view = at1VkTextureAddRef(retained);
             clear_submit(device, queue, retained);
             if let Some(timing) = &ref_handle::<Surface, _>(surface).state.lock().timing {
-                let transfer = usize::from(surface_usages & At1VkTextureUsage_CopyDst != 0);
+                let transfer = usize::from(surface_usages & At1VkTextureUsage_TransferDst != 0);
                 assert_eq!(timing.dropped, 0);
                 assert_eq!(timing.rows.len(), 83 + 2 * transfer);
                 let presents: Vec<_> = timing.rows.iter().filter(|row| row.present_submit.is_some()).collect();

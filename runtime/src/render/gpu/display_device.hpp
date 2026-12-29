@@ -10,29 +10,29 @@
 
 namespace ps2::renderer::gpu::display_device {
 
-inline std::size_t length(At1VkStringView message) {
+inline std::size_t length(At1VkText message) {
     if (!message.data) return 0;
-    return message.length==AT1_VK_STRLEN ? std::strlen(message.data) : message.length;
+    return message.length;
 }
-inline int printable(At1VkStringView message,std::size_t limit=2048) {
+inline int printable(At1VkText message,std::size_t limit=2048) {
     return static_cast<int>(std::min(length(message),limit));
 }
 
 // A callback can run inside a driver queue turn. Its only writable state
 // is an atomic flag owned by the caller through final device release.
-inline void lost(At1VkDevice,At1VkStringView message,void *userdata) noexcept {
+inline void lost(At1VkDevice,At1VkText message,void *userdata) noexcept {
     static_cast<std::atomic<bool> *>(userdata)->store(true,std::memory_order_release);
     std::fprintf(stderr,"[gpu] device lost: %.*s\n",printable(message),message.data ? message.data : "");
 }
 
-inline void failed(At1VkDevice,At1VkErrorType type,At1VkStringView message,void *userdata) noexcept {
+inline void failed(At1VkDevice,At1VkErrorType type,At1VkText message,void *userdata) noexcept {
     static_cast<std::atomic<bool> *>(userdata)->store(true,std::memory_order_release);
     std::fprintf(stderr,"[gpu] fatal error %d: %.*s\n",int(type),printable(message),message.data ? message.data : "");
 }
 
 inline At1VkInstance create_instance(bool warnings) {
     if (warnings) {
-        at1VkSetLogCallback(+[](At1VkLogLevel level,At1VkStringView message,void *) {
+        at1VkSetLogCallback(+[](At1VkLogLevel level,At1VkText message,void *) {
             if (message.data) std::fprintf(stderr,"[vulkan] level=%u %.*s\n",unsigned(level),printable(message,4096),message.data);
         },nullptr);
         at1VkSetLogLevel(At1VkLogLevel_Warn);

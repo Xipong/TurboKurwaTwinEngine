@@ -14,7 +14,7 @@ namespace at1::texture_sampling {
 
 inline At1VkSampler create_sampler(At1VkDevice device,unsigned repeat_axes,bool linear,
                                   std::uint16_t mip_anisotropy=0) {
-    auto desc=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+    auto desc=At1VkSamplerDescriptor{};
     if(repeat_axes&1u)desc.addressModeU=At1VkAddressMode_Repeat;
     if(repeat_axes&2u)desc.addressModeV=At1VkAddressMode_Repeat;
     if(linear || mip_anisotropy)desc.minFilter=desc.magFilter=At1VkFilterMode_Linear;
@@ -138,10 +138,10 @@ public:
             auto chain=*this;
             if(!words || !chain.generate({words,planes_[0].wordCount},lower))return false;
         }
-        auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto to=At1VkImageSlice{};
         to.texture=texture;
-        const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-        At1VkExtent3D extent{width_,height_,1};
+        const auto layout=At1VkBufferPitch{};
+        At1VkImageSize extent{width_,height_,1};
         if(!at1VkUploadTextureFromBuffer(device,&to,base,&layout,&extent))return false;
         for(const auto &pixels:lower) {
             ++to.mipLevel;

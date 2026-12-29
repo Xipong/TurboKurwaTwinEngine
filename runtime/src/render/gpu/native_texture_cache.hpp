@@ -104,11 +104,11 @@ struct DecodedTexture {
 
 inline At1VkTexture allocate_sampled_texture(At1VkDevice device,
         At1VkTextureFormat format,unsigned width,unsigned height,unsigned levels) {
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={width,height,1};
     desc.mipLevelCount=levels;
     desc.format=format;
-    desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
+    desc.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_Sampled;
     const hitch_history::Scope allocate("sampled-image-allocation","graphics",tail_trace::source_frame,width,height);
     auto texture=at1VkDeviceCreateTexture(device,&desc);
     if(!texture)throw std::runtime_error("Cannot allocate native sampled texture");
@@ -124,11 +124,11 @@ inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1VkDevice device,
 
 inline void upload_sampled_texture(At1VkDevice device,At1VkTexture texture,unsigned level,
         unsigned width,unsigned height,std::span<const std::uint32_t> words) {
-    auto copy=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto copy=At1VkImageSlice{};
     copy.texture=texture;
     copy.mipLevel=level;
-    auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    const At1VkExtent3D extent{width,height,1};
+    auto layout=At1VkBufferPitch{};
+    const At1VkImageSize extent{width,height,1};
     if(!at1VkUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent))
         throw std::runtime_error("Cannot upload native replacement texture");
 }
@@ -518,9 +518,9 @@ public:
             value=std::make_shared<DecodedTexture>();
             value->alpha={};
         }
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto desc=At1VkBufferDescriptor{};
         desc.label={"native RGB surface image",24};desc.size=bytes;
-        desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc;
+        desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc;
         desc.memory=At1VkMemory_Upload;
         using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
         Buffer buffer(at1VkDeviceCreateBuffer(device_,&desc),at1VkBufferRelease);

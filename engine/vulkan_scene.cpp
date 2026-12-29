@@ -7,18 +7,18 @@
 namespace at1::vulkan_scene {
 namespace {
 bool can_transfer_snapshot(const Pass &pass) {
-    return pass.snapshot_source && (at1VkTextureGetUsage(pass.snapshot_source)&At1VkTextureUsage_CopySrc) &&
-        (at1VkTextureGetUsage(pass.color)&At1VkTextureUsage_CopyDst);
+    return pass.snapshot_source && (at1VkTextureGetUsage(pass.snapshot_source)&At1VkTextureUsage_TransferSrc) &&
+        (at1VkTextureGetUsage(pass.color)&At1VkTextureUsage_TransferDst);
 }
 
 void copy_snapshot(At1VkEncoder encoder,const Pass &pass) {
     const auto [x,y,width,height]=pass.scissor;
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto from=At1VkImageSlice{};
     from.texture=pass.snapshot_source;
-    from.origin={x,y,0};
+    from.origin={x,y};
     auto to=from;
     to.texture=pass.color;
-    const At1VkExtent3D size{width,height,1};
+    const At1VkImageSize size{width,height,1};
     at1VkEncoderCopyTextureToTexture(encoder,&from,&to,&size);
 }
 
@@ -165,8 +165,8 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
 }
 
 At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkTexture exact_depth,bool local_color) const {
-    At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,
-                                           AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    At1VkRenderPassColorAttachment colors[]{At1VkRenderPassColorAttachment{},
+                                           At1VkRenderPassColorAttachment{}};
     colors[0].view = pass.color;
     colors[0].loadOp = pass.load;
     colors[0].storeOp = At1VkStoreOp_Store;
@@ -174,12 +174,12 @@ At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkT
     colors[1].view = exact_depth;
     colors[1].loadOp = pass.load;
     colors[1].storeOp = At1VkStoreOp_Store;
-    auto depth = AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto depth = At1VkRenderPassDepthStencilAttachment{};
     depth.view = pass.depth;
     depth.depthLoadOp = pass.clear_depth ? At1VkLoadOp_Clear : pass.load;
     depth.depthStoreOp = At1VkStoreOp_Store;
     depth.depthClearValue = materials_.clear_depth();
-    auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc = At1VkRenderPassDescriptor{};
     desc.colorAttachmentCount = exact_depth ? 2 : 1;
     desc.colorAttachments = colors;
     desc.depthStencilAttachment = &depth;

@@ -14,6 +14,8 @@ fn main() {
     bindgen::Builder::default()
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .header(header.to_string_lossy())
+        .clang_args(["-xc++", "-std=c++17"])
+        .blocklist_type("At1Vk(AttachmentBlend|StencilOpState|ClearColor)")
         .allowlist_type("At1Vk.*")
         .allowlist_var("(At1Vk|AT1_VK_).*")
         .blocklist_function(".*")

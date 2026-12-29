@@ -58,7 +58,7 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
         || !bounds(buffer, offset, size)
         || offset % 4 != 0
         || size % 4 != 0
-        || buffer.usage & At1VkBufferUsage_CopyDst == 0
+        || buffer.usage & At1VkBufferUsage_TransferDst == 0
     {
         state.failed = true;
         fail(&encoder.device, "Invalid buffer clear");
@@ -103,8 +103,8 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
         || !bounds(source, src_offset, bytes)
         || !bounds(destination, dst_offset, bytes)
         || [src_offset, dst_offset, bytes].iter().any(|v| v % 4 != 0)
-        || source.usage & At1VkBufferUsage_CopySrc == 0
-        || destination.usage & At1VkBufferUsage_CopyDst == 0
+        || source.usage & At1VkBufferUsage_TransferSrc == 0
+        || destination.usage & At1VkBufferUsage_TransferDst == 0
     {
         state.failed = true;
         fail(&encoder.device, "Invalid buffer copy");
@@ -141,14 +141,14 @@ impl ImageRegion<'_> {
 }
 
 unsafe fn image_region<'a>(
-    info: &'a At1VkTexelCopyTextureInfo,
-    extent: &At1VkExtent3D,
+    info: &'a At1VkImageSlice,
+    extent: &At1VkImageSize,
 ) -> Result<ImageRegion<'a>, &'static str> {
     let texture = info.texture.cast::<Texture>().as_ref().ok_or("Missing texture in copy")?;
     if info.mipLevel >= texture.mip_count
         || extent.width == 0
         || extent.height == 0
-        || extent.depthOrArrayLayers == 0
+        || extent.layers == 0
     {
         return Err("Invalid image copy mip, samples or extent");
     }
@@ -159,16 +159,12 @@ unsafe fn image_region<'a>(
     };
     if !fits(info.origin.x, extent.width, width)
         || !fits(info.origin.y, extent.height, height)
-        || !fits(info.origin.z, extent.depthOrArrayLayers, texture.layers())
+        || !fits(info.baseArrayLayer, extent.layers, texture.layers)
     {
         return Err("Image copy out of bounds");
     }
     let all = convert::aspects(texture.format);
-    let aspect = match info.aspect {
-        At1VkTextureAspect_DepthOnly => vk::ImageAspectFlags::DEPTH,
-        At1VkTextureAspect_StencilOnly => vk::ImageAspectFlags::STENCIL,
-        _ => all,
-    };
+    let aspect = if info.aspect == 0 { all } else { vk::ImageAspectFlags::from_raw(info.aspect) };
     if !all.contains(aspect) || aspect.as_raw().count_ones() != 1 {
         return Err("Image copy must select a supported single aspect");
     }
@@ -185,8 +181,8 @@ unsafe fn image_region<'a>(
             vk::ImageSubresourceLayers::default()
                 .aspect_mask(aspect)
                 .mip_level(info.mipLevel)
-                .base_array_layer(info.origin.z)
-                .layer_count(extent.depthOrArrayLayers),
+                .base_array_layer(info.baseArrayLayer)
+                .layer_count(extent.layers),
         )
         .image_offset(vk::Offset3D {
             x: info.origin.x as i32,
@@ -201,13 +197,13 @@ unsafe fn image_region<'a>(
     Ok(ImageRegion { texture, region })
 }
 
-fn copy_layout(
-    image: &mut ImageRegion<'_>,
-    layout: &At1VkTexelCopyBufferLayout,
+fn buffer_layout(
+    region: &mut vk::BufferImageCopy,
+    format: vk::Format,
+    layout: &At1VkBufferPitch,
     available: u64,
 ) -> Result<u64, &'static str> {
-    let (bw, bh, mut block) = convert::block_info(image.texture.format).ok_or("Unsupported image copy format")?;
-    let region = &mut image.region;
+    let (bw, bh, mut block) = convert::block_info(format).ok_or("Unsupported image copy format")?;
     if region.image_subresource.aspect_mask == vk::ImageAspectFlags::STENCIL {
         block = 1;
     }
@@ -215,19 +211,16 @@ fn copy_layout(
     let height = region.image_extent.height;
     let row = u64::from(width.div_ceil(bw)) * u64::from(block);
     let rows = u64::from(height.div_ceil(bh));
-    let pitch = |value: u32, packed: u64| match value {
-        0 | u32::MAX => packed,
-        _ => u64::from(value),
-    };
-    let stride = pitch(layout.bytesPerRow, row);
-    let image_rows = pitch(layout.rowsPerImage, rows);
-    if stride < row
-        || stride % u64::from(block) != 0
-        || image_rows < rows
+    // Vulkan specifies both pitches in texels, including compressed images.
+    // Compute the byte footprint only to bound the actual DMA.
+    if (layout.rowLength != 0 && (layout.rowLength < width || layout.rowLength % bw != 0))
+        || (layout.imageHeight != 0 && (layout.imageHeight < height || layout.imageHeight % bh != 0))
         || layout.offset % u64::from(block.max(4)) != 0
     {
         return Err("Invalid image copy row layout");
     }
+    let stride = if layout.rowLength == 0 { row } else { u64::from(layout.rowLength / bw) * u64::from(block) };
+    let image_rows = if layout.imageHeight == 0 { rows } else { u64::from(layout.imageHeight / bh) };
     let layers = u64::from(region.image_subresource.layer_count);
     let bytes = stride
         .checked_mul(image_rows)
@@ -238,12 +231,9 @@ fn copy_layout(
     if layout.offset.checked_add(bytes).is_none_or(|v| v > available) {
         return Err("Image copy exceeds buffer range");
     }
-    let texels = |blocks: u64, span: u32| {
-        blocks.checked_mul(u64::from(span)).and_then(|v| u32::try_from(v).ok())
-    };
     region.buffer_offset = layout.offset;
-    region.buffer_row_length = texels(stride / u64::from(block), bw).ok_or("Image copy row overflow")?;
-    region.buffer_image_height = texels(image_rows, bh).ok_or("Image copy height overflow")?;
+    region.buffer_row_length = layout.rowLength;
+    region.buffer_image_height = layout.imageHeight;
     Ok(bytes)
 }
 
@@ -257,23 +247,23 @@ impl BufferImageDirection {
     unsafe fn prepare<'a>(
         self,
         device: &Device,
-        buffer: &'a At1VkTexelCopyBufferInfo,
-        image: &'a At1VkTexelCopyTextureInfo,
-        extent: &At1VkExtent3D,
+        buffer: &'a At1VkBufferSlice,
+        image: &'a At1VkImageSlice,
+        extent: &At1VkImageSize,
     ) -> Result<(&'a Buffer, ImageRegion<'a>), &'static str> {
         let source = buffer.buffer.cast::<Buffer>().as_ref().ok_or("Missing buffer in image copy")?;
-        let mut region = image_region(image, extent)?;
+        let mut copy = image_region(image, extent)?;
         let (buffer_usage, image_usage) = match self {
-            Self::ToImage => (At1VkBufferUsage_CopySrc, At1VkTextureUsage_CopyDst),
-            Self::ToBuffer => (At1VkBufferUsage_CopyDst, At1VkTextureUsage_CopySrc),
+            Self::ToImage => (At1VkBufferUsage_TransferSrc, At1VkTextureUsage_TransferDst),
+            Self::ToBuffer => (At1VkBufferUsage_TransferDst, At1VkTextureUsage_TransferSrc),
         };
-        if !same_device(device, &source.device) || !same_device(device, &region.texture.device)
-            || source.usage & buffer_usage == 0 || region.texture.usage & image_usage == 0
+        if !same_device(device, &source.device) || !same_device(device, &copy.texture.device)
+            || source.usage & buffer_usage == 0 || copy.texture.usage & image_usage == 0
         {
             return Err("Invalid buffer and image copy resources");
         }
-        copy_layout(&mut region, &buffer.layout, source.size)?;
-        Ok((source, region))
+        buffer_layout(&mut copy.region, copy.texture.format, &buffer.layout, source.size)?;
+        Ok((source, copy))
     }
 
     unsafe fn record(self, state: &mut EncoderState, buffer: &Buffer, image: &ImageRegion<'_>) {
@@ -293,9 +283,9 @@ impl BufferImageDirection {
 
 unsafe fn encoder_image_copy(
     h: At1VkEncoder,
-    buffer: *const At1VkTexelCopyBufferInfo,
-    image: *const At1VkTexelCopyTextureInfo,
-    extent: *const At1VkExtent3D,
+    buffer: *const At1VkBufferSlice,
+    image: *const At1VkImageSlice,
+    extent: *const At1VkImageSize,
     direction: BufferImageDirection,
 ) -> At1VkBool {
     if h.is_null() { return 0; }
@@ -320,9 +310,9 @@ unsafe fn encoder_image_copy(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
     h: At1VkEncoder,
-    src: *const At1VkTexelCopyBufferInfo,
-    dst: *const At1VkTexelCopyTextureInfo,
-    extent: *const At1VkExtent3D,
+    src: *const At1VkBufferSlice,
+    dst: *const At1VkImageSlice,
+    extent: *const At1VkImageSize,
 ) -> At1VkBool {
     encoder_image_copy(h, src, dst, extent, BufferImageDirection::ToImage)
 }
@@ -330,9 +320,9 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
     h: At1VkEncoder,
-    src: *const At1VkTexelCopyTextureInfo,
-    dst: *const At1VkTexelCopyBufferInfo,
-    extent: *const At1VkExtent3D,
+    src: *const At1VkImageSlice,
+    dst: *const At1VkBufferSlice,
+    extent: *const At1VkImageSize,
 ) {
     encoder_image_copy(h, dst, src, extent, BufferImageDirection::ToBuffer);
 }
@@ -347,9 +337,9 @@ struct TextureCopy<'a> {
 impl<'a> TextureCopy<'a> {
     unsafe fn prepare(
         device: &Device,
-        src: &'a At1VkTexelCopyTextureInfo,
-        dst: &'a At1VkTexelCopyTextureInfo,
-        size: &At1VkExtent3D,
+        src: &'a At1VkImageSlice,
+        dst: &'a At1VkImageSlice,
+        size: &At1VkImageSize,
     ) -> Result<Self, &'static str> {
         let source = image_region(src, size)?;
         let dest = image_region(dst, size)?;
@@ -368,8 +358,8 @@ impl<'a> TextureCopy<'a> {
             || !same_device(device, &dest.texture.device)
             || source.texture.format != dest.texture.format
             || from.aspect_mask != to.aspect_mask
-            || source.texture.usage & At1VkTextureUsage_CopySrc == 0
-            || dest.texture.usage & At1VkTextureUsage_CopyDst == 0
+            || source.texture.usage & At1VkTextureUsage_TransferSrc == 0
+            || dest.texture.usage & At1VkTextureUsage_TransferDst == 0
         {
             return Err("Invalid image copy resources");
         }
@@ -380,7 +370,7 @@ impl<'a> TextureCopy<'a> {
         // Ordinary uploads, clones, readbacks and swapchain images still use
         // their existing transfer layout.
         if dest.texture.boundary().layout == vk::ImageLayout::GENERAL
-            && dest.texture.usage == (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst)
+            && dest.texture.usage == (At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst)
         {
             write.layout = vk::ImageLayout::GENERAL;
             if source.texture.boundary().layout == vk::ImageLayout::GENERAL {
@@ -393,7 +383,7 @@ impl<'a> TextureCopy<'a> {
     fn whole_planes(&self) -> bool {
         [&self.source, &self.dest].iter().all(|r| {
             let texture = r.texture;
-            texture.mip_count == 1 && texture.layers() == 1 && !texture.is_surface()
+            texture.mip_count == 1 && texture.layers == 1 && !texture.is_surface()
                 && r.region.image_subresource.aspect_mask == convert::aspects(texture.format)
                 && r.region.image_extent == texture.size
         })
@@ -421,9 +411,9 @@ impl<'a> TextureCopy<'a> {
 // the group together, without serial barriers between independent planes.
 unsafe fn copy_textures<const N: usize>(
     h: At1VkEncoder,
-    src: *const [At1VkTexelCopyTextureInfo; N],
-    dst: *const [At1VkTexelCopyTextureInfo; N],
-    size: *const At1VkExtent3D,
+    src: *const [At1VkImageSlice; N],
+    dst: *const [At1VkImageSlice; N],
+    size: *const At1VkImageSize,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
     let previous = if N == 3 { encoder.state_mut().copied_planes.take() } else { None };
@@ -481,9 +471,9 @@ unsafe fn copy_textures<const N: usize>(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
     h: At1VkEncoder,
-    src: *const At1VkTexelCopyTextureInfo,
-    dst: *const At1VkTexelCopyTextureInfo,
-    size: *const At1VkExtent3D,
+    src: *const At1VkImageSlice,
+    dst: *const At1VkImageSlice,
+    size: *const At1VkImageSize,
 ) {
     copy_textures::<1>(h, src.cast(), dst.cast(), size);
 }
@@ -491,9 +481,9 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyTexturePair(
     h: At1VkEncoder,
-    src: *const At1VkTexelCopyTextureInfo,
-    dst: *const At1VkTexelCopyTextureInfo,
-    size: *const At1VkExtent3D,
+    src: *const At1VkImageSlice,
+    dst: *const At1VkImageSlice,
+    size: *const At1VkImageSize,
 ) {
     copy_textures::<2>(h, src.cast(), dst.cast(), size);
 }
@@ -501,9 +491,9 @@ pub unsafe extern "C" fn at1VkEncoderCopyTexturePair(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyTextureTriple(
     h: At1VkEncoder,
-    src: *const At1VkTexelCopyTextureInfo,
-    dst: *const At1VkTexelCopyTextureInfo,
-    size: *const At1VkExtent3D,
+    src: *const At1VkImageSlice,
+    dst: *const At1VkImageSlice,
+    size: *const At1VkImageSize,
 ) {
     copy_textures::<3>(h, src.cast(), dst.cast(), size);
 }
@@ -625,7 +615,7 @@ impl UploadBatch {
                 let capacity = bytes.max(1024 * 1024).checked_next_power_of_two()
                     .ok_or("Upload page size overflow")?;
                 let buffer = resources::create_buffer_named(device.clone(), capacity,
-                    At1VkBufferUsage_CopySrc, At1VkMemory_Upload, "native transfer upload")?;
+                    At1VkBufferUsage_TransferSrc, At1VkMemory_Upload, "native transfer upload")?;
                 self.pages.push(UploadPage { buffer, cursor: 0 });
                 (self.pages.len() - 1, 0)
             }
@@ -695,7 +685,7 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
             || offset % 4 != 0
             || size % 4 != 0
             || size > isize::MAX as usize || (size != 0 && data.is_null())
-            || buffer.usage & At1VkBufferUsage_CopyDst == 0
+            || buffer.usage & At1VkBufferUsage_TransferDst == 0
         {
             return Err("Invalid queued buffer write".into());
         }
@@ -708,11 +698,11 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkUploadTexture(
     q: At1VkDevice,
-    dst: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkImageSlice,
     data: *const c_void,
     data_size: usize,
-    layout: *const At1VkTexelCopyBufferLayout,
-    size: *const At1VkExtent3D,
+    layout: *const At1VkBufferPitch,
+    size: *const At1VkImageSize,
 ) -> At1VkBool {
     upload(q, |device| {
         let (Some(dst), Some(layout), Some(size)) = (dst.as_ref(), layout.as_ref(), size.as_ref())
@@ -721,12 +711,12 @@ pub unsafe extern "C" fn at1VkUploadTexture(
         };
         let mut image = image_region(dst, size)?;
         if !same_device(device, &image.texture.device)
-            || image.texture.usage & At1VkTextureUsage_CopyDst == 0
+            || image.texture.usage & At1VkTextureUsage_TransferDst == 0
             || data.is_null() || data_size > isize::MAX as usize
         {
             return Err("Invalid queued image write".into());
         }
-        let bytes = copy_layout(&mut image, layout, data_size as u64)?;
+        let bytes = buffer_layout(&mut image.region, image.texture.format, layout, data_size as u64)?;
         let pixels = data.cast::<u8>().add(layout.offset as usize);
         upload_stream::with_batch(device, |batch| {
             let (source, offset) = batch.stage_data(device, pixels, bytes as usize, 16)?;
@@ -745,16 +735,16 @@ pub unsafe extern "C" fn at1VkUploadTexture(
 #[no_mangle]
 pub unsafe extern "C" fn at1VkUploadTextureFromBuffer(
     q: At1VkDevice,
-    dst: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkImageSlice,
     src: At1VkBuffer,
-    layout: *const At1VkTexelCopyBufferLayout,
-    extent: *const At1VkExtent3D,
+    layout: *const At1VkBufferPitch,
+    extent: *const At1VkImageSize,
 ) -> At1VkBool {
     upload(q, |device| {
         let (Some(dst), Some(layout), Some(extent)) = (dst.as_ref(), layout.as_ref(), extent.as_ref()) else {
             return Err("Missing queued buffer-to-image descriptor".into());
         };
-        let source = At1VkTexelCopyBufferInfo { buffer: src, layout: *layout };
+        let source = At1VkBufferSlice { buffer: src, layout: *layout };
         let direction = BufferImageDirection::ToImage;
         let (buffer, region) = direction.prepare(device, &source, dst, extent)?;
         upload_stream::with_batch(device, |batch| {
@@ -774,9 +764,9 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
     upload(q, |device| {
         let texture = t.cast::<Texture>().as_ref().ok_or("Missing RGBA8 mip texture")?;
         if !same_device(device, &texture.device)
-            || texture.layers() != 1
+            || texture.layers != 1
             || texture.format != vk::Format::R8G8B8A8_UNORM
-            || texture.usage & At1VkTextureUsage_CopyDst == 0
+            || texture.usage & At1VkTextureUsage_TransferDst == 0
             || count != texture.mip_count
             || mips.is_null()
         {
@@ -837,13 +827,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn copy_pitch_uses_texels_even_for_compressed_array_layers() {
+        let mut region = vk::BufferImageCopy {
+            image_subresource: vk::ImageSubresourceLayers::default().layer_count(2),
+            image_extent: vk::Extent3D { width: 7, height: 5, depth: 1 },
+            ..Default::default()
+        };
+        let format = vk::Format::BC1_RGBA_UNORM_BLOCK;
+        let mut pitch = At1VkBufferPitch { offset: 8, rowLength: 12, imageHeight: 12 };
+        // One 3x3 block plane, one padded row, then two blocks in the last row.
+        assert_eq!(buffer_layout(&mut region, format, &pitch, 120), Ok(112));
+        assert_eq!((region.buffer_offset, region.buffer_row_length, region.buffer_image_height), (8, 12, 12));
+        assert!(buffer_layout(&mut region, format, &pitch, 119).is_err());
+        pitch.rowLength = 10;
+        assert!(buffer_layout(&mut region, format, &pitch, 120).is_err());
+        pitch.rowLength = 0;
+        pitch.imageHeight = 5;
+        assert!(buffer_layout(&mut region, format, &pitch, 120).is_err());
+        pitch.imageHeight = 0;
+        assert_eq!(buffer_layout(&mut region, format, &pitch, 72), Ok(64));
+        assert_eq!((region.buffer_row_length, region.buffer_image_height), (0, 0));
+    }
+
+    #[test]
     #[ignore = "requires a Vulkan 1.3+ device"]
     fn missing_copy_buffer_fails_the_encoder() {
         unsafe {
             let device = test_api::device(ptr::null());
-            let buffer = At1VkTexelCopyBufferInfo::default();
-            let image = At1VkTexelCopyTextureInfo::default();
-            let extent = At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 };
+            let buffer = At1VkBufferSlice::default();
+            let image = At1VkImageSlice::default();
+            let extent = At1VkImageSize { width: 1, height: 1, layers: 1 };
             let run = |operation: &dyn Fn(At1VkEncoder)| {
                 let encoder = at1VkBeginEncoding(device);
                 assert!(!encoder.is_null());

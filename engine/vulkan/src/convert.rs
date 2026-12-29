@@ -49,35 +49,3 @@ pub(crate) fn compare(value: u32) -> vk::CompareOp {
         vk::CompareOp::from_raw(value as i32)
     }
 }
-
-pub(crate) fn color_blend(
-    target: &ffi::At1VkColorTargetState,
-) -> vk::PipelineColorBlendAttachmentState {
-    let mut state = vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(vk::ColorComponentFlags::from_raw(target.writeMask as u32));
-    if let Some(blend) = unsafe { target.blend.as_ref() } {
-        state = state
-            .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::from_raw(blend.color.srcFactor as i32))
-            .dst_color_blend_factor(vk::BlendFactor::from_raw(blend.color.dstFactor as i32))
-            .color_blend_op(vk::BlendOp::from_raw(blend.color.operation as i32))
-            .src_alpha_blend_factor(vk::BlendFactor::from_raw(blend.alpha.srcFactor as i32))
-            .dst_alpha_blend_factor(vk::BlendFactor::from_raw(blend.alpha.dstFactor as i32))
-            .alpha_blend_op(vk::BlendOp::from_raw(blend.alpha.operation as i32));
-    }
-    state
-}
-
-pub(crate) fn stencil_face(
-    value: &ffi::At1VkStencilFaceState,
-    read: u32,
-    write: u32,
-) -> vk::StencilOpState {
-    vk::StencilOpState::default()
-        .fail_op(vk::StencilOp::from_raw(value.failOp as i32))
-        .pass_op(vk::StencilOp::from_raw(value.passOp as i32))
-        .depth_fail_op(vk::StencilOp::from_raw(value.depthFailOp as i32))
-        .compare_op(compare(value.compare))
-        .compare_mask(read)
-        .write_mask(write)
-}

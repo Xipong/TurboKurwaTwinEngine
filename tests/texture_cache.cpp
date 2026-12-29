@@ -33,8 +33,8 @@ extern "C" void at1VkDescriptorSetRelease(At1VkDescriptorSet d) {
     at1VkTextureRelease(d->texture);
     delete d;
 }
-extern "C" At1VkBool at1VkUploadTexture(At1VkDevice, const At1VkTexelCopyTextureInfo *,
-        const void *, std::size_t, const At1VkTexelCopyBufferLayout *, const At1VkExtent3D *) {
+extern "C" At1VkBool at1VkUploadTexture(At1VkDevice, const At1VkImageSlice *,
+        const void *, std::size_t, const At1VkBufferPitch *, const At1VkImageSize *) {
     ++uploads;
     return true;
 }

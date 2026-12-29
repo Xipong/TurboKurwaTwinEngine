@@ -24,7 +24,7 @@ class AttachmentReadback {
     native_readback::Buffer output(At1VkDevice device, std::uint64_t bytes) {
         std::lock_guard lock(mapping_);
         return outputs_.acquire(bytes, [device](std::uint64_t size) {
-            return native_readback::Buffer(native_readback::allocate(device,size,At1VkBufferUsage_CopyDst));
+            return native_readback::Buffer(native_readback::allocate(device,size,At1VkBufferUsage_TransferDst));
         });
     }
 
@@ -37,16 +37,16 @@ public:
         static_assert(sizeof(float) == 4);
         const auto readable = [&](At1VkTexture texture, At1VkTextureFormat format) {
             return texture && at1VkTextureGetFormat(texture) == format &&
-                   (at1VkTextureGetUsage(texture) & At1VkTextureUsage_CopySrc) &&
+                   (at1VkTextureGetUsage(texture) & At1VkTextureUsage_TransferSrc) &&
                    x <= at1VkTextureGetWidth(texture) && y <= at1VkTextureGetHeight(texture) &&
                    width <= at1VkTextureGetWidth(texture)-x && height <= at1VkTextureGetHeight(texture)-y;
         };
-        const auto stride = (std::uint64_t{width} * 4 + 255) & ~std::uint64_t{255};
+        const auto stride = std::uint64_t{width} * 4;
         constexpr std::uint64_t max_plane = 128ull << 20;
         const unsigned planes = depth ? 2 : 1;
         if (!(width && height && stride <= std::min(max_plane, limits.maxBufferSize / planes) / height &&
                 readable(color, At1VkTextureFormat_RGBA8Unorm) &&
-                (!depth || readable(depth, At1VkTextureFormat_Depth32Float))))
+                (!depth || readable(depth, At1VkTextureFormat_D32Float))))
             throw std::runtime_error("Invalid native capture attachments");
         const auto plane = stride * height;
         const auto bytes = plane * planes;
@@ -54,18 +54,17 @@ public:
         std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,decltype(&at1VkEncoderRelease)>
             encoder(at1VkBeginEncoding(device),at1VkEncoderRelease);
         if (!encoder) throw std::runtime_error("Cannot begin native capture");
-        const At1VkExtent3D extent{width, height, 1};
-        auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        const At1VkImageSize extent{width, height, 1};
+        auto from = At1VkImageSlice{};
         from.texture = color;
-        from.origin = {x,y,0};
-        auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+        from.origin = {x,y};
+        auto to = At1VkBufferSlice{};
         to.buffer = buffer.get();
-        to.layout.bytesPerRow = static_cast<std::uint32_t>(stride);
-        to.layout.rowsPerImage = height;
+        to.layout.rowLength = width;
         at1VkEncoderCopyTextureToBuffer(encoder.get(), &from, &to, &extent);
         if (depth) {
             from.texture = depth;
-            from.aspect = At1VkTextureAspect_DepthOnly;
+            from.aspect = At1VkImageAspect_Depth;
             to.layout.offset = plane;
             at1VkEncoderCopyTextureToBuffer(encoder.get(), &from, &to, &extent);
         }
@@ -74,8 +73,7 @@ public:
         const auto *pixels=native_readback::pixels(buffer.get());
         const auto unpack = [&](auto &out, const std::uint8_t *src) {
             out.resize(std::size_t(width) * height);
-            for (unsigned y = 0; y < height; ++y)
-                std::memcpy(out.data() + std::size_t(y) * width, src + y * stride, width * 4);
+            std::memcpy(out.data(), src, plane);
         };
         AttachmentPixels result;
         unpack(result.color, pixels);

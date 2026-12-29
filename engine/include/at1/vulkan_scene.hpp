@@ -82,7 +82,7 @@ struct Draw {
 struct Pass {
     At1VkTexture color{}, depth{};
     At1VkLoadOp load = At1VkLoadOp_Clear;
-    At1VkColor clear{0,0,0,1}; // premultiplied, like the attachment contents
+    At1VkClearColor clear{0,0,0,1}; // premultiplied, like the attachment contents
     std::array<std::uint32_t,4> scissor{}; // x,y,w,h; only four zeros mean full target
     // A snapshot copies its source color at identical physical coordinates.
     // Sample-only imported targets use the accompanying nearest-sampled draw.

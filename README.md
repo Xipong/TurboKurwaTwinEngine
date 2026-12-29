@@ -24,6 +24,12 @@ other programs.
 
 ## Build the Vulkan renderer
 
+The C++ interface in `engine/vulkan/include/at1/vulkan.h` shares Vulkan blend,
+stencil and clear records directly with Rust via ash. Buffer-to-image copies
+use Vulkan units. Offsets are bytes, row lengths and image heights are texels,
+and a zero pitch selects tight packing. Rebuild the renderer and consumers
+together when this header changes.
+
 For NativeScene provide Rust 1.93, libclang, glslangValidator and SPIR-V tools.
 Cargo dependencies must be available locally for offline builds.
 

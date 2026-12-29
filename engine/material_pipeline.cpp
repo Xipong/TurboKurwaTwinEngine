@@ -8,11 +8,7 @@
 
 namespace at1::vulkan_scene {
 namespace {
-constexpr At1VkStringView name(std::string_view value) { return {value.data(), value.size()}; }
-constexpr At1VkBlendComponent blend(At1VkBlendFactor src, At1VkBlendFactor dst) {
-    return {At1VkBlendOperation_Add, src, dst};
-}
-
+constexpr At1VkText name(std::string_view value) { return {value.data(), value.size()}; }
 At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
                             At1VkPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
                             unsigned stream,bool paired_depth,std::string_view entry,At1VkRenderPipeline *program,
@@ -23,36 +19,41 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
     const bool subtractive = paint == Paint::subtractive_rgb;
     constexpr auto one = At1VkBlendFactor_One;
     constexpr auto inverse = At1VkBlendFactor_OneMinusSrcAlpha;
-    const At1VkBlendState alpha{subtractive ? At1VkBlendComponent{At1VkBlendOperation_ReverseSubtract,one,one} :
-        paint==Paint::destination_alpha_add ? blend(At1VkBlendFactor_DstAlpha,one) :
-        blend(one, (paint==Paint::additive || paint==Paint::surface_additive || rgb_only) ? one : inverse),
-        blend(one,paint==Paint::source_over_replace_alpha ? At1VkBlendFactor_Zero : inverse)};
-    At1VkColorTargetState colors[]{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
+    At1VkColorTargetState colors[2]{};
     colors[0].format = MaterialPipeline::color_format;
-    colors[0].blend = solid || coverage ? nullptr : &alpha;
-    if (rgb_only) colors[0].writeMask = At1VkColorWriteMask_Red | At1VkColorWriteMask_Green | At1VkColorWriteMask_Blue;
+    if (!solid && !coverage) {
+        auto &blend = colors[0].blend;
+        blend.blendEnable = true;
+        blend.colorBlendOp = subtractive ? At1VkBlendOperation_ReverseSubtract : At1VkBlendOperation_Add;
+        const bool dst_alpha = paint == Paint::destination_alpha_add;
+        if (dst_alpha) blend.srcColorBlendFactor = At1VkBlendFactor_DstAlpha;
+        const bool add = subtractive || dst_alpha || paint == Paint::additive || paint == Paint::surface_additive;
+        blend.dstColorBlendFactor = add || rgb_only ? one : inverse;
+        blend.dstAlphaBlendFactor = paint == Paint::source_over_replace_alpha ? At1VkBlendFactor_Zero : inverse;
+    }
+    if (rgb_only) colors[0].blend.colorWriteMask = At1VkColorWriteMask_Red | At1VkColorWriteMask_Green | At1VkColorWriteMask_Blue;
     colors[1].format = At1VkTextureFormat_R32Uint;
-    colors[1].writeMask = depth_write ? At1VkColorWriteMask_Red : At1VkColorWriteMask_None;
-    auto depth = AT1_VK_DEPTH_STENCIL_STATE_INIT;
+    colors[1].blend.colorWriteMask = depth_write ? At1VkColorWriteMask_Red : At1VkColorWriteMask_None;
+    auto depth = At1VkDepthStencilState{};
     depth.format = MaterialPipeline::depth_format;
     depth.depthCompare = near_depth==NearDepth::large ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_LessEqual;
     if (style) {
-        colors[0].writeMask &= style->channels;
+        colors[0].blend.colorWriteMask &= style->channels;
         if (style->depth_test!=At1VkCompareFunction_Undefined) depth.depthCompare=style->depth_test;
     }
-    depth.depthWriteEnabled = depth_write ? AT1_VK_TRUE : AT1_VK_FALSE;
+    depth.depthWriteEnabled = depth_write;
 
     if (program && *program) {
         At1VkRasterMaterialState state{};
         state.colors=colors;
         state.colorCount=paired_depth ? 2 : 1;
-        state.depthTestEnabled=AT1_VK_TRUE;
+        state.depthTestEnabled=1u;
         state.depthWriteEnabled=depth.depthWriteEnabled;
         state.depthCompare=depth.depthCompare;
         return at1VkCreateRasterMaterial(*program,&state);
     }
 
-    auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment = At1VkFragmentState{};
     fragment.module = local_color ? local_color : module;
     fragment.entryPoint = name(entry);
     fragment.targetCount = paired_depth ? 2 : 1;
@@ -65,7 +66,7 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
         {At1VkTextureFormat_R32Float,offsetof(Vertex,w),3},
     };
     const At1VkVertexBufferLayout vertices{At1VkVertexStepMode_Vertex,sizeof(Vertex),std::size(attributes),attributes};
-    auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto desc = At1VkRenderPipelineDescriptor{};
     desc.layout = layout;
     desc.vertex.module = module;
     desc.vertex.entryPoint = name(stream==2 ? "vs_model" : stream==1 ? "vs_sprite" : "vs");
@@ -135,7 +136,7 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth, bool allow_loca
     if (!device || (depth!=NearDepth::small && depth!=NearDepth::large)) return false;
     depth_ = depth;
     const auto bindings=[&](std::initializer_list<At1VkDescriptorSetLayoutEntry> entries) {
-        const At1VkDescriptorSetLayoutDescriptor desc{AT1_VK_STRING_VIEW_INIT,entries.size(),entries.begin()};
+        const At1VkDescriptorSetLayoutDescriptor desc{entries.size(),entries.begin()};
         return at1VkDeviceCreateDescriptorSetLayout(device,&desc);
     };
     materials_=bindings({
@@ -163,7 +164,7 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth, bool allow_loca
     // can share the same prefix across paints; only live input changes set 1.
     const auto make_layout=[&](At1VkDescriptorSetLayout backdrop) {
         const At1VkDescriptorSetLayout groups[]{materials_,backdrop,sprites_};
-        auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        auto desc=At1VkPipelineLayoutDescriptor{};
         if(dynamic)desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
         desc.descriptorSetLayouts=groups;
         desc.descriptorSetLayoutCount=std::size(groups);
@@ -219,10 +220,10 @@ At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice device,At1VkTex
     if (!materials_ || !device || !texture || repeat_axes>3 || (repeat_axes && !profile_.mip_and_wrap)) return nullptr;
     const auto index=profile_.mip_and_wrap && linear && at1VkTextureGetMipLevelCount(texture)>1 ? 8+repeat_axes : repeat_axes*2+linear;
     const At1VkDescriptorSetEntry entries[]{
-        {0,nullptr,0,AT1_VK_WHOLE_SIZE,nullptr,texture},
-        {1,nullptr,0,AT1_VK_WHOLE_SIZE,samplers_[index],nullptr},
+        {0,nullptr,0,UINT64_MAX,nullptr,texture},
+        {1,nullptr,0,UINT64_MAX,samplers_[index],nullptr},
     };
-    const At1VkDescriptorSetDescriptor desc{AT1_VK_STRING_VIEW_INIT,materials_,std::size(entries),entries};
+    const At1VkDescriptorSetDescriptor desc{materials_,std::size(entries),entries};
     return at1VkDeviceCreateDescriptorSet(device,&desc);
 }
 
@@ -231,16 +232,16 @@ At1VkDescriptorSet MaterialPipeline::create_sprite(At1VkBuffer buffer) const {
 }
 At1VkDescriptorSet MaterialPipeline::create_parameters(At1VkBuffer buffer,std::size_t bytes) const {
     if(!sprites_ || !buffer)return nullptr;
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
+    auto entry=At1VkDescriptorSetEntry{};entry.buffer=buffer;entry.size=bytes;
+    auto desc=At1VkDescriptorSetDescriptor{};desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
     return at1VkDeviceCreateDescriptorSet(device_,&desc);
 }
 
 At1VkDescriptorSet MaterialPipeline::bind_local_color(At1VkTexture color) const {
     if (!local_color_ || !color || !(at1VkTextureGetUsage(color)&At1VkTextureUsage_InputAttachment)) return nullptr;
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    auto entry=At1VkDescriptorSetEntry{};
     entry.textureView=color;
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    auto desc=At1VkDescriptorSetDescriptor{};
     desc.layout=local_color_;
     desc.entryCount=1;
     desc.entries=&entry;

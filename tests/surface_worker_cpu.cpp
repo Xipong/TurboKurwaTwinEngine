@@ -18,15 +18,15 @@ static At1VkSurface replacement = reinterpret_cast<At1VkSurface>(19);
 static At1VkSurface old_surface{};
 static At1VkSurfaceConfiguration observed_config{};
 static auto present_status=At1VkStatus_Outdated;
-static auto acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
+static auto acquisition_status=At1VkAcquireResult_Ready;
 
-extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool wait,At1VkSurfaceTexture *out) {
+extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool wait,At1VkAcquiredImage *out) {
     assert(wait);
     entered.release();
     proceed.acquire();
     out->status=acquisition_status;
-    const bool success=acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                       acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
+    const bool success=acquisition_status==At1VkAcquireResult_Ready ||
+                       acquisition_status==At1VkAcquireResult_Suboptimal;
     out->texture=(success!=malformed) ? image : nullptr;
 }
 extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) {
@@ -72,8 +72,8 @@ extern "C" At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkR
     assert(desc->colorAttachmentCount==1);
     const auto &color=desc->colorAttachments[0];
     assert(color.view==image && color.storeOp==At1VkStoreOp_Store);
-    const auto &c=color.clearValue;
-    assert(c.r==0. && c.g==0. && c.b==0. && c.a==1.);
+    const auto &c=color.clearValue.float32;
+    assert(c[0]==0. && c[1]==0. && c[2]==0. && c[3]==1.);
     pass.load=color.loadOp;
     const auto &[x,y,w,h]=desc->renderArea;
     pass.area={x,y,w,h};
@@ -127,11 +127,11 @@ void presentation_contracts() {
     namespace gpu = ps2::renderer::gpu;
     using R = gpu::SurfaceRecovery;
     gpu::SurfaceControl control;
-    assert(!control.acquired(At1VkSurfaceGetCurrentTextureStatus_Timeout,0.) && !control.pending());
-    assert(control.acquired(At1VkSurfaceGetCurrentTextureStatus_Occluded,0.) && !control.pending());
-    assert(!control.acquired(At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal,0.));
+    assert(!control.acquired(At1VkAcquireResult_Timeout,0.) && !control.pending());
+    assert(control.acquired(At1VkAcquireResult_Occluded,0.) && !control.pending());
+    assert(!control.acquired(At1VkAcquireResult_Suboptimal,0.));
     assert(control.take()==R::swapchain);
-    assert(control.acquired(At1VkSurfaceGetCurrentTextureStatus_Lost,0.));
+    assert(control.acquired(At1VkAcquireResult_Lost,0.));
     assert(control.recover(At1VkStatus_Outdated));
     assert(control.take()==R::surface && !control.pending());
     assert(!control.recover(At1VkStatus_Success) && !control.pending());
@@ -172,7 +172,7 @@ void presentation_contracts() {
     assert(pass.load==At1VkLoadOp_Clear && pass.area==damage && !pass.draws);
     const auto overwrite=gpu::plan_surface_paint(screen,aperture,{},damage);
     paint(picture,overwrite);
-    assert(pass.load==At1VkLoadOp_Undefined && pass.area==damage && pass.draws==1 && pass.drawn==damage);
+    assert(pass.load==At1VkLoadOp_DontCare && pass.area==damage && pass.draws==1 && pass.drawn==damage);
     paint(nullptr,overwrite);
     assert(pass.load==At1VkLoadOp_Clear && pass.area.empty() && !pass.draws && !pass.group);
 
@@ -350,7 +350,7 @@ int main() {
     assert(late && late->retired && late->status==At1VkStatus_Success && late->returned>=hidden);
     assert(releases==2 && !worker.take_completion());
 
-    acquisition_status=At1VkSurfaceGetCurrentTextureStatus_Timeout;
+    acquisition_status=At1VkAcquireResult_Timeout;
     worker.acquire(surface);
     proceed.release();
     entered.acquire();
@@ -361,10 +361,10 @@ int main() {
     assert(timeout && timeout->image.status==acquisition_status && !timeout->image.texture && releases==2);
     assert(!worker.take_failed_acquisition() && !worker.drawable_ready());
     wakes.acquire(); // timeout
-    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_Outdated,
-                            At1VkSurfaceGetCurrentTextureStatus_Lost,
-                            At1VkSurfaceGetCurrentTextureStatus_Error,
-                            At1VkSurfaceGetCurrentTextureStatus_Occluded}) {
+    for (const auto status:{At1VkAcquireResult_Outdated,
+                            At1VkAcquireResult_Lost,
+                            At1VkAcquireResult_Error,
+                            At1VkAcquireResult_Occluded}) {
         acquisition_status=status;
         worker.acquire(surface);
         entered.acquire();
@@ -381,9 +381,9 @@ int main() {
         ps2::renderer::gpu::SurfaceControl recovery;
         unsigned failures{},revocations{};
         const auto initial=host_presentation::boundary.snapshot();
-        for (auto status:{At1VkSurfaceGetCurrentTextureStatus_Timeout,
-                          At1VkSurfaceGetCurrentTextureStatus_Occluded,
-                          At1VkSurfaceGetCurrentTextureStatus_Lost}) {
+        for (auto status:{At1VkAcquireResult_Timeout,
+                          At1VkAcquireResult_Occluded,
+                          At1VkAcquireResult_Lost}) {
             acquisition_status=status;
             worker.acquire(surface);
             entered.acquire();
@@ -399,7 +399,7 @@ int main() {
         }
         assert(failures==3 && recovery.take()==ps2::renderer::gpu::SurfaceRecovery::surface);
     }
-    acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
+    acquisition_status=At1VkAcquireResult_Suboptimal;
     worker.acquire(surface);
     proceed.release();
     entered.acquire();
@@ -411,7 +411,7 @@ int main() {
     }
     worker.wait();
     assert(!worker.take_image() && releases==3 && release_owner!=std::this_thread::get_id());
-    acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
+    acquisition_status=At1VkAcquireResult_Ready;
     wakes.acquire(); // acquired, then discarded
     wakes.acquire(); // discard returned
 
@@ -423,7 +423,7 @@ int main() {
     proceed.release();
     wakes.acquire();
     assert(worker.can_update() && worker.drawable_ready());
-    auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+    auto config = At1VkSurfaceConfiguration{};
     config.width = 1224; config.height = 768;
     ps2::renderer::gpu::SurfaceControl control;
     control.request(ps2::renderer::gpu::SurfaceRecovery::swapchain);
@@ -484,9 +484,9 @@ int main() {
     // A malformed native response cannot enter the recorder. A stray handle
     // must be released on WSI before reporting failure to the graphics owner.
     malformed=true;
-    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal,
-                            At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal,
-                            At1VkSurfaceGetCurrentTextureStatus_Lost}) {
+    for (const auto status:{At1VkAcquireResult_Ready,
+                            At1VkAcquireResult_Suboptimal,
+                            At1VkAcquireResult_Lost}) {
         acquisition_status=status;
         worker.acquire(surface);
         entered.acquire();
@@ -494,9 +494,9 @@ int main() {
         worker.wait();
         assert(!worker.can_update() && !worker.take_image() && !worker.drawable_ready());
         const auto failure=worker.take_failed_acquisition();
-        const bool lost=status==At1VkSurfaceGetCurrentTextureStatus_Lost;
+        const bool lost=status==At1VkAcquireResult_Lost;
         assert(failure && !failure->image.texture &&
-               failure->image.status==(lost ? status : At1VkSurfaceGetCurrentTextureStatus_Error));
+               failure->image.status==(lost ? status : At1VkAcquireResult_Error));
         assert(releases==5u+lost && release_owner!=std::this_thread::get_id() && worker.can_update());
     }
 }

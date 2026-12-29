@@ -102,7 +102,7 @@ public:
             (std::uint32_t(policy.alpha.compare) << 8u) | policy.alpha.reference;
     }
     static constexpr auto color_format = At1VkTextureFormat_RGBA8Unorm;
-    static constexpr auto depth_format = At1VkTextureFormat_Depth32Float;
+    static constexpr auto depth_format = At1VkTextureFormat_D32Float;
 
 private:
     // Ordinary paints occupy their enum slots. Additional attachment variants

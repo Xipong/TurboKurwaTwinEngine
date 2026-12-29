@@ -17,7 +17,7 @@ void require_attachment(VisualLayout layout,std::uint64_t generation,std::uint32
     else if (at1VkTextureGetFormat(texture)!=format) reason="image format mismatch";
     else if (at1VkTextureGetWidth(texture)!=layout.width || at1VkTextureGetHeight(texture)!=layout.height)
         reason="image extent mismatch";
-    else if (at1VkTextureGetDepthOrArrayLayers(texture)!=1) reason="image layer count mismatch";
+    else if (at1VkTextureGetArrayLayers(texture)!=1) reason="image layer count mismatch";
     else if (at1VkTextureGetMipLevelCount(texture)!=1) reason="image mip count mismatch";
     else if ((at1VkTextureGetUsage(texture)&usage)!=usage) reason="missing attachment usage";
     if (!reason) return;
@@ -28,7 +28,7 @@ void require_attachment(VisualLayout layout,std::uint64_t generation,std::uint32
         plane,reason,static_cast<unsigned long long>(layout.generation),static_cast<unsigned long long>(generation),
         layout.width,layout.height,unsigned(format),static_cast<unsigned long long>(usage),
         texture?at1VkTextureGetWidth(texture):0,texture?at1VkTextureGetHeight(texture):0,
-        texture?at1VkTextureGetDepthOrArrayLayers(texture):0,texture?at1VkTextureGetMipLevelCount(texture):0,
+        texture?at1VkTextureGetArrayLayers(texture):0,texture?at1VkTextureGetMipLevelCount(texture):0,
         texture?unsigned(at1VkTextureGetFormat(texture)):0,texture?static_cast<unsigned long long>(at1VkTextureGetUsage(texture)):0,
         depth_max,double(x_scale));
     throw std::invalid_argument(detail);

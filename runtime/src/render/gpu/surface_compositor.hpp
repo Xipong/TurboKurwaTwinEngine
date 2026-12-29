@@ -12,15 +12,15 @@
 namespace ps2::renderer::gpu {
 
 inline At1VkBuffer surface_buffer(At1VkDevice device,std::uint64_t bytes,At1VkBufferUsage usage) {
-    auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto desc=At1VkBufferDescriptor{};
     desc.size=bytes;
-    desc.usage=usage|At1VkBufferUsage_CopyDst;
+    desc.usage=usage|At1VkBufferUsage_TransferDst;
     return at1VkDeviceCreateBuffer(device,&desc);
 }
 
 inline At1VkDescriptorSet surface_group(At1VkDevice device,At1VkDescriptorSetLayout layout,
                                         std::initializer_list<At1VkDescriptorSetEntry> entries) {
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    auto desc=At1VkDescriptorSetDescriptor{};
     desc.layout=layout;
     desc.entries=entries.begin();
     desc.entryCount=entries.size();
@@ -31,9 +31,9 @@ inline At1VkDescriptorSet blit_group(At1VkDevice device,At1VkDescriptorSetLayout
                                      At1VkBuffer params,At1VkTexture texture) {
     if (!texture) return nullptr;
     return surface_group(device,layout,{
-        {0,nullptr,0,AT1_VK_WHOLE_SIZE,sampler,nullptr},
+        {0,nullptr,0,UINT64_MAX,sampler,nullptr},
         {1,params,0,sizeof(native_video::BlitUniform),nullptr,nullptr},
-        {2,nullptr,0,AT1_VK_WHOLE_SIZE,nullptr,texture}});
+        {2,nullptr,0,UINT64_MAX,nullptr,texture}});
 }
 
 // A rejected upload must not cache unwritten parameters. Optional host
@@ -88,12 +88,12 @@ inline void bind_surface_layer(At1VkRenderPass pass,At1VkRenderPipeline pipeline
 inline At1VkRenderPass begin_surface_paint(At1VkEncoder encoder,At1VkTexture texture,
         native_video::SceneExtent extent,native_video::PixelRect viewport,const native_video::BlitParams &params,
         const SurfacePrograms &programs,At1VkDescriptorSet picture,const SurfacePaint &paint) {
-    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto color=At1VkRenderPassColorAttachment{};
     color.view=texture;
-    color.loadOp=picture && paint.overwrite ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
+    color.loadOp=picture && paint.overwrite ? At1VkLoadOp_DontCare : At1VkLoadOp_Clear;
     color.storeOp=At1VkStoreOp_Store;
     color.clearValue={0.,0.,0.,1.};
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=At1VkRenderPassDescriptor{};
     desc.colorAttachmentCount=1;
     desc.colorAttachments=&color;
     if (picture && !paint.area.empty()) std::ranges::copy(paint.area.array(),desc.renderArea);
@@ -151,7 +151,7 @@ struct SurfaceOverlay {
         pending.pixels=surface_buffer(device,size,At1VkBufferUsage_Storage);
         if (!pending.pixels) return false;
         pending.group=surface_group(device,layout,{
-            {0,pending.pixels,0,AT1_VK_WHOLE_SIZE,nullptr,nullptr},
+            {0,pending.pixels,0,UINT64_MAX,nullptr,nullptr},
             {1,rect,0,sizeof(At1VkRect2D),nullptr,nullptr}});
         if (!pending.group) return false;
         std::swap(group,pending.group);

@@ -18,7 +18,7 @@ class SurfaceWorker {
 public:
     using Clock = std::chrono::steady_clock;
     struct Acquisition {
-        At1VkSurfaceTexture image = AT1_VK_SURFACE_TEXTURE_INIT;
+        At1VkAcquiredImage image = At1VkAcquiredImage{};
         Clock::duration elapsed{};
     };
     struct Completion {
@@ -179,14 +179,14 @@ private:
                 at1VkSurfaceGetCurrentTexture(surface_, true, &acquisition_.image);
                 acquisition_.elapsed = Clock::now() - start;
                 auto &image=acquisition_.image;
-                const bool success=image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                                   image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
+                const bool success=image.status==At1VkAcquireResult_Ready ||
+                                   image.status==At1VkAcquireResult_Suboptimal;
                 if (success && image.texture) {
                     dispatch(Phase::acquired);
                 } else {
                     // Only publish a drawable when both parts of the native
                     // response agree. Release any stray lease on this owner.
-                    if (success) image.status=At1VkSurfaceGetCurrentTextureStatus_Error;
+                    if (success) image.status=At1VkAcquireResult_Error;
                     if (image.texture) at1VkTextureRelease(std::exchange(image.texture,nullptr));
                     dispatch(Phase::failed);
                 }

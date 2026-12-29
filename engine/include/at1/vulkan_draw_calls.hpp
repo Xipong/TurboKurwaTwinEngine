@@ -49,7 +49,7 @@ public:
         if (count) std::copy_n(dynamic,count,previous.offsets);
         state_.setMask|=1u<<slot;
     }
-    void vertices(unsigned slot,At1VkBuffer buffer,std::uint64_t offset=0,std::uint64_t size=AT1_VK_WHOLE_SIZE) {
+    void vertices(unsigned slot,At1VkBuffer buffer,std::uint64_t offset=0,std::uint64_t size=UINT64_MAX) {
         auto &previous=state_.streams[slot];
         if (previous.buffer==buffer && previous.offset==offset && previous.size==size) return;
         previous={buffer,offset,size};
@@ -63,7 +63,7 @@ public:
     }
     void scissor(const std::uint32_t *s) { scissor(s[0],s[1],s[2],s[3]); }
     void blend(double value) {
-        if (constant_set_ && state_.blend.r==value) return;
+        if (constant_set_ && state_.blend.float32[0]==value) return;
         state_.blend={value,value,value,value};
         constant_set_=true;state_.setBlend=true;
     }

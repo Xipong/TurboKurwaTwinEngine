@@ -85,21 +85,21 @@ public:
     // True revokes the last visible input geometry. Timeouts keep the
     // previous image. A suboptimal acquire still carries one valid drawable.
     bool acquired(unsigned status,double elapsed_ms) {
-        if (status==At1VkSurfaceGetCurrentTextureStatus_Lost)
+        if (status==At1VkAcquireResult_Lost)
             request(SurfaceRecovery::surface);
-        else if (status==At1VkSurfaceGetCurrentTextureStatus_Outdated ||
-                 status==At1VkSurfaceGetCurrentTextureStatus_Error ||
-                 status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
+        else if (status==At1VkAcquireResult_Outdated ||
+                 status==At1VkAcquireResult_Error ||
+                 status==At1VkAcquireResult_Suboptimal)
             request(SurfaceRecovery::swapchain);
-        const bool success=status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                           status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
+        const bool success=status==At1VkAcquireResult_Ready ||
+                           status==At1VkAcquireResult_Suboptimal;
         if (!success || elapsed_ms>500.) {
             if (problems_<20 || problems_%100==0)
                 std::fprintf(stderr,"[present] getting the next screen picture: status %s after %.0f ms (problem %u)\n",
                     acquire_status_name(status),elapsed_ms,problems_+1);
             ++problems_;
         }
-        return status==At1VkSurfaceGetCurrentTextureStatus_Occluded || status==At1VkSurfaceGetCurrentTextureStatus_Lost;
+        return status==At1VkAcquireResult_Occluded || status==At1VkAcquireResult_Lost;
     }
     bool acquired(const SurfaceWorker::Acquisition &result) {
         return acquired(result.image.status,std::chrono::duration<double,std::milli>(result.elapsed).count());

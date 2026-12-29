@@ -24,6 +24,5 @@ in licenses/ when distributing relevant source or binaries.
 
 The original runtime notice is reproduced in licenses/runtime/LICENSE. The
 IPU VLC tables derive from Play! (licenses/runtime/ipu-NOTICE). Retain the
-xxHash notice where applicable. The renderer license texts are preserved
-in licenses/renderer. Downstream packaging must also include the notices for
-the actual linked dependencies of each build.
+xxHash notice where applicable. Downstream packaging must also include the
+notices for the actual linked dependencies of each build.

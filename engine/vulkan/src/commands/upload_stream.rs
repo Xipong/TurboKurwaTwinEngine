@@ -179,8 +179,8 @@ mod tests {
         unsafe {
             let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
-            let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
-            let output = resources::create_buffer_named(device.clone(), 16, At1VkBufferUsage_CopyDst,
+            let extent = At1VkImageSize { width: 2, height: 2, layers: 1 };
+            let output = resources::create_buffer_named(device.clone(), 16, At1VkBufferUsage_TransferDst,
                 At1VkMemory_Readback, "image promotion output").unwrap();
             let stream = at1VkDeviceCreateUploadStream(handle);
 
@@ -192,14 +192,14 @@ mod tests {
                 }
                 let texture = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
                     size: extent, mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
-                    usage: At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst,
+                    usage: At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst,
                     ..Default::default()
                 });
                 assert!(!texture.is_null());
-                let destination = At1VkTexelCopyTextureInfo { texture, ..Default::default() };
-                let layout = At1VkTexelCopyBufferLayout { offset: 4, bytesPerRow: 12, rowsPerImage: 2 };
+                let destination = At1VkImageSlice { texture, ..Default::default() };
+                let layout = At1VkBufferPitch { offset: 4, rowLength: 3, imageHeight: 2 };
                 let source = resources::create_buffer_named(device.clone(), 24,
-                    At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst | At1VkBufferUsage_Storage,
+                    At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst | At1VkBufferUsage_Storage,
                     At1VkMemory_Upload, "image promotion source").unwrap();
                 let words = [0xaaaaaaaau32, 0x00112233, 0x40445566, 0xbbbbbbbb, 0x8099aabb, 0xffccddee]
                     .map(|word| if scoped { word } else { !word });
@@ -211,7 +211,7 @@ mod tests {
                     // A preceding transfer, rather than a host write, supplies this source.
                     assert_eq!(transfer::at1VkUploadBuffer(handle, raw, 0, words.as_ptr().cast(), 24), 1);
                 }
-                let invalid = At1VkTexelCopyBufferLayout { offset: 8, ..layout };
+                let invalid = At1VkBufferPitch { offset: 8, ..layout };
                 assert_eq!(transfer::at1VkUploadTextureFromBuffer(handle, &destination, raw, &invalid, &extent), 0);
                 assert_eq!(transfer::at1VkUploadTextureFromBuffer(handle, &destination, raw, &layout, &extent), 1);
                 let live_source = Arc::downgrade(&source);
@@ -225,7 +225,7 @@ mod tests {
                     assert!(device.uploads.lock().pending.is_none());
                     assert_eq!(at1VkUploadStreamLeave(stream, encoder), 1);
                 }
-                transfer::at1VkEncoderCopyTextureToBuffer(encoder, &destination, &At1VkTexelCopyBufferInfo {
+                transfer::at1VkEncoderCopyTextureToBuffer(encoder, &destination, &At1VkBufferSlice {
                     buffer: Arc::as_ptr(&output).cast_mut().cast(), layout: Default::default(),
                 }, &extent);
                 at1VkTextureRelease(texture);
@@ -256,7 +256,7 @@ mod tests {
             let device = clone_handle::<Device, _>(handle);
             let stream = at1VkDeviceCreateUploadStream(handle);
             let buffer = resources::create_buffer_named(device.clone(), 16,
-                At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "recorder upload order").unwrap();
+                At1VkBufferUsage_TransferDst, At1VkMemory_Readback, "recorder upload order").unwrap();
             let raw = Arc::as_ptr(&buffer).cast_mut().cast();
             let write = |device, buffer, offset, words: &[u32]| assert_eq!(
                 transfer::at1VkUploadBuffer(device,buffer,offset,words.as_ptr().cast(),std::mem::size_of_val(words)), 1);

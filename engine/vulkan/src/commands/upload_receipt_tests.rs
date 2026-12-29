@@ -23,7 +23,7 @@ unsafe fn submit(device: &Arc<Device>, commands: &[At1VkCommandBuffer]) {
 
 unsafe fn buffer(device: &Arc<Device>, words: u64, memory: At1VkMemory) -> Arc<Buffer> {
     resources::create_buffer_named(device.clone(), words * 4,
-        At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc, memory, "immutable receipt test").unwrap()
+        At1VkBufferUsage_TransferDst | At1VkBufferUsage_TransferSrc, memory, "immutable receipt test").unwrap()
 }
 
 fn raw(buffer: &Arc<Buffer>) -> At1VkBuffer { Arc::as_ptr(buffer).cast_mut().cast() }
@@ -34,9 +34,9 @@ unsafe fn write(device: At1VkDevice, buffer: &Arc<Buffer>, offset: u64, word: u3
 
 unsafe fn image(device: At1VkDevice, usage: At1VkTextureUsage) -> At1VkTexture {
     let texture = at1VkDeviceCreateTexture(device, &At1VkTextureDescriptor {
-        size: At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 },
+        size: At1VkImageSize { width: 1, height: 1, layers: 1 },
         mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
-        usage: At1VkTextureUsage_CopyDst | At1VkTextureUsage_CopySrc | usage,
+        usage: At1VkTextureUsage_TransferDst | At1VkTextureUsage_TransferSrc | usage,
         ..Default::default()
     });
     assert!(!texture.is_null());
@@ -45,16 +45,16 @@ unsafe fn image(device: At1VkDevice, usage: At1VkTextureUsage) -> At1VkTexture {
 
 unsafe fn paint(device: At1VkDevice, texture: At1VkTexture, word: u32) {
     assert_eq!(transfer::at1VkUploadTexture(device,
-        &At1VkTexelCopyTextureInfo { texture, ..Default::default() }, (&word as *const u32).cast(), 4,
-        &Default::default(), &At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 }), 1);
+        &At1VkImageSlice { texture, ..Default::default() }, (&word as *const u32).cast(), 4,
+        &Default::default(), &At1VkImageSize { width: 1, height: 1, layers: 1 }), 1);
 }
 
 unsafe fn copy_image(encoder: At1VkEncoder, texture: At1VkTexture, output: &Arc<Buffer>, offset: u64) {
     transfer::at1VkEncoderCopyTextureToBuffer(encoder,
-        &At1VkTexelCopyTextureInfo { texture, ..Default::default() },
-        &At1VkTexelCopyBufferInfo {
-            buffer: raw(output), layout: At1VkTexelCopyBufferLayout { offset, ..Default::default() },
-        }, &At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 });
+        &At1VkImageSlice { texture, ..Default::default() },
+        &At1VkBufferSlice {
+            buffer: raw(output), layout: At1VkBufferPitch { offset, ..Default::default() },
+        }, &At1VkImageSize { width: 1, height: 1, layers: 1 });
 }
 
 unsafe fn read<const N: usize>(buffer: &Arc<Buffer>) -> [u32; N] {
@@ -69,8 +69,8 @@ fn independent_receipts_neither_submit_nor_retain_abandoned_initializations() {
         let handle = test_api::device(ptr::null());
         let device = clone_handle::<Device, _>(handle);
         let initializer = at1VkDeviceCreateUploadStream(handle);
-        let first = image(handle, At1VkTextureUsage_TextureBinding);
-        let second = image(handle, At1VkTextureUsage_TextureBinding);
+        let first = image(handle, At1VkTextureUsage_Sampled);
+        let second = image(handle, At1VkTextureUsage_Sampled);
         paint(handle, first, 0x11111111);
         paint(handle, second, 0x22222222);
         submit(&device, &[]);
@@ -142,7 +142,7 @@ fn immutable_receipts_survive_cancelled_consumers_and_cross_stream_readers() {
                     let initializer = at1VkDeviceCreateUploadStream(handle);
                     let mut texture = ptr::null_mut();
                     if !fresh {
-                        texture = image(handle, At1VkTextureUsage_TextureBinding);
+                        texture = image(handle, At1VkTextureUsage_Sampled);
                         paint(handle, texture, 0x11223344);
                         submit(&device, &[]);
                         let reused = at1VkTakeRetiredSampledTexture(&mut texture,
@@ -153,7 +153,7 @@ fn immutable_receipts_survive_cancelled_consumers_and_cross_stream_readers() {
                     let cancelled = begin(handle, deferred);
                     if private_origin { assert_eq!(at1VkUploadStreamEnter(private, cancelled), 1); }
                     assert_eq!(at1VkUploadStreamBeginCapture(initializer), 1);
-                    if fresh { texture = image(handle, At1VkTextureUsage_TextureBinding); }
+                    if fresh { texture = image(handle, At1VkTextureUsage_Sampled); }
                     let data = buffer(&device, 1, At1VkMemory_Device);
                     paint(handle, texture, 0x55667788);
                     write(handle, &data, 0, 0xaabbccdd);
@@ -219,7 +219,7 @@ fn immutable_receipts_precede_private_copies_and_never_replay_after_reverse_subm
                 let first = begin(handle, deferred);
                 assert_eq!(at1VkUploadStreamEnter(private, first), 1);
                 assert_eq!(at1VkUploadStreamBeginCapture(initializer), 1);
-                let texture = image(handle, At1VkTextureUsage_TextureBinding);
+                let texture = image(handle, At1VkTextureUsage_Sampled);
                 let data = buffer(&device, 1, At1VkMemory_Device);
                 paint(handle, texture, 0x11112222);
                 write(handle, &data, 0, 0x33334444);
@@ -230,8 +230,8 @@ fn immutable_receipts_precede_private_copies_and_never_replay_after_reverse_subm
                 // device buffer and the initialized image layout. Receipt
                 // commands must precede the restored private upload stream.
                 assert_eq!(transfer::at1VkUploadTextureFromBuffer(handle,
-                    &At1VkTexelCopyTextureInfo { texture, ..Default::default() }, raw(&data),
-                    &Default::default(), &At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 }), 1);
+                    &At1VkImageSlice { texture, ..Default::default() }, raw(&data),
+                    &Default::default(), &At1VkImageSize { width: 1, height: 1, layers: 1 }), 1);
                 assert!(device.uploads.lock().pending.is_none());
                 assert!(ref_handle::<UploadStream, _>(private).batch.lock().pending.is_some());
                 copy_image(first, texture, &output, 0);

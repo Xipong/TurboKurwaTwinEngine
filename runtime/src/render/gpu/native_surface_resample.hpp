@@ -47,14 +47,14 @@ class SurfaceResampler : private SurfaceResize {
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
                            unsigned first,unsigned end,unsigned height,
                            std::optional<std::array<std::uint8_t,4>> clear) {
-        auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto color=At1VkRenderPassColorAttachment{};
         color.view=destination;color.storeOp=At1VkStoreOp_Store;
         color.loadOp=clear ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         if (clear) {
             const auto &c=*clear;
             color.clearValue={c[0]/255.,c[1]/255.,c[2]/255.,c[3]/255.};
         }
-        auto descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto descriptor=At1VkRenderPassDescriptor{};
         descriptor.label={"native RGB surface update",25};
         descriptor.colorAttachmentCount=1;descriptor.colorAttachments=&color;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&descriptor);
@@ -73,14 +73,14 @@ class SurfaceResampler : private SurfaceResize {
             throw std::logic_error("native surface programs must be prepared before recording");
     }
     void initialize_rgb(At1VkShaderModule module,At1VkRenderPipeline &pipeline,At1VkDescriptorSetLayout &layout,
-                        At1VkStringView entry_point,At1VkDescriptorType source_type,bool alpha=false) {
-        auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+                        At1VkText entry_point,At1VkDescriptorType source_type,bool alpha=false) {
+        auto descriptor=At1VkRenderPipelineDescriptor{};
         descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
-        auto target=AT1_VK_COLOR_TARGET_STATE_INIT;
+        auto target=At1VkColorTargetState{};
         target.format=At1VkTextureFormat_RGBA8Unorm;
-        target.writeMask=At1VkColorWriteMask_Red|At1VkColorWriteMask_Green|At1VkColorWriteMask_Blue;
-        if(alpha)target.writeMask=At1VkColorWriteMask_All;
-        auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+        target.blend.colorWriteMask=At1VkColorWriteMask_Red|At1VkColorWriteMask_Green|At1VkColorWriteMask_Blue;
+        if(alpha)target.blend.colorWriteMask=At1VkColorWriteMask_All;
+        auto fragment=At1VkFragmentState{};
         fragment.module=module;fragment.entryPoint=entry_point;
         fragment.targetCount=1;fragment.targets=&target;descriptor.fragment=&fragment;
         const At1VkDescriptorSetLayoutEntry entries[]{
@@ -231,7 +231,7 @@ private:
             parameters_.flush();
             at1VkBufferAddRef(slice.buffer);
         } else {
-            auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+            auto desc=At1VkBufferDescriptor{};
             desc.label={"native RGB coordinate table",27};
             desc.usage=At1VkBufferUsage_Storage;desc.memory=At1VkMemory_Upload;
             desc.size=(12ull+sample_words+x_words+(ay[2]<0 ? key.height : 0))*sizeof(std::uint32_t);
@@ -275,11 +275,11 @@ private:
     }
     At1VkDescriptorSet bind_rgb(At1VkDevice device,At1VkDescriptorSetLayout layout,
                                 At1VkBuffer words,At1VkTexture image,const Projection &map) {
-        std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        std::array<At1VkDescriptorSetEntry,2> entries{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
         entries[0].binding=1;entries[0].textureView=image;entries[0].buffer=words;
         if(words)entries[0].size=std::uint64_t(map.key.source_width)*map.key.source_height*4;
         entries[1].binding=2;map.slice.bind(entries[1]);
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto descriptor=At1VkDescriptorSetDescriptor{};
         descriptor.layout=layout;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native RGB surface");

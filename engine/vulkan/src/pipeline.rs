@@ -929,8 +929,7 @@ unsafe fn create_render_pipeline(
                 if source.attributeCount == 0 {
                     continue;
                 }
-                let stride =
-                    u32::try_from(source.arrayStride).map_err(|_| "vertex stride overflow")?;
+                let stride = source.arrayStride;
                 if stride > device.adapter.properties.limits.max_vertex_input_binding_stride {
                     return Err("vertex stride exceeds device limit".into());
                 }
@@ -962,8 +961,7 @@ unsafe fn create_render_pipeline(
                         location: attribute.shaderLocation,
                         binding: slot as u32,
                         format,
-                        offset: u32::try_from(attribute.offset)
-                            .map_err(|_| "vertex attribute offset overflow")?,
+                        offset: attribute.offset,
                     });
                 }
             }
@@ -1002,7 +1000,7 @@ unsafe fn create_render_pipeline(
                             return Err("unsupported color attachment format".into());
                         }
                         color_formats.push(format);
-                        blend_attachments.push(convert::color_blend(target));
+                        blend_attachments.push(target.blend);
                     }
                 }
             }
@@ -1056,19 +1054,11 @@ unsafe fn create_render_pipeline(
                     )
                     .depth_write_enable(depth.depthWriteEnabled != 0)
                     .depth_compare_op(convert::compare(depth.depthCompare))
-                    .stencil_test_enable(
-                        has_stencil && (depth.stencilReadMask != 0 || depth.stencilWriteMask != 0),
-                    )
-                    .front(convert::stencil_face(
-                        &depth.stencilFront,
-                        depth.stencilReadMask,
-                        depth.stencilWriteMask,
-                    ))
-                    .back(convert::stencil_face(
-                        &depth.stencilBack,
-                        depth.stencilReadMask,
-                        depth.stencilWriteMask,
-                    ));
+                    .stencil_test_enable(has_stencil &&
+                        (depth.front.compare_mask | depth.front.write_mask |
+                         depth.back.compare_mask | depth.back.write_mask) != 0)
+                    .front(depth.front)
+                    .back(depth.back);
             }
             let mut dynamic_states: smallvec::SmallVec<[_; 16]> = smallvec::smallvec![
                 vk::DynamicState::VIEWPORT,
@@ -1287,7 +1277,7 @@ pub unsafe extern "C" fn at1VkCreateRasterMaterial(
                 ..Default::default()
             };
             if program.device.dynamic_color.is_some() {
-                state.set_colors(slice(desc.colors, desc.colorCount).iter().map(convert::color_blend));
+                state.set_colors(slice(desc.colors, desc.colorCount).iter().map(|target| target.blend));
             }
             program
                 .device

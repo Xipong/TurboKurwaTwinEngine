@@ -15,7 +15,7 @@ using Pool=ReadbackPool<Buffer::element_type>;
 
 inline auto allocate(At1VkDevice device,std::uint64_t size,At1VkBufferUsage usage,
                      At1VkMemory memory=At1VkMemory_Readback) {
-    auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto descriptor=At1VkBufferDescriptor{};
     descriptor.size=size;
     descriptor.usage=usage;
     descriptor.memory=memory;

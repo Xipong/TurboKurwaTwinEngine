@@ -151,6 +151,7 @@ pub(crate) struct Texture {
     pub device: Arc<Device>,
     // This ABI only creates 2D and 2D-array images; depth is the array count.
     pub size: vk::Extent3D,
+    pub layers: u32,
     pub mip_count: u32,
     pub format: vk::Format,
     pub usage: u32,
@@ -162,7 +163,7 @@ impl Texture {
     pub fn boundary(&self) -> TextureState { self.boundary }
     pub fn range(&self) -> vk::ImageSubresourceRange {
         vk::ImageSubresourceRange::default().aspect_mask(convert::aspects(self.format))
-            .level_count(self.mip_count).layer_count(self.layers())
+            .level_count(self.mip_count).layer_count(self.layers)
     }
     pub fn image_view(&self) -> vk::ImageView { self.view.unwrap() }
     pub fn is_surface(&self) -> bool {
@@ -174,9 +175,6 @@ impl Texture {
         } else {
             None
         }
-    }
-    pub fn layers(&self) -> u32 {
-        self.size.depth
     }
 }
 impl Drop for Texture {
@@ -239,7 +237,7 @@ fn buffer_read_scope(usage: u32, memory: u32) -> BufferState {
         state.stage |= vk::PipelineStageFlags2::DRAW_INDIRECT;
         state.access |= vk::AccessFlags2::INDIRECT_COMMAND_READ;
     }
-    if usage & At1VkBufferUsage_CopySrc != 0 {
+    if usage & At1VkBufferUsage_TransferSrc != 0 {
         state.stage |= vk::PipelineStageFlags2::COPY;
         state.access |= vk::AccessFlags2::TRANSFER_READ;
     }
@@ -263,10 +261,10 @@ pub(crate) fn surface_boundary(usage: u32) -> TextureState {
     if usage & At1VkTextureUsage_ColorAttachment != 0 {
         stage |= vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
     }
-    if usage & (At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst) != 0 {
+    if usage & (At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst) != 0 {
         stage |= vk::PipelineStageFlags2::ALL_TRANSFER;
     }
-    if usage & (At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding) != 0 {
+    if usage & (At1VkTextureUsage_Storage | At1VkTextureUsage_Sampled) != 0 {
         stage |= vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER |
             vk::PipelineStageFlags2::COMPUTE_SHADER;
     }
@@ -279,19 +277,19 @@ pub(crate) fn surface_boundary(usage: u32) -> TextureState {
 fn image_read_scope(usage: u32) -> TextureState {
     let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
         | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
-    let (stage, access, layout) = if usage & At1VkTextureUsage_StorageBinding != 0 {
+    let (stage, access, layout) = if usage & At1VkTextureUsage_Storage != 0 {
         (shaders, vk::AccessFlags2::SHADER_STORAGE_READ
-            | if usage & At1VkTextureUsage_TextureBinding != 0 {
+            | if usage & At1VkTextureUsage_Sampled != 0 {
                 vk::AccessFlags2::SHADER_SAMPLED_READ
             } else { vk::AccessFlags2::empty() }, vk::ImageLayout::GENERAL)
-    } else if usage & (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_DepthStencilAttachment)
-        == (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_DepthStencilAttachment) {
+    } else if usage & (At1VkTextureUsage_Sampled | At1VkTextureUsage_DepthStencilAttachment)
+        == (At1VkTextureUsage_Sampled | At1VkTextureUsage_DepthStencilAttachment) {
         // A sampled depth plane may also be the stable read-only attachment
         // during ordered storage composition. One layout serves both readers.
         (shaders | vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
          vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
          vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
-    } else if usage & At1VkTextureUsage_TextureBinding != 0 {
+    } else if usage & At1VkTextureUsage_Sampled != 0 {
         (shaders, vk::AccessFlags2::SHADER_SAMPLED_READ, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
     } else if usage & At1VkTextureUsage_DepthStencilAttachment != 0 {
         (vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
@@ -302,7 +300,7 @@ fn image_read_scope(usage: u32) -> TextureState {
     } else if usage & At1VkTextureUsage_InputAttachment != 0 {
         (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::INPUT_ATTACHMENT_READ,
          vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-    } else if usage & At1VkTextureUsage_CopySrc != 0 {
+    } else if usage & At1VkTextureUsage_TransferSrc != 0 {
         (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ,
          vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
     } else {
@@ -314,7 +312,7 @@ fn image_read_scope(usage: u32) -> TextureState {
     // A storage-backed scene plane can be read by a later copy while
     // staying in GENERAL. Publish that reader even if an independent
     // operation ended the local transition chain before the copy.
-    let stable_copy = layout == vk::ImageLayout::GENERAL && usage & At1VkTextureUsage_CopySrc != 0;
+    let stable_copy = layout == vk::ImageLayout::GENERAL && usage & At1VkTextureUsage_TransferSrc != 0;
     TextureState {
         stage: stage | if stable_copy { vk::PipelineStageFlags2::COPY } else { vk::PipelineStageFlags2::empty() },
         access: access | if stable_copy { vk::AccessFlags2::TRANSFER_READ } else { vk::AccessFlags2::empty() },
@@ -324,13 +322,13 @@ fn image_read_scope(usage: u32) -> TextureState {
 
 #[test]
 fn transfer_boundaries_require_the_corresponding_usage() {
-    for usage in [At1VkTextureUsage_CopyDst, At1VkTextureUsage_CopySrc,
-                  At1VkTextureUsage_CopyDst | At1VkTextureUsage_CopySrc,
-                  At1VkTextureUsage_InputAttachment | At1VkTextureUsage_CopyDst] {
+    for usage in [At1VkTextureUsage_TransferDst, At1VkTextureUsage_TransferSrc,
+                  At1VkTextureUsage_TransferDst | At1VkTextureUsage_TransferSrc,
+                  At1VkTextureUsage_InputAttachment | At1VkTextureUsage_TransferDst] {
         let scope = image_read_scope(usage);
         match scope.layout {
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_CopySrc, 0),
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_CopyDst, 0),
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_TransferSrc, 0),
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_TransferDst, 0),
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_InputAttachment, 0),
             _ => panic!("unexpected transfer boundary layout"),
         }
@@ -376,7 +374,7 @@ fn buffer_memory_policy(
     }
     let readback = memory == At1VkMemory_Readback;
     let copy_only =
-        !readback && usage == At1VkBufferUsage_CopySrc;
+        !readback && usage == At1VkBufferUsage_TransferSrc;
     let selected = if copy_only && host_only != 0 {
         host_only
     } else {
@@ -578,17 +576,14 @@ unsafe fn create_texture(
     if block_width > 1 && !device.has_feature(At1VkFeatureName_TextureCompressionBC) {
         return Err("BC texture compression is unavailable".into());
     }
-    let size = vk::Extent3D {
-        width: d.size.width,
-        height: d.size.height,
-        depth: d.size.depthOrArrayLayers,
-    };
-    if size.width == 0 || size.height == 0 || size.depth == 0 || d.mipLevelCount == 0 {
+    let At1VkImageSize { width, height, layers } = d.size;
+    let size = vk::Extent3D { width, height, depth: 1 };
+    if size.width == 0 || size.height == 0 || layers == 0 || d.mipLevelCount == 0 {
         return Err("empty texture extent or mip count".into());
     }
     if size.width > device.adapter.properties.limits.max_image_dimension2_d
         || size.height > device.adapter.properties.limits.max_image_dimension2_d
-        || size.depth > device.adapter.properties.limits.max_image_array_layers
+        || layers > device.adapter.properties.limits.max_image_array_layers
         || d.mipLevelCount > 32 - size.width.max(size.height).leading_zeros()
     {
         return Err("texture dimensions/mip levels exceed limits".into());
@@ -596,8 +591,8 @@ unsafe fn create_texture(
     let usage = d.usage;
     let mut boundary = image_read_scope(usage);
     if d.sceneSnapshot != 0 {
-        if usage != (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst)
-            || size.depth != 1 || d.mipLevelCount != 1
+        if usage != (At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst)
+            || layers != 1 || d.mipLevelCount != 1
             || !matches!(format, vk::Format::R8G8B8A8_UNORM | vk::Format::R32_UINT)
         {
             return Err("Scene snapshots require a single sampled/copy-destination color plane".into());
@@ -614,7 +609,7 @@ unsafe fn create_texture(
         .map_err(|e| format!("unsupported image format/usage combination: {e}"))?;
     if !supported.sample_counts.contains(vk::SampleCountFlags::TYPE_1)
         || d.mipLevelCount > supported.max_mip_levels
-        || size.depth > supported.max_array_layers
+        || layers > supported.max_array_layers
         || size.width > supported.max_extent.width
         || size.height > supported.max_extent.height
     {
@@ -623,13 +618,9 @@ unsafe fn create_texture(
     let info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
         .format(format)
-        .extent(vk::Extent3D {
-            width: size.width,
-            height: size.height,
-            depth: 1,
-        })
+        .extent(size)
         .mip_levels(d.mipLevelCount)
-        .array_layers(size.depth)
+        .array_layers(layers)
         .samples(vk::SampleCountFlags::TYPE_1)
         .tiling(vk::ImageTiling::OPTIMAL)
         .usage(vk_usage)
@@ -646,6 +637,7 @@ unsafe fn create_texture(
         display_paint: (d.trackDisplayPaint != 0).then(DisplayPaint::default),
         device: device.clone(),
         size,
+        layers,
         mip_count: d.mipLevelCount,
         format,
         usage,
@@ -677,9 +669,9 @@ unsafe fn create_texture(
     texture.storage = TextureStorage::Owned(Some(allocation));
     bound.map_err(|error| format!("bind image memory: {error}"))?;
     device.debug_name(raw, &label);
-    if usage & (At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TextureBinding
-        | At1VkTextureUsage_StorageBinding) != 0 {
-        let view_type = if texture.layers() == 1 { vk::ImageViewType::TYPE_2D }
+    if usage & (At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_Sampled
+        | At1VkTextureUsage_Storage) != 0 {
+        let view_type = if texture.layers == 1 { vk::ImageViewType::TYPE_2D }
                         else { vk::ImageViewType::TYPE_2D_ARRAY };
         let info = vk::ImageViewCreateInfo::default().image(raw).view_type(view_type)
             .format(format).subresource_range(texture.range());
@@ -791,10 +783,10 @@ pub unsafe extern "C" fn at1VkTakeRetiredSampledTexture(
     // owner. get_mut also excludes a weak reference that could be upgraded.
     let mut handle = std::mem::ManuallyDrop::new(Arc::from_raw((*slot).cast::<Texture>()));
     let Some(image) = Arc::get_mut(&mut handle) else { return ptr::null_mut(); };
-    let required = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
+    let required = At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst;
     if image.is_surface() || image.display_paint.is_some()
-        || image.usage & !At1VkTextureUsage_CopySrc != required
-        || image.format.as_raw() != format as i32 || image.layers() != 1
+        || image.usage & !At1VkTextureUsage_TransferSrc != required
+        || image.format.as_raw() != format as i32 || image.layers != 1
         || image.size.width != width || image.size.height != height || image.mip_count != levels
     {
         return ptr::null_mut();
@@ -834,8 +826,8 @@ pub unsafe extern "C" fn at1VkTextureGetHeight(h: At1VkTexture) -> u32 {
     ref_handle::<Texture, _>(h).size.height
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1VkTextureGetDepthOrArrayLayers(h: At1VkTexture) -> u32 {
-    ref_handle::<Texture, _>(h).size.depth
+pub unsafe extern "C" fn at1VkTextureGetArrayLayers(h: At1VkTexture) -> u32 {
+    ref_handle::<Texture, _>(h).layers
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetMipLevelCount(h: At1VkTexture) -> u32 {
