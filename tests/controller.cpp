@@ -22,5 +22,18 @@ int main() {
     pad.reset();
     if(pad.held() || pad.sample(0,48,true))return 7;
     if(pad.sample(hold,49,true)!=hold)return 8;
+    // A held control on a new or refocused port must release first.
+    host_input::PortGate gate;
+    gate.suspend();
+    const auto center = [](std::uint16_t mask, std::uint8_t x) {
+        return host_input::neutral(mask, x, 128, 128, 128);
+    };
+    if (gate.deliver(true, center(tap, 128)) || !gate.blocked()) return 9;
+    if (gate.deliver(true, center(0, 96)) || !gate.blocked()) return 10;
+    if (gate.deliver(true, center(0, 160)) || !gate.blocked()) return 11;
+    if (gate.deliver(true, center(0, 97)) || gate.blocked()) return 12;
+    if (!gate.deliver(true, center(hold, 159))) return 13;
+    if (gate.deliver(false, center(0, 128)) || !gate.blocked()) return 14;
+    if (gate.deliver(true, center(0, 159)) || gate.blocked()) return 15;
     return 0;
 }

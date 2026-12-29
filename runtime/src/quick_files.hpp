@@ -6,10 +6,19 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <string_view>
 
 namespace ps2::quick {
 
 enum class SaveResult { saved, failed, busy };
+
+// Optional localized player messages supplied by the host. Notices can
+// survive the frame that issued them, so use static strings.
+struct QuickMessages {
+    std::string_view saving, loading, saved, save_failed, writer_busy, write_pending, no_folder;
+    std::string_view load_pending, no_save, read_failed, load_failed, rolled_back, halted;
+    std::string_view loaded, card_unchanged, timed_out;
+};
 
 inline std::string frame_text(std::uint64_t frame) {
     char text[32];

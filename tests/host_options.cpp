@@ -1,4 +1,4 @@
-#include "host_options.hpp"
+#include "runner/launch.hpp"
 #include <initializer_list>
 
 namespace fs = std::filesystem;
@@ -10,6 +10,16 @@ static bool run(std::initializer_list<const char *> args, bool window = true, bo
     for (int i = 0; i < int(args.size()); ++i)
         if (!options.read(i, int(args.size()), args.begin(), frames)) return false;
     return options.apply_timing(fs::current_path(), window, frames, capture);
+}
+
+static bool parse(host_runner::Launch &launch, std::initializer_list<const char *> args,
+                  bool window_available = true) {
+    return launch.parse(int(args.size()), args.begin(), 1, window_available,
+        [&](std::string_view flag, int &index) {
+            if (flag != "--adapter" || index + 1 == int(args.size())) return false;
+            launch.args.push_back(args.begin()[++index]);
+            return true;
+        });
 }
 
 int main() {
@@ -47,5 +57,29 @@ int main() {
         if (run({"--frame-timing", name, "--frames", value, "--hitch-ms", "40"})) return 8;
     for (auto ms : {"39", "1001", "40x"})
         if (run({"--frame-timing", name, "--frames", "60", "--hitch-ms", ms})) return 9;
+    // The full runner shares one parser for direct and embedded launches.
+    ps2::MachineOptions machine;
+    host_runner::Launch launch(machine, "guest");
+    if (!parse(launch, {"player", "--arg", "two words", "--adapter", "extra", "--frames", "50",
+                        "--fullscreen", "--ntsc", "--frame-at", "12", "--frame-at", "2", "--frame-at", "12",
+                        "--save-state", "4:C:\\save.qs", "--load-state", "newest", "--rtc", "42",
+                        "--press", "1:cross+start", "--axis", "2:lx:80"})) return 10;
+    if (!launch.window || !launch.fullscreen || launch.load_path != "newest" ||
+        launch.args != std::vector<std::string>{"guest", "two words", "extra"} ||
+        machine.command_line.find("--arg \"two words\"") == std::string::npos ||
+        machine.pal || !machine.rate_forced || machine.max_frames != 50 || machine.rtc_epoch != 42 ||
+        machine.frame_capture_frames != std::vector<std::uint64_t>{2, 12} ||
+        machine.save_state_frame != 4 || machine.save_state_path != "C:\\save.qs" ||
+        machine.presses.size() != 1 || machine.axis_presses.size() != 1) return 11;
+
+    const auto accepted = [](std::initializer_list<const char *> args) {
+        ps2::MachineOptions settings;
+        host_runner::Launch command(settings, "guest");
+        return parse(command, args, false);
+    };
+    if (accepted({"player", "--window"}) || accepted({"player", "--adapter"}) ||
+        accepted({"player", "--save-state", "4:"}) || accepted({"player", "--save-state", "bad:path"}) ||
+        accepted({"player", "--frame-at", "1abc"}) || accepted({"player", "--frame-every", "-1"}) ||
+        accepted({"player", "--rtc", "18446744073709551616"})) return 12;
     return 0;
 }

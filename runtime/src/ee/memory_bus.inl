@@ -166,7 +166,7 @@ inline void store_fast(std::uint32_t a, T v) {
     }
     const std::uint32_t p = physical(a);
     if (p < 0x10000000u) {
-        mirror_store(p & (kRamSize - 1), v);
+        ram_detail::mirror_store(p & (kRamSize - 1), v);
         return;
     }
     if constexpr (sizeof(T) >= 4) {
@@ -208,7 +208,7 @@ void slow_st128(std::uint32_t a, const Reg128 &v) {
     ++hw::g_slow_seq;
     const auto p = physical(a);
     if (p < 0x10000000u) {
-        mirror_store(p & (kRamSize - 1), v);
+        ram_detail::mirror_store(p & (kRamSize - 1), v);
         return;
     }
     const Target t = resolve_non_ram(p);

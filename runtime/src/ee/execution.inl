@@ -1,6 +1,71 @@
 // Compiled once inside namespace ps2 by the runtime owner. Memory publication,
 // input mapping, and scene hooks are supplied by the adapter.
+Cpu g_cpu;
+Options g_options;
+
+bool frame_capture_requested(std::uint64_t frame) {
+    if (g_options.frame_every && frame % g_options.frame_every == 0) return true;
+    return std::binary_search(g_options.frame_capture_frames.begin(), g_options.frame_capture_frames.end(), frame);
+}
+
+namespace quick {
+// Called by vblank with the pad state the host asked for; a recording notes it, a replay replaces it by the recorded one. `apply` is the
+// set of ports (bit 0 = port 1) that must be given to the game: the ones the host changed, and all of them at the first frame.
+void pads_hook(PadSample (&pads)[2], unsigned &apply);
+// every frame: the checkpoints of a recording or a replay
+void frame_check();
+bool vblank_tick();
+void service();
+bool finish();
+std::string card_note(const std::filesystem::path &state_file);
+}
+
 namespace {
+constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
+
+void tune_render_owner() {
+    static thread_local bool tuned = false;
+    if (!tuned) {
+        tuned = true;
+        crash::enter_thread(crash::Thread::Gpu);
+        thread_tune(Who::Render);
+    }
+}
+
+// What the game's controller port gets: the pad state of one port as the host tells it. The host (window thread) writes g_pad_in at any
+// time; the emulation takes it over once per frame (latch_pads), so a run is the same however the host's timing falls. The recording
+// (quick_keys.inc) notes what was taken over.
+std::mutex g_pad_lock;
+PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
+unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
+
+void set_axis_locked(int port, int axis, std::uint8_t value) {
+    auto &previous = g_pad_in[port].axes[axis];
+    if (previous != value) g_pad_dirty |= 1u << port;
+    previous = value;
+}
+
+// Detach a consistent pair under the host lock. Recording, replay and
+// publication must happen outside the lock and only once per latch.
+template<class Ports>
+void latch_ports(Ports ports) {
+    PadSample pads[2];
+    unsigned apply;
+    {
+        std::lock_guard hold(g_pad_lock);
+        if constexpr (requires { ports.before_snapshot(); }) ports.before_snapshot();
+        pads[0] = g_pad_in[0];
+        pads[1] = g_pad_in[1];
+        apply = g_pad_dirty;
+        g_pad_dirty = 0;
+        if constexpr (requires { ports.adjust(pads, apply); }) ports.adjust(pads, apply);
+    }
+    quick::pads_hook(pads, apply);
+    if constexpr (requires { ports.recorded(pads, apply); }) ports.recorded(pads, apply);
+    for (int port = 0; port < 2; ++port)
+        if (apply & (1u << port)) ports.publish(port, pads[port]);
+}
+
 using ee::kMaxSlice;
 
 std::uint64_t g_base = 0;
@@ -242,6 +307,8 @@ void request_iop_sync() {
     if (g_cpu.budget > 64) set_budget(g_cpu, 64);
 }
 
+void latch_pads_now() { latch_pads(); }
+
 std::uint64_t frame_count() { return g_frames; }
 std::uint64_t frames_run() { return g_observed_frame.load(std::memory_order_relaxed); }
 
@@ -261,7 +328,12 @@ void scheduling_state(state::Stream &s) {
     g_events.state(s, event_action);
 }
 
-void start_process(std::uint32_t entry, const std::vector<std::string> &args) {
+template<class Boot>
+void start_process(std::uint32_t entry, const std::vector<std::string> &args, Boot boot) {
+    hw::reset();
+    if constexpr (requires { boot.before_kernel(); }) boot.before_kernel();
+    kernel::reset();
+    if constexpr (requires { boot.mount_media(); }) boot.mount_media();
     iop::set_trace(g_options.trace_iop_modules, g_options.trace_iop_hle);
     iop::reset();
     std::vector<std::string> guest_args = args;
@@ -282,6 +354,8 @@ void start_process(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     store_ram<std::uint32_t>(argv + 4 * guest_args.size(), 0);
     kernel::start_main_thread(entry, 0, static_cast<std::uint32_t>(guest_args.size()), argv);
+    boot.started();
+    schedule(hw::kEventVblank, frame_cycles(), vblank);
 }
 
 template<class Hooks>

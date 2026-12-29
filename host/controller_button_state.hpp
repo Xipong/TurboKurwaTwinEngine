@@ -5,6 +5,29 @@
 #include <cstdint>
 
 namespace host_input {
+// New connections, focus recovery and binding capture require a neutral
+// physical sample before fresh input can reach the game.
+class PortGate {
+public:
+    bool blocked() const noexcept { return blocked_; }
+    void suspend() noexcept { blocked_ = true; }
+    bool deliver(bool game_allowed, bool controls_neutral) noexcept {
+        if (!game_allowed) { suspend(); return false; }
+        if (!blocked_) return true;
+        if (controls_neutral) blocked_ = false;
+        return false;
+    }
+private:
+    bool blocked_{};
+};
+inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
+                    std::uint8_t rx, std::uint8_t ry) {
+    // Same ~8000 raw-axis neutral band as prompt hysteresis, not exact
+    // center: real sticks jitter and rarely rest at precisely 32768/256.
+    const auto centered=[](std::uint8_t v) { return v >= 97 && v <= 159; };
+    return !pressed && centered(lx) && centered(ly) && centered(rx) && centered(ry);
+}
+
 // SDL may deliver both edges of a short press before the next game frame.
 // Keep the same frame lifetime as keyboard buttons instead of losing that
 // press when SDL_GameControllerGetButton already reports its released state.

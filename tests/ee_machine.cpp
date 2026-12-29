@@ -1,5 +1,6 @@
 #include "ee/boot_image.hpp"
 #include "ee/events.hpp"
+#include "ps2/scripted_input.hpp"
 #include "ps2/state_stream.hpp"
 
 #include <array>
@@ -82,7 +83,22 @@ static int test_image() {
     return 0;
 }
 
+static int test_scripted_input() {
+    Press press{};
+    if (!parse_press("12:start+cross+lup:4", press) || press.frame != 12 || press.frames != 4 ||
+        press.buttons != ((1u << 3) | (1u << 14)) || press.stick != 1) return 9;
+    for (auto spec : {"-1:up", "4:up+", "4:up:0", "4:up:5junk", "18446744073709551615:up"})
+        if (parse_press(spec, press) || press.frame != 12 || press.frames != 4) return 10;
+    AxisPress axis{};
+    if (!parse_axis("2:lx:0xff", axis) || axis.frame != 2 || axis.frames != 6 ||
+        axis.axis != 2 || axis.value != 255) return 11;
+    for (auto spec : {"2:lx:256", "2:ly:", "2:rx:0x100", "2:x:22", "2:rx:128:4294967296"})
+        if (parse_axis(spec, axis) || axis.value != 255 || axis.axis != 2) return 12;
+    return 0;
+}
+
 int main() {
+    if (const auto result=test_scripted_input()) return result;
     if (const auto result=test_events()) return result;
     return test_image();
 }

@@ -76,11 +76,17 @@ and compiler flags. Link PS2::Headers for code that uses just the public headers
 Private device code uses PS2_RUNTIME_INTERNALS and the corresponding adapter
 headers. Consumers pin the same source commit and may link the same Vulkan archive.
 
-* The adapter supplies the guest RAM, host entry, memory hooks, disc transport,
-  IOP event payloads, state layout/version and device interrupt delivery.
-  The core provides instruction execution, event ordering, transfers and codecs.
+* `host/runner/` handles launch options, log files, threading and headless
+  execution. `host/window/` runs SDL events, controller polling, presentation
+  and shutdown. Adapters bind their player entry, controls, menus and scenes.
+* `ps2/machine.hpp` and `runtime/src/ee/` coordinate startup, input sampling,
+  execution and checkpoints. Adapters select direct or deferred RAM, route
+  devices and encode guest-specific state sections. The shared F8 path takes
+  a rollback snapshot before changing the running machine.
+* `runtime/src/disc/` reads installed files, optical images and volume ranges.
+  Adapters select the medium and provide the title's boot layout.
 * `runtime/src/ee/` owns EE scheduling, interrupt service, timers, register
-  access, the execution loop and checked ELF loading. The adapter supplies the
+  access, DMA bus routing, VU execution and checked ELF loading. The adapter supplies the
   memory map, device endpoints, game calls and guest state sections.
 * `runtime/src/iop/` owns the IOP scheduler and hardware, SIO2 protocol,
   memory card filesystem, SPU2 mixer, DMA and transfer logic. Local bindings
