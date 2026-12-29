@@ -54,12 +54,19 @@ struct Bindings {
 };
 
 // The two sticks use axes. Only these 16 actions reach the digital wire.
+inline constexpr Action pad_order[] = {Select, L3, R3, Start, DpadUp, DpadRight, DpadDown, DpadLeft,
+                                       L2, R2, L1, R1, Triangle, Circle, Cross, Square};
+
+consteval std::uint16_t pad_bit(Action action) {
+    for (unsigned bit = 0; bit < std::size(pad_order); ++bit)
+        if (pad_order[bit] == action) return 1u << bit;
+    return 0;
+}
+
 inline std::uint16_t pad_buttons(const auto &down) {
-    constexpr Action order[] = {Select, L3, R3, Start, DpadUp, DpadRight, DpadDown, DpadLeft,
-                                L2, R2, L1, R1, Triangle, Circle, Cross, Square};
     std::uint16_t mask = 0;
-    for (unsigned bit = 0; bit < std::size(order); ++bit)
-        if (down.test(order[bit])) mask |= 1u << bit;
+    for (unsigned bit = 0; bit < std::size(pad_order); ++bit)
+        if (down.test(pad_order[bit])) mask |= 1u << bit;
     return mask;
 }
 

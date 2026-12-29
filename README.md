@@ -138,6 +138,8 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `ps2/vif_unit.hpp` owns FIFO assembly, control commands, status registers
   and interrupt stalls. Each adapter routes completed commands to the
   execution and graphics paths available to that guest.
+  `ps2/gs_types.hpp` defines GS pixel storage modes and the common vertex
+  format. The renderer owns the state specific to its scene representation.
 * Each scene author supplies a MaterialProfile and selects eligible textures.
   The renderer owns the shared Vulkan code, shader registry, mip generation
   and resource management. Effects, UI, material recognition and assets stay
@@ -145,6 +147,8 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `cmake/desktop.cmake` binds the same SDL sources to the desktop player
   and virtual controller fixture. The host owns display mode discovery,
   window transitions, keyboard and mouse sampling and input configuration.
+  Keyboard and controller events use the same digital button order. Adapters
+  choose the confirm button and the shoulder layout in `input/pad_layout.hpp`.
 * `host/window/run.inl` coordinates startup, vblank, render and window threads,
   final readback and shutdown. The adapter supplies the display callbacks
   and indicates which thread owns the last picture. Both renderers use
@@ -171,7 +175,9 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   time since the last frame and the SDL output recorded in the startup log.
   Adapters describe their own state and choose the report directory.
 * Playback requires `ps2-inputs 2` and `check-every 15 slices 64`. Both pad
-  records include L2, R2, Cross and Square pressure. The parser rejects the
+  records include L2, R2, Cross and Square pressure. A power-on recording
+  can also name a boot mode. Only its adapter can accept that mode before
+  execution. A recording made from a checkpoint cannot set it. The parser rejects the
   retired pace directive, out-of-range values and ambiguous checkpoints.
 * `runtime/src/replay_queue.hpp` serializes recording jobs and closes their
   file. The journal captures CPU terms at the source frame, preserves the
