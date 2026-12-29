@@ -36,8 +36,12 @@ struct ClutPosition { unsigned x,y; };
 // 32-bit colors. With a shifted 32-bit I8 palette, only the suffix loads
 // and reads beyond it repeat the final bank. CSM2 retains its linear layout.
 struct ClutRange { unsigned first,count; };
-constexpr ClutRange clut_range(unsigned entries,unsigned cpsm,bool linear,unsigned csa) noexcept {
-    if(linear || cpsm==PSMCT16 || cpsm==PSMCT16S)return {(csa&31u)*16,entries};
+constexpr ClutRange clut_range(std::uint64_t tex0) noexcept {
+    const auto entries=palette_entries(unsigned(tex0>>20)&63u);
+    if(!entries)return {};
+    const auto cpsm=unsigned(tex0>>51)&15u,csa=unsigned(tex0>>56)&31u;
+    const bool linear=(tex0>>55)&1u;
+    if(linear || cpsm==PSMCT16 || cpsm==PSMCT16S)return {csa*16,entries};
     const unsigned first=(csa&15u)*16;
     return {first,entries==256 ? 256-first : entries};
 }

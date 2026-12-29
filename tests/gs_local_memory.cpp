@@ -170,6 +170,13 @@ void palette() {
     vram.load_clut(15ull << 51, 0, clut, cbp); // CLD=0 ignores an incomplete CPSM
     check(clut[16] == 41);
 
+    // A direct-color material cannot latch a palette or consume the
+    // pending indexed load by changing CBP0.
+    const auto direct = (2ull << 61) | (768ull << 37) | (std::uint64_t(PSMCT32) << 20);
+    const auto slot = cbp[0], saved = clut[8];
+    vram.load_clut(direct, 0, clut, cbp);
+    check(cbp[0] == slot && clut[8] == saved);
+
     // Both halves of a 16-bit CLUT survive bank selection without a reload.
     for (const auto cpsm : {PSMCT16, PSMCT16S}) for (const auto psm : {PSMT4, PSMT8}) {
         const auto format = (std::uint64_t(cpsm) << 51) | (std::uint64_t(psm) << 20);

@@ -99,13 +99,15 @@ static void palette_layouts() {
     for(unsigned csa=0;csa<32;++csa) {
         for(const auto cpsm:{gs::PSMCT16,gs::PSMCT16S,gs::PSMCT32}) {
             const auto bank=cpsm==gs::PSMCT32 ? csa%16 : csa;
-            const auto smallRange=gs::clut_range(16,cpsm,false,csa);
-            const auto largeRange=gs::clut_range(256,cpsm,false,csa);
+            const auto binding=(std::uint64_t(cpsm)<<51)|(std::uint64_t(csa)<<56);
+            const auto smallRange=gs::clut_range(binding|(std::uint64_t(gs::PSMT4)<<20));
+            const auto largeRange=gs::clut_range(binding|(std::uint64_t(gs::PSMT8)<<20));
             assert(smallRange.first==16*bank && smallRange.count==16);
             assert(largeRange.first==16*bank && largeRange.count==(cpsm==gs::PSMCT32 ? 256-16*bank : 256));
         }
         for(const unsigned n:{16u,256u}) {
-            const auto linear=gs::clut_range(n,gs::PSMCT32,true,csa);
+            const auto psm=n==16 ? gs::PSMT4 : gs::PSMT8;
+            const auto linear=gs::clut_range((std::uint64_t(psm)<<20)|(1ull<<55)|(std::uint64_t(csa)<<56));
             assert(linear.first==16*csa && linear.count==n);
         }
     }

@@ -210,7 +210,7 @@ public:
         auto &memory=*bank;
         // Compare only distinct latched entries, including a possible wrap.
         const auto n=gs::palette_entries(t.format());
-        const auto [first,count]=gs::clut_range(n,t.cpsm(),(t.binding.tex0>>55)&1,t.binding.tex0>>56);
+        const auto [first,count]=gs::clut_range(t.binding.tex0);
         const auto head=std::min(count,512u-first);
         const auto a=clut.subspan(first,head),b=clut.first(count-head);
         auto pos=recent.find(t);

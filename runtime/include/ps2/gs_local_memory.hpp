@@ -296,6 +296,8 @@ public:
         const std::uint32_t cld = static_cast<std::uint32_t>(tex0 >> 61) & 7u;
         const std::uint32_t cbp = static_cast<std::uint32_t>(tex0 >> 37) & 0x3FFFu;
         if (!cld || cld > 5) return;
+        const auto [first,count] = clut_range(tex0);
+        if (!count) return;
         if (cld >= 2) {
             auto &slot = cbp_cache[cld & 1u];
             if (cld >= 4 && slot == cbp) return;
@@ -304,10 +306,8 @@ public:
         const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
         const std::uint32_t cpsm = static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
         const std::uint32_t csm = static_cast<std::uint32_t>(tex0 >> 55) & 1u;
-        const std::uint32_t csa = static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu;
         const bool eight = is_eight(psm);
         const std::uint32_t entries = eight ? 256u : 16u;
-        const auto [first,count] = clut_range(entries,cpsm,csm,csa);
         const std::uint32_t cbw = csm ? texclut & 0x3Fu : 1u;
         for (std::uint32_t i = 0; i < count; ++i) {
             std::uint32_t x, y;
