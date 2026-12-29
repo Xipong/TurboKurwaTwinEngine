@@ -20,6 +20,16 @@
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
 
+// Check visibility and surface availability at least every 4 ms. If the
+// next slot is due but no target is free, check its fence on the shorter
+// interval. The wait is interruptible by publication or a settings change.
+inline Clock::time_point render_wakeup(Clock::time_point now, bool ready, bool awaiting_gpu,
+                                       Clock::time_point due, Clock::duration fence_poll) {
+    const auto until = awaiting_gpu ? now + fence_poll : now + std::chrono::milliseconds(4);
+    if (!ready) return until;
+    return std::min(until, due > now ? due : now + fence_poll);
+}
+
 // The EE stages its own paced edge immediately before publishing a source.
 // This stamp travels inside the ordered publication; no display gate feeds
 // back into the simulation or keeps a queue of mandatory pictures.

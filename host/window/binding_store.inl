@@ -1,5 +1,4 @@
-// Session state for the host's layout. The adapter supplies the default
-// layout, status text, post-parse policy and cursor update.
+// Load the adapter's keymap and publish it only after reading the entire file.
 #include "ps2/system.hpp"
 #include "ps2/os.hpp"
 #include "ps2/video.hpp"
@@ -17,7 +16,7 @@
 
 namespace host_window {
 
-keymap::Config g_keys = binding_profile::defaults();
+keymap::Config g_keys = keymap::defaults();
 std::string g_keys_path;
 keymap_file::Snapshot g_keys_disk;
 bool g_keys_disk_known=false,g_keys_reload_needed=false;
@@ -35,15 +34,15 @@ void remember_keys_time() {
 
 // Reads keys.ini completely; atomically creates defaults only when absent.
 // I/O failure preserves current bindings. Invalid parsed lines are still logged.
-static void load_bindings(bool create_if_missing) {
+static bool load_bindings(bool create_if_missing) {
     bool have = false;
     try {
         const auto path=std::filesystem::absolute(ps2::os::path(g_keys_path));
         auto snapshot=keymap_file::read(path);
         have=snapshot.exists;
         if (!have) {
-            if (!create_if_missing) return;
-            const auto defaults=binding_profile::default_file_text();
+            if (!create_if_missing) return false;
+            const auto defaults=keymap::default_file_text();
             keymap_file::commit(path,snapshot,defaults);
             snapshot={true,defaults};
             std::fprintf(stderr,"[keys] created %s with the default keys\n",g_keys_path.c_str());
@@ -54,12 +53,11 @@ static void load_bindings(bool create_if_missing) {
         // a partial/failed read or overwrite an unreadable file with defaults.
         publish_key_bindings();
         std::fprintf(stderr,"[keys] cannot load/create %s: %s; current bindings kept\n",g_keys_path.c_str(),error.what());
-        return;
+        return false;
     }
-    keymap::Config config = binding_profile::defaults();
+    keymap::Config config = keymap::defaults();
     std::vector<std::string> problems;
     if (have) keymap::parse(g_keys_disk.bytes, config, problems);
-    prepare_bindings(config, have && problems.empty());
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
     publish_key_bindings();
@@ -70,6 +68,7 @@ static void load_bindings(bool create_if_missing) {
     std::fprintf(stderr, "[keys] %s: %s%zu problem%s\n", g_keys_path.c_str(), have ? "read, " : "defaults, ", problems.size(),
                  problems.size() == 1 ? "" : "s");
     refresh_binding_cursor();
+    return true;
 }
 
 // when the window gets the focus back, and when the key card opens: pick up changes the player made to keys.ini
@@ -97,7 +96,7 @@ bool rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
     try {
         keymap_file::require(g_keys_disk_known,"reload keys.ini before saving");
         const auto path=std::filesystem::absolute(ps2::os::path(g_keys_path));
-        const auto bytes=change(g_keys_disk.exists?g_keys_disk.bytes:binding_profile::default_file_text());
+        const auto bytes=change(g_keys_disk.exists?g_keys_disk.bytes:keymap::default_file_text());
         keymap_file::commit(path,g_keys_disk,bytes);
         g_keys_disk={true,bytes};
         remember_keys_time();

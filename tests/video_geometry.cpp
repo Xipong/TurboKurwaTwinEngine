@@ -1,6 +1,8 @@
 #include "ps2/video_geometry.hpp"
+#include "ps2/hud_layout.hpp"
 #include "../runtime/src/render/gpu/surface_programs.hpp"
 #include <climits>
+#include "../runtime/src/render/gpu/native_surface.hpp"
 
 namespace v = ps2::native_video;
 static_assert(v::fit(3440, 1440, true).x == 440);
@@ -32,7 +34,39 @@ static_assert([] {
     return gpu::choose_surface_mode(caps, 0) == At1VkPresentMode_Undefined;
 }());
 
+namespace projection = ps2::camera_projection;
+namespace hud = ps2::hud_geometry;
+static_assert(projection::drawable_aspect(900, 900, true) == projection::classic_aspect);
+static_assert(projection::x_scale(projection::drawable_aspect(2560, 1440, true)) == 0.75f);
+static_assert(projection::unproject_x(projection::project_x(25.5, 512, 0.75), 512, 0.75) == 25.5);
+
 int main() {
+    // The logical board follows drawable aspect, independently of client
+    // resolution and the game's source lattice. Offsets are already logical.
+    constexpr auto space = ps2::ui_geometry::make_canvas({1280, 720, 1920, 1080, 1});
+    const auto right = hud::resolve<512, 384>(space, {hud::Anchor::right, -8, 2});
+    const auto center = hud::resolve<640, 480>(space, {hud::Anchor::center, 0, 0});
+    if (!right.valid() || right.tx != 472 || right.ty != 2 || right.sx * 512 != 1440) return 12;
+    if (!center.valid() || center.tx != 240 || center.sy * 480 != 1080) return 13;
+    if (hud::resolve<512, 384>({}, {hud::Anchor::left, 0, 0}).valid()) return 14;
+    const auto span = ps2::source_geometry::HorizontalPlacement<512>{2048, 0.75f, 1}.canvas(0, 16);
+    if (!span || span->left != 259 || span->width != 48 || span->logical_x != 1) return 15;
+
+    int display{}, window{};
+    ps2::WindowTarget target{ps2::WindowTarget::X11, &display, 7};
+    const auto xlib = gpu::surface_descriptor(target);
+    if (!xlib || xlib->kind != At1VkNativeSurfaceKind_Xlib || xlib->window != 7) return 7;
+    target.kind = ps2::WindowTarget::Win32;
+    if (gpu::surface_descriptor(target)) return 8;
+    target.surface = &window;
+    const auto win = gpu::surface_descriptor(target);
+    if (!win || win->kind != At1VkNativeSurfaceKind_Win32 || win->surface != &window) return 9;
+    target.kind = ps2::WindowTarget::Wayland;
+    const auto wayland = gpu::surface_descriptor(target);
+    if (!wayland || wayland->kind != At1VkNativeSurfaceKind_Wayland || wayland->display != &display) return 10;
+    target.display = nullptr;
+    if (gpu::surface_descriptor(target)) return 11;
+
     v::WindowMode<720> first;
     v::WindowMode<1440> second;
     if (v::initial(nullptr, nullptr, nullptr, false, false, first) ||

@@ -9,8 +9,12 @@ own adapters and assets.
 
 The translator and tests build from this checkout alone. No game files,
 generated guest code or additional repositories are required.
-Both adapters also build the same EE instruction cache, IOP decode and
-IOMAN driver fixtures against their own runtime bindings.
+Both adapters include `cmake/runtime_tests.cmake` and call
+`ps2_add_runtime_tests()` to exercise the EE, IOP, SIF, CDVD, FILEIO,
+VIF, VU and save fixtures against their actual runtime. Run translator
+checks from an adapter with `python -B tests/ee_generated_fixture.py
+codegen_fallthrough --recompiler <eerecomp>`. Run with `--help` for the
+other programs.
 
     cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++
     cmake --build build --parallel
@@ -100,6 +104,14 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   The renderer owns the shared Vulkan code, shader registry, mip generation
   and resource management. Effects, UI, material recognition and assets stay
   with the author. Existing at1-prefixed ABI and archive names are retained.
+* `host/window/run.inl` coordinates startup, vblank, render and window threads,
+  final readback and shutdown. The adapter supplies the display callbacks
+  and indicates which thread owns the last picture. Both renderers use
+  `surface_frame.hpp` to acquire a drawable before sampling the visual clock
+  and to keep retired pictures out of source acknowledgements.
+* `runtime/src/render/ring_wait.inl` handles work publication, wake tickets and
+  backpressure for ordered scene commands and byte packets. Payload ownership
+  and the source-clock markers belong to the ring implementation.
 * `host/window/pacing.cpp` uses SDL counters for the EE deadline. The adapter
   supplies its audio hooks and source publication callback. The controller
   button state and SDL virtual pad helpers live under `host/`.
@@ -152,7 +164,6 @@ translation unit. It provides ps2::ipu_observer::start(frame_counter), DecodeSco
 with record_starvation(), and finish(stream). Without it no tracing code is built.
 Callbacks observe an operation and must not drive the hardware clock.
 
-The shared host audio stretcher is host/stretch.cpp. The adapter installs its
-audio callbacks, device policy, SDL key mapping, frame rate and presentation loop.
-The optional Vulkan disk cache consumes the consumer's at1_sha256.hpp identity
-implementation, which also verifies its archives and game-data inventory.
+The shared host audio stretcher is `host/stretch.cpp`. The adapter supplies the
+SDL key mapping, frame rate defaults and scene callbacks. The Vulkan disk cache
+and both consumers use the same `runtime/include/at1_sha256.hpp` implementation.

@@ -11,7 +11,7 @@ if(BUILD_TESTING)
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline presentation controller frame_log native_snapshot audio_output
                           ee_machine ee_kernel iop_jobs iop_file_cursor disc_access card_filesystem sif_protocol quick_checkpoint vif_unit
                           audio_clock stretch_test vu0_inline host_options replay_queue quick_report quick_capture
-                          video_geometry replacement_name ee_memory dma_bus
+                          video_geometry replacement_name ee_memory dma_bus surface_worker_cpu fpu_half_scale
                           material_program readback_pool rgba_mips texture_cache)
         add_executable(ps2_${test} tests/${test}.cpp)
         target_link_libraries(ps2_${test} PRIVATE PS2::Headers)
@@ -32,9 +32,13 @@ if(BUILD_TESTING)
     target_include_directories(ps2_quick_capture PRIVATE runtime/src)
     target_include_directories(ps2_replay_queue PRIVATE runtime/src)
     find_package(Threads REQUIRED)
+    target_include_directories(ps2_surface_worker_cpu PRIVATE runtime/src/render/gpu engine/vulkan/include host)
+    target_compile_options(ps2_surface_worker_cpu PRIVATE -UNDEBUG)
+    target_link_libraries(ps2_surface_worker_cpu PRIVATE Threads::Threads)
     target_link_libraries(ps2_replay_queue PRIVATE Threads::Threads)
     target_link_libraries(ps2_quick_capture PRIVATE Threads::Threads)
     if(MINGW)
+        target_link_libraries(ps2_surface_worker_cpu PRIVATE synchronization)
         target_link_libraries(ps2_replay_queue PRIVATE synchronization)
     endif()
     set_tests_properties(replay_queue PROPERTIES TIMEOUT 15)

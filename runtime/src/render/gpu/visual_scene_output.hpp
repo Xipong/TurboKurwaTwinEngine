@@ -187,6 +187,15 @@ public:
         }
         return reservation;
     }
+    // A recorder may discover that a completed GPU prefix has not yet
+    // retired in the queue ledger. Refresh that evidence once on pressure
+    // only, without turning a missed reservation into a blocking wait.
+    std::optional<Reservation> reserve_frame(Fence completed, auto &&make_group,
+                                             auto &&refresh, bool allow_fixed_reuse=false) {
+        auto slot=reserve(completed,make_group,allow_fixed_reuse);
+        if (!slot) slot=reserve(refresh(),make_group,allow_fixed_reuse);
+        return slot;
+    }
     struct SampledImage {
         At1VkDescriptorSet group{};
         Reuse sample;

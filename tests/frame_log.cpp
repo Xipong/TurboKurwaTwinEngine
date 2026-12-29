@@ -1,4 +1,5 @@
 #include "window/frame_log.hpp"
+#include "../runtime/src/render/queue_stats.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -13,6 +14,18 @@ static std::string read(const fs::path &path) {
 }
 
 int main() {
+    // A delayed render wake need not fall exactly two seconds after the last.
+    ps2::queue_wait::QueueStats stats;
+    stats.posts = 99;
+    if (stats.sample(0)) return 9;
+    stats.posts = 24;
+    stats.bytes = 8 * 1048576;
+    stats.sleep_us = 6000;
+    if (stats.sample(1'999'999)) return 10;
+    auto rates = stats.sample(4'000'000);
+    if (!rates || rates->posts != 6 || rates->mib != 2 || rates->sleep_ms != 1.5) return 11;
+    if (auto next = stats.sample(6'000'000); !next || next->posts || next->sleep_ms) return 12;
+
     const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto dir = fs::temp_directory_path() / ("frame-log-" + std::to_string(id));
     if (!fs::create_directory(dir)) return 1;

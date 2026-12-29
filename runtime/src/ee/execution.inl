@@ -333,7 +333,6 @@ void start_process(std::uint32_t entry, const std::vector<std::string> &args, Bo
     hw::reset();
     if constexpr (requires { boot.before_kernel(); }) boot.before_kernel();
     kernel::reset();
-    if constexpr (requires { boot.mount_media(); }) boot.mount_media();
     iop::set_trace(g_options.trace_iop_modules, g_options.trace_iop_hle);
     iop::reset();
     std::vector<std::string> guest_args = args;
@@ -374,10 +373,6 @@ int run_ee() {
             }
         }
         core_sample(Who::Emulation);
-        if constexpr (requires { Hooks::state_operation(); }) {
-            Hooks::state_operation();
-            if (halted()) break;
-        }
         if (g_state_request) {
             g_state_request = false;
             if (g_file_state_request) {

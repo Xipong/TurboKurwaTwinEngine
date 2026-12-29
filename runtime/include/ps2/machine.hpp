@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/window_target.hpp"
 
 #include "ps2/cpu.hpp"
 #include "ps2/ee_clock.hpp"
@@ -93,7 +94,6 @@ bool halted();
 const std::string &halt_reason();
 std::uint64_t frame_count();
 
-struct WindowTarget;
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
 void init_graphics();

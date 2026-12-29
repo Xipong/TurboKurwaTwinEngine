@@ -1,0 +1,42 @@
+#pragma once
+
+// sceCdStStat (command 6 on server 0x80000595) returns the number of
+// buffered sectors. Replying with lbn instead used to leave callers waiting.
+#include "file_rpc.hpp"
+#include "iop/kernel.hpp"
+
+#include <cstdio>
+
+namespace cdvd_stream {
+namespace iop = ps2::iop;
+
+inline int failed = 0;
+inline void check(bool ok, const char *message) {
+    if (!ok) { ++failed; std::printf("FAIL: %s\n", message); }
+}
+
+// sceCdStream uses lbn, sector count, destination, command and read mode.
+inline std::uint32_t stream_call(std::uint32_t lbn, std::uint32_t sectors, std::uint32_t buffer, std::uint32_t command) {
+    const std::uint32_t args[5] = {lbn, sectors, buffer, command, 0};
+    return file_rpc::call_word(0x80000595u, 9, args, sizeof args, 4096);
+}
+
+inline void status() {
+    iop::reset();
+    check(stream_call(0, 0, 0, 6) == 0, "no stream yet: the buffer holds nothing");
+    check(stream_call(80, 8, 0x100000, 5) == 1, "sceCdStInit (80 sectors in 8 banks) answers 1");
+    check(stream_call(0, 0, 0, 6) == 0, "set up but not started: nothing in the buffer");
+    check(stream_call(1000, 0, 0, 1) == 1, "sceCdStStart answers 1");
+    check(stream_call(0, 0, 0, 6) == 70, "started: the buffer is full, 7 of its 8 banks of 10 sectors (this answered 0 before)");
+    check(stream_call(0, 0, 0, 3) == 1, "sceCdStStop answers 1");
+    check(stream_call(0, 0, 0, 6) == 0, "stopped: nothing in the buffer");
+    check(stream_call(64, 2, 0x100000, 5) == 1, "sceCdStInit again: 64 sectors in 2 banks");
+    check(stream_call(500, 0, 0, 1) == 1, "sceCdStStart answers 1");
+    check(stream_call(0, 0, 0, 6) == 32, "two banks: one bank of 32 sectors full");
+}
+
+inline int result() {
+    std::printf("cdvd stream stat: %d failed\n", failed);
+    return failed ? 1 : 0;
+}
+} // namespace cdvd_stream

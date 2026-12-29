@@ -14,6 +14,12 @@ int main() {
 
     hp::Boundary gate;
     const hp::Clock::time_point start{};
+    if (hp::render_wakeup(start, false, false, start, 250us) != start + 4ms ||
+        hp::render_wakeup(start, false, true, start + 1ms, 250us) != start + 250us ||
+        hp::render_wakeup(start, true, true, start + 100us, 250us) != start + 100us ||
+        hp::render_wakeup(start, true, false, start, 250us) != start + 250us ||
+        hp::render_wakeup(start, true, false, start + 2ms, 250us) != start + 2ms ||
+        hp::render_wakeup(start, true, false, start + 10ms, 250us) != start + 4ms) return 13;
     gate.configure(120);
     if (gate.limit() != 120 || !gate.begin(start)) return 4;
     gate.ee_vblank();

@@ -1,4 +1,5 @@
 #include "native_snapshot.hpp"
+#include "window/final_frame.hpp"
 #include "ps2/frame_dump.hpp"
 #include <array>
 #include <chrono>
@@ -12,7 +13,37 @@ static std::string contents(const fs::path &path) {
     return std::string(std::istreambuf_iterator<char>{input}, {});
 }
 
+// Record both ownership and order. The window can read the queued image
+// only after stop(), while a graphics-owned read must finish before stop().
+struct Graphics {
+    std::string order;
+    void invoke(auto work) {
+        order += '[';
+        work();
+        order += ']';
+    }
+    void stop() { order += 'S'; }
+};
+
+static bool check_final_frame(host_window::FinalOwner owner, const char *expected) {
+    for (const int initial : {0, 3}) {
+        for (const bool ok : {false, true}) {
+            Graphics graphics;
+            int status = initial;
+            host_window::finish_display(owner, graphics,
+                [&] { graphics.order += 'D'; },
+                [&] { graphics.order += 'R'; return ok; }, status);
+            if (graphics.order != expected || status != (initial ? initial : (ok ? 0 : 1))) return false;
+        }
+    }
+    return true;
+}
+
 int main() {
+    using host_window::FinalOwner;
+    if (!check_final_frame(FinalOwner::synchronous, "R")) return 14;
+    if (!check_final_frame(FinalOwner::window, "SDR")) return 15;
+    if (!check_final_frame(FinalOwner::graphics, "[DR]S")) return 16;
     // Both surface formats can be compacted in place without retaining alpha.
     std::array<std::uint8_t, 8> bgra{3, 2, 1, 0, 6, 5, 4, 255};
     ps2::pack_rgb(bgra.data(), bgra.data(), 2, true);
