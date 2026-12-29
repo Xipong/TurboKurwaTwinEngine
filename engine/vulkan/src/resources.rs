@@ -24,7 +24,7 @@ pub(crate) struct Buffer {
     pub memory: u32,
     pub allocation: Option<Allocation>,
     boundary: BufferState,
-    pub upload_reserved: AtomicBool,
+    pub upload_users: std::sync::atomic::AtomicUsize,
 }
 unsafe impl Sync for Buffer {}
 impl Buffer {
@@ -444,7 +444,7 @@ pub(crate) fn create_buffer_named(
             memory,
             allocation: None,
             boundary: buffer_read_scope(usage, memory),
-            upload_reserved: AtomicBool::new(false),
+            upload_users: std::sync::atomic::AtomicUsize::new(0),
         };
         let mut dedicated = vk::MemoryDedicatedRequirements::default();
         let mut requirements2 = vk::MemoryRequirements2::default().push(&mut dedicated);

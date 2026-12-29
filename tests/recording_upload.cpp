@@ -127,6 +127,26 @@ void exercise(At1VkDevice device) {
     const Output expected{11,13,17,19,23,29};
     const auto *actual=at1VkBufferHostPointer(dst.get());
     check(actual && !std::memcmp(actual,expected.data(),sizeof(expected)),"incorrect GPU output");
+
+    // A replay can outlive both its original upload and the selected CPU
+    // scene. Each recorded reader keeps the page immutable independently.
+    auto replay=begin(device),other=begin(device),writer=begin(device);
+    const auto replay_copy=[&](At1VkEncoder enc) {
+        at1VkEncoderCopyBufferToBuffer(enc,first.buffer,first.offset,dst.get(),sizeof(Word),sizeof(Word));
+    };
+    replay_copy(replay.get());
+    replay_copy(other.get());
+    const auto pending=own(at1VkEncoderFinish(replay.get()),at1VkCommandBufferRelease);
+    const auto reserve=[&] { return at1VkEncoderReserveUpload(writer.get(),first.buffer,sizeof(Word)); };
+    check(!reserve(),"page exposed while recorded readers exist");
+    other.reset();
+    check(!reserve(),"cancelling one replay exposed another replay's page");
+    const auto replay_list=pending.get();
+    const auto done=at1VkSubmit(device,1,&replay_list);
+    check(done && at1VkDevicePoll(device,true,&done),"replay submission failed");
+    check(at1VkBufferInvalidate(dst.get(),0,sizeof(Output)),"replay readback visibility");
+    check(static_cast<const Word *>(at1VkBufferHostPointer(dst.get()))[1]==11,"stale replay vertex data");
+    check(reserve(),"completed replay did not release its upload page");
 }
 } // namespace
 

@@ -79,7 +79,7 @@ impl EncoderState {
     }
     pub(super) unsafe fn retain_input(&mut self, buffer: &Buffer) {
         self.native.as_mut().unwrap().buffers.entry(buffer as *const Buffer as usize)
-            .or_insert_with(|| retain(buffer));
+            .or_insert_with(|| RecordedBuffer::input(buffer));
     }
     pub(super) unsafe fn use_buffer(&mut self, buffer: &Buffer, access: BufferState) {
         self.retain_input(buffer);

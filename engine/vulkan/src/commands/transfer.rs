@@ -567,9 +567,9 @@ pub unsafe extern "C" fn at1VkEncoderReserveUpload(
         fail(&encoder.device, "Upload reservation requires a native host-upload buffer");
         return ptr::null_mut();
     }
-    if buffer.upload_reserved.swap(true, Ordering::AcqRel) { return ptr::null_mut(); }
-    let pointer = buffer.mapped_ptr().unwrap().as_ptr();
-    state.native.as_mut().unwrap().uploads.push(UploadLease { buffer, capacity, bytes: None });
+    let Some(page) = RecordedBuffer::try_upload(buffer) else { return ptr::null_mut(); };
+    let pointer = page.0.mapped_ptr().unwrap().as_ptr();
+    state.native.as_mut().unwrap().uploads.push(UploadLease { page, capacity, bytes: None });
     pointer.cast()
 }
 #[no_mangle]
@@ -581,14 +581,14 @@ pub unsafe extern "C" fn at1VkEncoderSealUpload(
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.upload_state() else { return 0; };
     let Some(upload) = state.native.as_mut().unwrap().uploads.iter_mut()
-        .find(|p| Arc::as_ptr(&p.buffer) == b.cast()) else {
+        .find(|p| Arc::as_ptr(&p.page.0) == b.cast()) else {
         fail(&encoder.device, "Upload page has no recording owner"); return 0;
     };
     if upload.bytes.is_some() || bytes > upload.capacity {
         state.failed = true;
         fail(&encoder.device, "Invalid upload publication"); return 0;
     }
-    if let Err(error) = upload.buffer.flush(0, bytes) {
+    if let Err(error) = upload.page.0.flush(0, bytes) {
         driver_error(&encoder.device, error); state.failed = true; return 0;
     }
     upload.bytes = Some(bytes);
