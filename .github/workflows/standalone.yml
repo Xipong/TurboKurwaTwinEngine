@@ -27,10 +27,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Exercise Core boundary checks in disposable Git repositories
-        run: python -I -B tests/test_core_boundary.py --parallel
-      - name: Configure without game or Vulkan dependencies
-        run: cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release ${{ matrix.compiler }}
+      - name: Configure and exercise Core boundary checks concurrently
+        run: python -I -B tools/ci_standalone.py ${{ matrix.compiler }}
       - name: Build translator and tests
         run: cmake --build build --parallel 4 --config Release
       - name: Run runtime tests
@@ -45,9 +43,15 @@ jobs:
           persist-credentials: false
       - name: Install software Vulkan and shader build prerequisites
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build
-          rustup toolchain install 1.93.0 --profile minimal
+          (sudo apt-get update -qq &&
+            sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build) &
+          apt_pid=$!
+          rustup toolchain install 1.93.0 --profile minimal &
+          rust_pid=$!
+          status=0
+          wait "$apt_pid" || status=1
+          wait "$rust_pid" || status=1
+          exit "$status"
       - name: Build pinned Vulkan backend
         run: cargo +1.93.0 build --manifest-path engine/vulkan/Cargo.toml --release --locked --target-dir "$RUNNER_TEMP/turbokurwatwinengine-vulkan" -j 4
       - name: Verify immutable RGB promotion on software Vulkan
