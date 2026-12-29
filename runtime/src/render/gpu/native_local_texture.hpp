@@ -192,8 +192,10 @@ class LocalTextureCache {
     }
 public:
     explicit LocalTextureCache(bool validate=false):verify(validate) {}
-    LocalTextureCache(const LocalTextureCache &)=delete;
-    LocalTextureCache &operator=(const LocalTextureCache &)=delete;
+    // A renderer reset replaces the whole cache. Move both containers
+    // together so a revision's iterator keeps naming the same list node.
+    LocalTextureCache(LocalTextureCache &&)=default;
+    LocalTextureCache &operator=(LocalTextureCache &&)=default;
     const TextureChecks &stats() const { return checks; }
 
     Handle acquire(const LocalTexture &t,gs::LocalMemory &memory,

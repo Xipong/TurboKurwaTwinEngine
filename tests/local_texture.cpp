@@ -90,5 +90,11 @@ int main() {
     cache.advance(3);
     assert(get(base,4)==last);
     cache.advance(7);
-    assert(get(base,8)!=last);
+    const auto fresh=get(base,8);
+    assert(fresh!=last);
+    LocalTextureCache<int> restored(std::move(cache));
+    cache=std::move(restored);
+    assert(get(base,9)==fresh);
+    cache=LocalTextureCache<int>{};
+    assert(get(base,10)!=fresh && fresh->source.size()==16384);
 }
