@@ -12,10 +12,11 @@
 //      gives fed with the clean one. On every pair of a pool of edge values, on products and sums aimed at the edges (just below the
 //      smallest normal number, where the product rounds up to it; exact denormals; overflow) and on random bit patterns.
 //
-// Build and run: c++ -std=c++20 -O2 -msse4.1 -Iruntime/include tests/vu_lighting.cpp -o t && ./t
+// Build and run: clang++ -std=c++20 -ffp-contract=off -O2 -msse4.1 -Iruntime/include tests/vu_lighting.cpp -o t && ./t
 // Without SSE4.1 the late helpers are the old ones and the test only shows that; it says which of the two it ran.
 #include "ps2/vu_lighting.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -282,8 +283,34 @@ int clamp_of_results() {
     return clamp_of_results_body();
 }
 
+// Exercise the exact-integer boundary, ties that round away from zero,
+// signed endpoints and each lane acting alone as the correction trigger.
+static int conversion_edges() {
+    constexpr std::uint32_t cases[]{
+        0, 1, 0x007fffffu, 0x00800000u, 0x00ffffffu, 0x01000000u,
+        0x01000001u, 0x01000003u, 0x7f7fffffu, 0x7f800000u, 0x7fffffffu, 0x80000000u
+    };
+    for (auto n : cases) for (auto word : {n, 0u - n, n | 0x80000000u}) {
+        const auto magnitude = word & 0x7fffffffu;
+        const auto expected = (word & 0x80000000u) |
+            (magnitude < 0x00800000u ? 0u : std::min(magnitude, 0x7f7fffffu));
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            v4u input{0, 1, 0xffffffffu, 0x01000000u};
+            input[lane] = word;
+            if (vfix_generic(input)[lane] != expected || vfix(input)[lane] != expected) return 1;
+            for (int fraction : {0, 4, 12, 15}) {
+                const auto result = vitof(input, fraction);
+                for (unsigned j = 0; j < 4; ++j)
+                    if (result[j] != fp::from_fixed(std::int32_t(input[j]), fraction)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main() {
-    int bad = 0;
+    int bad = conversion_edges();
+    if (bad) std::puts("vector conversion edge mismatch");
     std::printf("the late clean-up is %s in this build\n", PS2_VU_DAZ ? "on (SSE4.1, denormals are zero)" : "off (the old functions)");
 
     // 1. the two halves on every bit pattern

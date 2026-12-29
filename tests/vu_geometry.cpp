@@ -1,5 +1,6 @@
 #include "ps2/vu_lighting.hpp"
 #include "ps2/vu_matrix.hpp"
+#include "ps2/vertex_channels.hpp"
 #include <cassert>
 #include <cstdio>
 #include <random>
@@ -9,11 +10,11 @@ using namespace ps2::vu_math;
 using namespace ps2::vuops;
 
 namespace {
-Vec reference(const Mat &m, const Vec &p) {
+Vec reference(const Mat &m, const Vec &p, unsigned terms=4) {
     Vec out;
     for (unsigned lane = 0; lane < 4; ++lane) {
         auto x = fp::mul(m[0][lane], p[0]);
-        for (unsigned col = 1; col < 4; ++col)
+        for (unsigned col = 1; col < terms; ++col)
             x = fp::add(x, fp::mul(m[col][lane], p[col]));
         out[lane] = x;
     }
@@ -28,6 +29,12 @@ void check(const Mat &a, const Mat &b) {
         const auto expected = reference(a, b[i]);
         assert(product[i] == expected);
         assert(from_float(transform(floats, to_float(b[i]))) == expected);
+        auto direction = reference(a, b[i], 3);
+        direction[3] = 0;
+        auto position = expected;
+        position[3] = fp::kOne;
+        assert(from_float(transform_xyz<3>(floats, to_float(b[i]))) == direction);
+        assert(from_float(transform_xyz(floats, to_float(b[i]))) == position);
     }
 }
 
@@ -54,6 +61,22 @@ int main() {
                      {0x3f7fffffu,0x7f7fffffu,0x80000000u,one},
                      {0x807fffffu,0x7fffffu,0u,0x80000001u},
                      {0xfeffffffu,0x01000000u,0x3f800001u,0xbf800001u}}};
+    constexpr Vec words{0xabcdef11, 0x100u, 0xfffffffeu, 0x580u};
+    static_assert(mesh::pack_rgba8(words) == 0x80fe0011u);
+    unsigned loads = 0;
+    const auto packed = mesh::read_rgba8(0x108, [&](unsigned addr) {
+        assert(addr == 0x108 + 4*loads && loads < 4);
+        return words[loads++];
+    });
+    assert(loads == 4 && packed == 0x80fe0011u);
+    const FloatMat affine{{{2,0,0,0},{0,4,0,0},{0,0,-1,0},{2,8,7,1}}};
+    const auto inverse = inverse_affine(affine, true);
+    assert((inverse[3] == FloatVec{-1,-2,7,1}));
+    assert((inverse[0][0] == .5f && inverse[1][1] == .25f && inverse[2][2] == -1.f));
+    const FloatMat rigid{{{0,1,0,0},{-1,0,0,0},{0,0,1,0},{2,8,7,1}}};
+    assert((inverse_affine(rigid, false)[3] == FloatVec{-8,2,-7,1}));
+    const FloatMat zero_row{{{-0.f,0,0,0},{-0.f,1,0,0},{-0.f,0,1,0},{1,0,0,1}}};
+    assert(from_float(transform_xyz<3>(zero_row, {1,1,1,0}))[0] == fp::kSign);
     auto single = identity;
     single[0][2] = 0x7f800001u;
     check(single, identity);

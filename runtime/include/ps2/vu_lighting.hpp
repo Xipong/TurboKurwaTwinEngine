@@ -20,9 +20,9 @@ PS2_VU_INLINE v4u vsplat(std::uint32_t x) { return vu::v4::splat(x); }
 // What the vector units do to every number they take in or give out: an exponent of 255 is an ordinary number that is cut
 // down to the largest float (0x7F7FFFFF), and a denormal becomes a zero with its sign.
 PS2_VU_INLINE v4u vfix_generic(v4u x) {
-    const v4i clamped = __builtin_elementwise_min((v4i)(x & 0x7FFFFFFFu), (v4i){0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF});
-    const v4i normal = (v4f)clamped >= (v4f)(v4i){0x00800000, 0x00800000, 0x00800000, 0x00800000};
-    return (x & 0x80000000u) | (v4u)(clamped & normal);
+    const v4u magnitude = x & 0x7FFFFFFFu, limit = vsplat(0x7F7FFFFFu);
+    const v4u clamped = magnitude > limit ? limit : magnitude;
+    return (x & 0x80000000u) | (clamped & (v4u)(magnitude >= 0x00800000u));
 }
 #if defined(__SSE4_1__)
 // The same on every one of the 2^32 inputs (checked one by one against vfix_generic), as integer operations only. The magnitude is
@@ -90,7 +90,8 @@ PS2_VU_INLINE v4u vftoi(v4u x, int fraction) { return vftoi_generic(x, fraction)
 PS2_VU_INLINE v4u vitof(v4u x, int fraction) {
     const v4i v = (v4i)x;
     v4f f = __builtin_convertvector(v, v4f);
-    if (__builtin_reduce_or((v4i)(x + 0x01000000u > 0x02000000u))) {
+    // Outside [-2^24, 2^24] nearest rounding can overshoot the VU truncation.
+    if (vu::v4::tops((v4u)(x + 0x01000000u > 0x02000000u))) {
         const v4i big = f >= 2147483648.0f;
         const v4i back = __builtin_convertvector((v4f)((v4i)f & ~big), v4i);
         const v4i over = big | ((v >= 0) & (back > v)) | ((v < 0) & (back < v));

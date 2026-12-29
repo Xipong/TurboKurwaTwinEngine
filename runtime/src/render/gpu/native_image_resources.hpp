@@ -548,6 +548,11 @@ inline std::uint32_t expand16(std::uint32_t value,unsigned alpha0,unsigned alpha
     return ((value&31u)<<3)|(((value>>5)&31u)<<11)|(((value>>10)&31u)<<19)|(alpha<<24);
 }
 
+inline std::uint32_t expand24(std::uint32_t value,unsigned alpha0,bool aem) noexcept {
+    const auto rgb=value&0xffffffu;
+    return rgb|((aem && !rgb ? 0u : alpha0)<<24);
+}
+
 // Return the exact, fully covered top-left image extent. Texture wrapping,
 // mip selection, aliases and placement have already been resolved by the
 // material owner. TEXA uses its original register layout, not packed TA0/TA1.
@@ -630,7 +635,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
     switch (bits_per_sample(psm)) {
     case 16: convert.template operator()<2>(expand); break;
     case 24: convert.template operator()<3>([=](auto value) {
-        return value|((aem && !value ? 0u : alpha0)<<24u);
+        return expand24(value,alpha0,aem);
     }); break;
     case 32: convert.template operator()<4>(std::identity{}); break;
     }

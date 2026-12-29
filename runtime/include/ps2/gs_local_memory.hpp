@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -116,6 +117,32 @@ class LocalMemory {
         return bp * 256 + ((x / pw) + (y / ph) * per_row) * kPageBytes;
     }
 
+    // A TBP is only block-aligned. Clip both partial pages and split at
+    // the physical wrap, keeping snapshot offsets linear across that split.
+    bool visit_dirty(std::uint32_t offset, std::size_t bytes, std::uint64_t stamp, auto visit) const {
+        if (!bytes || offset >= kMemorySize || bytes > kMemorySize) return false;
+        const auto part = [&](std::uint32_t begin, std::uint32_t end, std::uint32_t logical) {
+            if (!stamp || stamp >= write_interval_) return visit(begin, logical, end - begin);
+            const auto limit = (end + kPageBytes - 1) / kPageBytes;
+            auto page = begin / kPageBytes;
+            while (page < limit) {
+                if (page_writes_[page] <= stamp) {
+                    ++page;
+                    continue;
+                }
+                const auto first = std::max(begin, page * kPageBytes);
+                do { ++page; } while (page < limit && page_writes_[page] > stamp);
+                const auto last = std::min(end, page * kPageBytes);
+                if (!visit(first, logical + first - begin, last - first)) return false;
+            }
+            return true;
+        };
+        const auto count = static_cast<std::uint32_t>(bytes);
+        const auto head = std::min(count, kMemorySize - offset);
+        return part(offset, offset + head, 0) && (head == count || part(0, count - head, head));
+    }
+
+public:
     // Dispatch once per fragment. A constant format inside the loop removes
     // both pixel-width branches and the address switch from each iteration.
     static void visit_format(std::uint32_t psm, auto visit) {
@@ -137,7 +164,15 @@ class LocalMemory {
         }
     }
 
-public:
+    // Physical pages of a rectangle starting at (0,0), including row gaps.
+    // High-index formats use the upper bits of a 32-bit page.
+    static std::uint32_t surface_bytes(unsigned psm,unsigned bw,unsigned last_x,unsigned last_y) {
+        const auto pw=psm==PSMT4 || psm==PSMT8 ? 128u : 64u;
+        const auto ph=psm==PSMT4 ? 128u :
+            psm==PSMT8 || psm==PSMCT16 || psm==PSMCT16S || psm==PSMZ16 || psm==PSMZ16S ? 64u : 32u;
+        return std::min(kMemorySize,page_address(0,bw,last_x,last_y,pw,ph)+kPageBytes);
+    }
+
     static void initialize() {
         static const bool built = (build_tables(), true);
         (void)built;
@@ -164,13 +199,24 @@ public:
     }
 
     bool memory_unchanged(std::uint32_t offset, std::uint32_t bytes, std::uint64_t stamp) const {
-        if (!stamp || !bytes || offset >= kMemorySize || bytes > kMemorySize) return false;
-        // A TBP is only block-aligned. Include both partial pages, folding
-        // the physical page index (not the loop end) across the 4 MiB boundary.
-        const auto last = (offset + bytes - 1) / kPageBytes;
-        for (auto page = offset / kPageBytes; page <= last; ++page)
-            if (page_writes_[page % page_writes_.size()] > stamp) return false;
-        return true;
+        return visit_dirty(offset, bytes, stamp, [](auto, auto, auto) { return false; });
+    }
+
+    struct SnapshotMatch {
+        bool equal;
+        std::size_t compared; // Sum of requested memcmp lengths, including an early mismatch.
+    };
+
+    // A stamp certifies the exact bytes saved at that observation. Zero
+    // requests a full comparison. Identical reuploads remain cache hits.
+    [[nodiscard]] SnapshotMatch compare_snapshot(std::uint32_t offset, std::span<const std::uint8_t> saved,
+                                                 std::uint64_t stamp) const {
+        std::size_t compared = 0;
+        const auto equal = visit_dirty(offset, saved.size(), stamp, [&](auto first, auto logical, auto count) {
+            compared += count;
+            return std::memcmp(memory_ + first, saved.data() + logical, count) == 0;
+        });
+        return {equal, compared};
     }
 
     std::uint32_t read_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y) const {

@@ -8,13 +8,14 @@ if(AT1_VULKAN_LIBRARY)
 endif()
 include(CTest)
 if(BUILD_TESTING)
+    set(native_cpu_tests primitive_topology model_projection raster_projection gs_local_memory vu_geometry vu_lighting
+                         visual_camera visual_matching notification_panel gif_tag video_fields local_texture)
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline visual_interpolation presentation controller frame_log native_snapshot audio_output
                           ee_machine ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint vif_unit
                           audio_clock stretch_test vu0_inline host_options replay_queue quick_report quick_capture
                           native_image video_geometry replacement_name ee_memory dma_bus surface_worker_cpu fpu_half_scale
                           material_program readback_pool rgba_mips texture_cache
-                          primitive_topology model_projection raster_projection gs_local_memory vu_geometry vu_lighting
-                          visual_camera visual_matching notification_panel)
+                          ${native_cpu_tests})
         add_executable(ps2_${test} tests/${test}.cpp)
         target_link_libraries(ps2_${test} PRIVATE PS2::Headers)
         add_test(NAME ${test} COMMAND ps2_${test})
@@ -32,12 +33,11 @@ if(BUILD_TESTING)
     target_include_directories(ps2idctexacttest PRIVATE runtime/src)
     target_compile_options(ps2idctexacttest PRIVATE -ffp-contract=off)
     add_test(NAME idct_exact COMMAND ps2idctexacttest 20000)
-    foreach(test IN ITEMS model_projection raster_projection visual_matching)
+    foreach(test IN ITEMS model_projection raster_projection visual_matching local_texture)
         target_include_directories(ps2_${test} PRIVATE runtime/src runtime/src/render/gpu engine/vulkan/include)
     endforeach()
     target_include_directories(ps2_notification_panel PRIVATE host)
-    foreach(test IN ITEMS primitive_topology model_projection raster_projection gs_local_memory vu_geometry vu_lighting
-                          visual_camera visual_matching notification_panel)
+    foreach(test IN ITEMS ${native_cpu_tests})
         target_compile_options(ps2_${test} PRIVATE -UNDEBUG -ffp-contract=off)
     endforeach()
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")

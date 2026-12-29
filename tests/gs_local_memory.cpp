@@ -50,6 +50,62 @@ void pixels() {
     check(!vram.memory_unchanged(kPageBytes, kPageBytes, stamp));
 }
 
+void snapshots() {
+    vram.clear();
+    constexpr auto page = kPageBytes;
+    constexpr auto offset = kMemorySize - page - 256;
+    // Tail of page 510, page 511, pages 0 and 1, start of page 2.
+    std::vector<std::uint8_t> saved(256 + 3 * page + 16, 0);
+    const auto stamp = vram.observe_memory();
+    auto compare = [&](bool equal, std::size_t bytes) {
+        const auto result = vram.compare_snapshot(offset, saved, stamp);
+        check(result.equal == equal && result.compared == bytes);
+        check(vram.compare_snapshot(offset, saved, 0).equal == equal);
+    };
+    compare(true, 0);
+    check(vram.compare_snapshot(offset, saved, 0).compared == saved.size());
+    check(!vram.compare_snapshot(kMemorySize, saved, stamp).equal);
+    check(!vram.compare_snapshot(offset, {}, stamp).equal);
+
+    auto write = [](unsigned base, unsigned word) { vram.write_pixel(PSMCT32, base / 256, 1, 0, 0, word); };
+    write(3 * page, 1); // outside the range
+    compare(true, 0);
+    write(offset - 256, 7); // same physical page, outside the selected bytes
+    compare(true, 256);
+    write(2 * page + 256, 9);
+    compare(true, 256 + 16);
+    write(page, 0);
+    compare(true, 256 + page + 16);
+    write(page, 1);
+    compare(false, 256 + page + 16);
+    write(page, 0);
+    write(0, 0);
+    write(kMemorySize - page, 0);
+    compare(true, saved.size());
+    write(offset, 1);
+    compare(false, page + 256); // stop before the physical wrap
+    write(offset, 0);
+    write(2 * page, 1);
+    compare(false, saved.size());
+
+    // A maximum-length snapshot visits its starting page in two pieces.
+    std::vector<std::uint8_t> bank(kMemorySize);
+    std::rotate_copy(vram.data(), vram.data() + 256, vram.data() + kMemorySize, bank.begin());
+    const auto full_stamp = vram.observe_memory();
+    write(0, 123);
+    const auto changed = vram.compare_snapshot(256, bank, full_stamp);
+    check(!changed.equal && changed.compared == page);
+    write(0, 0);
+    check(vram.compare_snapshot(256, bank, full_stamp).equal);
+    struct Restore {
+        bool loading() const { return true; }
+        void bytes(std::uint8_t *data, std::size_t size) { std::memset(data, 0, size); }
+    } restore;
+    const auto before_restore = vram.observe_memory();
+    vram.checkpoint(restore);
+    check(!vram.compare_snapshot(256, bank, before_restore).equal);
+}
+
 void transfers() {
     Transfer cursor;
     Registers r{};
@@ -118,6 +174,7 @@ void palette() {
 
 int main() {
     pixels();
+    snapshots();
     transfers();
     palette();
 }

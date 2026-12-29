@@ -43,6 +43,42 @@ static void index_cases() {
     check(std::isinf(mean_clip_distance(left,{})));
 }
 
+static void invalid_positions() {
+    using Vector=ps2::scene_source::Vector;
+    constexpr float inf=std::numeric_limits<float>::infinity();
+    constexpr float nan=std::numeric_limits<float>::quiet_NaN();
+    // The same bad point must reject a match in every SIMD lane, the
+    // scalar suffix and a one-point comparison, in either frame order.
+    for(float w:{0.f,1.f})for(float invalid:{nan,inf,-inf}) {
+        std::array<Vector,5> left{},right{};
+        left.fill({1,2,0,w});
+        right.fill({1,2,0,-w});
+        for(unsigned point=0;point<left.size();++point)for(unsigned axis:{0u,1u,3u}) {
+            const auto prior=left[point][axis];
+            left[point][axis]=invalid;
+            check(mean_clip_distance(left,right)==inf && mean_clip_distance(right,left)==inf);
+            if(point<4)check(mean_clip_distance(std::span(left).first(4),std::span(right).first(4))==inf);
+            const auto a=std::span(left).subspan(point,1),b=std::span(right).subspan(point,1);
+            check(mean_clip_distance(a,b)==inf && mean_clip_distance(b,a)==inf);
+            left[point][axis]=prior;
+        }
+        for(auto &p:left)p[2]=invalid;
+        check(mean_clip_distance(left,right)==(w==0 ? 0.f : 2.f));
+    }
+}
+
+static void finite_positions() {
+    std::array<ps2::scene_source::Vector,64> a,b;
+    float sum=0;
+    for(unsigned i=0;i<a.size();++i) {
+        a[i]={float(i)*.27f,3,0,float(i%7)};
+        b[i]={1,float(i)*.33f,2,-float(i%5)};
+        const float w=std::max(std::abs(a[i][3]),std::abs(b[i][3]));
+        if(w>0)sum+=(std::abs(a[i][0]-b[i][0])+std::abs(a[i][1]-b[i][1])+std::abs(a[i][3]-b[i][3]))/w;
+        check(mean_clip_distance(std::span(a).first(i+1),std::span(b).first(i+1))==sum/(i+1));
+    }
+}
+
 template<unsigned Buckets> void order_case() {
     std::array<unsigned,9> keys{0,Buckets-1,63,64,63,0,Buckets-1,1,63};
     std::array<std::uint32_t,9> links,expected,actual;
@@ -110,6 +146,8 @@ static void failed_eviction() {
 int main() {
     failed_eviction();
     index_cases();
+    invalid_positions();
+    finite_positions();
     order_case<1024>();
     order_case<4096>();
     reuse<1>();reuse<2>();reuse<16>();

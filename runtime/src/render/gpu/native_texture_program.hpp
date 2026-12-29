@@ -322,7 +322,7 @@ public:
         switch(native_image::bits_per_sample(source_.format)) {
         case 4: case 8: return map.palette->rgba[sample];
         case 16: return expand16(sample,map.alpha0,map.alpha1,map.aem);
-        case 24: return sample|((map.aem && !sample ? 0u : map.alpha0)<<24);
+        case 24: return native_image::expand24(sample,map.alpha0,map.aem);
         default: return sample;
         }
     }
@@ -388,7 +388,7 @@ public:
                 const auto *pixels=source_.pixels->packed.data()+3*row;
                 for(unsigned x=0;x<width_;++x) {
                     const auto sample=native_image::read_texel<3>(pixels+3*std::size_t(x));
-                    out[x]=sample|((map.aem && !sample ? 0u : map.alpha0)<<24);
+                    out[x]=native_image::expand24(sample,map.alpha0,map.aem);
                 }
             } else {
                 // A native 32-bit image on a big-endian host supplies

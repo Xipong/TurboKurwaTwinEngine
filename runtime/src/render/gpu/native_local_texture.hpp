@@ -1,0 +1,264 @@
+#pragma once
+
+#include "native_image_resources.hpp"
+#include "native_material_binding.hpp"
+#include "ps2/gs_local_memory.hpp"
+
+#include <algorithm>
+#include <array>
+#include <compare>
+#include <cstdint>
+#include <cstring>
+#include <list>
+#include <map>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+namespace ps2::renderer::gpu::material {
+
+// A TEX0 binding in GS local memory. Authored images already published by
+// the game use native_image::Image directly and never need a VRAM snapshot.
+struct LocalTexture {
+    ImageBinding binding;
+    std::uint64_t texa, bases1, bases2;
+    unsigned top;
+
+    LocalTexture(ImageBinding b,std::uint64_t alpha,std::uint64_t m1,std::uint64_t m2,unsigned last)
+        : binding(b),texa(alpha) {
+        top=std::min({last,6u,std::max(tw(),th())});
+        const auto mask=[](unsigned count) {return (1ull<<(20*count))-1;};
+        bases1=m1&mask(std::min(top,3u));
+        bases2=m2&mask(top>3?top-3:0);
+    }
+    auto operator<=>(const LocalTexture &) const = default;
+    unsigned format() const { return (binding.tex0>>20)&63; }
+    unsigned cpsm() const { return (binding.tex0>>51)&15; }
+    unsigned tw() const { return std::min(10u,unsigned(binding.tex0>>26)&15); }
+    unsigned th() const { return std::min(10u,unsigned(binding.tex0>>30)&15); }
+    unsigned width() const { return 1u<<tw(); }
+    unsigned height() const { return 1u<<th(); }
+    unsigned palette_start() const {
+        return gs::clut_first(gs::is_eight(format()),(binding.tex0>>55)&1,binding.tex0>>56);
+    }
+
+    struct Axis {
+        unsigned size,mode,lo,hi;
+        unsigned address(unsigned x) const {
+            if(mode==2)return std::min(std::max(x,lo),hi);
+            if(mode==3)return (x&lo)|hi;
+            return x;
+        }
+    };
+    struct Level {
+        unsigned base,stride;
+        Axis u,v;
+        unsigned offset() const { return base*256; }
+        unsigned count() const { return u.size*v.size; }
+    };
+    Level level(unsigned i) const {
+        const auto clamp=binding.clamp;
+        const auto tb=i ? (i<=3?bases1:bases2)>>(20*((i-1)%3)) : binding.tex0;
+        const auto axis=[&](unsigned size,unsigned mode,unsigned shift) {
+            return Axis{std::max(1u,size>>i),unsigned(clamp>>mode)&3,
+                        (unsigned(clamp>>shift)&1023)>>i,(unsigned(clamp>>(shift+10))&1023)>>i};
+        };
+        return {unsigned(tb)&16383,unsigned(tb>>14)&63,axis(width(),0,4),axis(height(),2,24)};
+    }
+
+    hw::native_image::Image capture_base(const gs::LocalMemory &memory) const {
+        const auto l=level(0);
+        return hw::native_image::capture_level({width(),height(),format()},[&](unsigned x,unsigned y) {
+            return memory.read_pixel(format(),l.base,l.stride,x,y);
+        });
+    }
+
+    // Decode an entire mip chain in upload order. Do not select the PSM,
+    // convert palette alpha, or read a register for every indexed texel.
+    void decode(const gs::LocalMemory &memory,std::span<const std::uint32_t> palette,
+                std::vector<std::uint32_t> &pixels) const {
+        const auto ta0=unsigned(texa)&255,ta1=unsigned(texa>>32)&255;
+        const bool aem=texa&32768,tcc=(binding.tex0>>34)&1;
+        if(palette.size()!=gs::palette_entries(format()))
+            throw std::invalid_argument("Incomplete local texture palette");
+        std::array<std::uint32_t,256> rgba;
+        for(unsigned i=0;i<palette.size();++i) {
+            const auto v=palette[i];
+            const auto color=(cpsm()==gs::PSMCT32 || cpsm()==gs::PSMCT24)
+                ? v : hw::native_image::expand16(v,ta0,ta1,aem);
+            rgba[i]=texture_color(color,tcc);
+        }
+        unsigned count=0;
+        for(unsigned i=0;i<=top;++i)count+=level(i).count();
+        pixels.resize(count);
+        auto dst=pixels.data();
+        gs::LocalMemory::visit_format(format(),[&]<gs::Psm psm,unsigned> {
+            for(unsigned i=0;i<=top;++i) {
+                const auto l=level(i);
+                for(unsigned y=0;y<l.v.size;++y) {
+                    const auto sy=l.v.address(y);
+                    for(unsigned x=0;x<l.u.size;++x) {
+                        auto v=memory.read_pixel(psm,l.base,l.stride,l.u.address(x),sy);
+                        if constexpr(gs::is_indexed(psm)) *dst++=rgba[v];
+                        else {
+                            if constexpr(psm==gs::PSMCT16 || psm==gs::PSMCT16S)
+                                v=hw::native_image::expand16(v,ta0,ta1,aem);
+                            if constexpr(psm==gs::PSMCT24)v=hw::native_image::expand24(v,ta0,aem);
+                            *dst++=texture_color(v,tcc);
+                        }
+                    }
+                }
+            }
+        });
+        binding.pad_cutout(std::span(pixels),width(),height());
+    }
+};
+
+struct TextureChecks {
+    std::uint64_t cleanLevels{},cleanBytes{},verifiedLevels{},exactLevels{},memcmpArgBytes{};
+};
+
+// Track immutable source revisions independently of the descriptor lifetime.
+// A revision can be selected again after its GPU binding has been evicted.
+template<class Selection>
+class LocalTextureCache {
+    using Recency=std::list<LocalTexture>;
+    struct Range { unsigned offset,begin,bytes; };
+    struct Revision {
+        std::array<Range,7> levels;
+        std::vector<std::uint8_t> source;
+        std::vector<std::uint32_t> palette;
+        Selection selection{};
+        Recency::iterator position;
+        std::uint64_t stamp{};
+        unsigned last{};
+        bool opaque{};
+        std::size_t charge() const { return source.capacity()+palette.capacity()*4; }
+    };
+    using Handle=std::shared_ptr<Revision>;
+    std::map<LocalTexture,Handle> recent;
+    Recency recency;
+    std::size_t retained{};
+    TextureChecks checks;
+    bool verify;
+
+    void forget_oldest() {
+        const auto it=recent.find(recency.back());
+        retained-=it->second->charge();
+        recent.erase(it);
+        recency.pop_back();
+    }
+    bool matches(const gs::LocalMemory &memory,const Revision &rev,unsigned top) {
+        for(unsigned i=0;i<=top;++i) {
+            const auto &l=rev.levels[i];
+            const auto saved=std::span(rev.source).subspan(l.begin,l.bytes);
+            const auto match=memory.compare_snapshot(l.offset,saved,rev.stamp);
+            if(!match.compared) {
+                ++checks.cleanLevels;
+                checks.cleanBytes+=l.bytes;
+            } else {
+                ++checks.exactLevels;
+                checks.memcmpArgBytes+=match.compared;
+            }
+            if(verify) {
+                ++checks.verifiedLevels;
+                if(memory.compare_snapshot(l.offset,saved,0).equal!=match.equal)
+                    throw std::runtime_error("GS texture page tracking disagrees with source bytes");
+            }
+            if(!match.equal)return false;
+        }
+        return true;
+    }
+    static void snapshot(const LocalTexture &t,const gs::LocalMemory &memory,Revision &rev) {
+        unsigned bytes=0;
+        for(unsigned i=0;i<=t.top;++i) {
+            const auto l=t.level(i);
+            // Axis sizes are powers of two. The last coordinate sets all
+            // available bits for region repeat, even if the mask is sparse.
+            const auto size=gs::LocalMemory::surface_bytes(t.format(),l.stride,
+                l.u.address(l.u.size-1),l.v.address(l.v.size-1));
+            rev.levels[i]={l.offset(),bytes,size};
+            bytes+=size;
+        }
+        rev.source.resize(bytes);
+        for(unsigned i=0;i<=t.top;++i) {
+            const auto &l=rev.levels[i];
+            const auto head=std::min(l.bytes,gs::kMemorySize-l.offset);
+            auto dst=rev.source.data()+l.begin;
+            std::memcpy(dst,memory.data()+l.offset,head);
+            if(head<l.bytes)std::memcpy(dst+head,memory.data(),l.bytes-head);
+        }
+    }
+public:
+    explicit LocalTextureCache(bool validate=false):verify(validate) {}
+    LocalTextureCache(const LocalTextureCache &)=delete;
+    LocalTextureCache &operator=(const LocalTextureCache &)=delete;
+    const TextureChecks &stats() const { return checks; }
+
+    Handle acquire(const LocalTexture &t,gs::LocalMemory &memory,
+                   std::span<const std::uint32_t,512> clut,unsigned epoch,auto select) {
+        // CLUT updates are latched independently of VRAM. CSM2 can wrap
+        // through entry zero, including when a 256-entry bank starts late.
+        const auto n=gs::palette_entries(t.format()),first=t.palette_start();
+        const auto head=std::min(n,512u-first);
+        const auto a=clut.subspan(first,head),b=clut.first(n-head);
+        auto pos=recent.find(t);
+        auto slot=pos==recent.end() ? Handle{} : pos->second;
+        if(slot && (!n || (!std::memcmp(slot->palette.data(),a.data(),a.size_bytes()) &&
+                           (b.empty() || !std::memcmp(slot->palette.data()+head,b.data(),b.size_bytes())))) &&
+           matches(memory,*slot,t.top)) {
+            recency.splice(recency.begin(),recency,slot->position);
+        } else {
+            auto rev=std::make_shared<Revision>();
+            rev->palette.reserve(n);
+            rev->palette.assign(a.begin(),a.end());
+            rev->palette.insert(rev->palette.end(),b.begin(),b.end());
+            snapshot(t,memory,*rev);
+            rev->selection=select(t,std::span<const std::uint32_t>(rev->palette));
+            recency.push_front(t);
+            rev->position=recency.begin();
+            if(slot) {
+                recency.erase(slot->position);
+                retained-=slot->charge();
+            }
+            retained+=rev->charge();
+            slot=std::move(rev);
+            recent.insert_or_assign(t,slot);
+            while(retained>(96u<<20) || recent.size()>2048)forget_oldest();
+        }
+        slot->stamp=memory.observe_memory();
+        slot->last=epoch;
+        return slot;
+    }
+    void advance(unsigned epoch) {
+        while(!recency.empty() && epoch-recent.at(recency.back())->last>2)forget_oldest();
+    }
+};
+
+// Resolve the addressed rectangle only. Native surfaces store alpha as
+// UNORM8, while a GS color value of 128 already represents full coverage.
+inline void write_color_rectangle(gs::LocalMemory &memory,unsigned format,unsigned base,unsigned stride,
+                                  unsigned x,unsigned y,unsigned w,unsigned h,std::span<const std::uint32_t> rgba) {
+    if(rgba.size()!=std::uint64_t(w)*h)throw std::invalid_argument("Invalid GS download extent");
+    gs::LocalMemory::visit_format(format,[&]<gs::Psm psm,unsigned> {
+        for(unsigned j=0;j<h;++j)for(unsigned i=0;i<w;++i) {
+            const auto v=rgba[j*w+i];
+            const auto a=((v>>24)+1)/2;
+            const auto packed=psm==gs::PSMCT16 || psm==gs::PSMCT16S
+                ? ((v>>3)&31) | ((v>>6)&0x3e0) | ((v>>9)&0x7c00) | ((a&128)<<8)
+                : (v&0xffffff) | (a<<24);
+            memory.write_pixel(psm,base,stride,x+i,y+j,packed);
+        }
+    });
+}
+
+inline void read_scanout(const gs::LocalMemory &memory,unsigned format,unsigned base,unsigned stride,
+                         unsigned w,unsigned h,std::span<std::uint32_t> out,unsigned pitch) {
+    if(w>pitch || std::uint64_t(pitch)*h>out.size())throw std::invalid_argument("Invalid GS scanout extent");
+    gs::LocalMemory::visit_format(format,[&]<gs::Psm psm,unsigned> {
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
+            out[y*pitch+x]=memory.read_pixel(psm,base,stride,x,y)|0xff000000;
+    });
+}
+} // namespace ps2::renderer::gpu::material

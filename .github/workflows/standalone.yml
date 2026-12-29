@@ -44,11 +44,11 @@ jobs:
           rustup toolchain install 1.93.0 --profile minimal
       - name: Build pinned Vulkan backend
         run: cargo +1.93.0 build --manifest-path engine/vulkan/Cargo.toml --release --locked --target-dir "$RUNNER_TEMP/turbokurwatwinengine-vulkan" -j 2
-      - name: Verify immutable RGB promotion on software Vulkan
+      - name: Verify immutable images, model vertices and upload lifetimes on software Vulkan
         env:
           AT1_TEST_SOFTWARE_ADAPTER: '1'
           AT1_VK_VALIDATION: '1'
         run: |
           cmake -S . -B build-vulkan -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAT1_VULKAN_LIBRARY="$RUNNER_TEMP/turbokurwatwinengine-vulkan/release/libat1_vulkan.a"
-          cmake --build build-vulkan --target ps2_immutable_image --parallel 2
-          ctest --test-dir build-vulkan -R '^immutable_image$' --output-on-failure --no-tests=error
+          cmake --build build-vulkan --target ps2_immutable_image ps2_model_vertex ps2_recording_upload --parallel 2
+          ctest --test-dir build-vulkan -R '^(immutable_image|model_vertex|recording_upload)$' --output-on-failure --no-tests=error

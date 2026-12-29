@@ -3,6 +3,7 @@
 #include "replacement_stream.hpp"
 #include <algorithm>
 #include <bit>
+#include <compare>
 #include <span>
 #include <at1/texture_resource_manager.hpp>
 
@@ -21,6 +22,7 @@ struct ImageBinding {
     std::uint64_t tex0,clamp;
     TextureFilter filter;
     bool premultiply;
+    auto operator<=>(const ImageBinding &) const = default;
     bool linear() const { return filter!=TextureFilter::nearest; }
     unsigned repeat() const { return unsigned(!(clamp&3))|(unsigned(!(clamp&12))<<1); }
     auto encoding() const {

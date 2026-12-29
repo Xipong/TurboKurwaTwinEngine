@@ -40,13 +40,15 @@ inline std::uint32_t dot3(const Vec &a,const Vec &b) noexcept {
 inline std::uint32_t dot(const Vec &a,const Vec &b) noexcept {
     return fp::add(dot3(a,b),fp::mul(a[3],b[3]));
 }
+template<unsigned Terms=4>
 inline Vec transform(const Mat &matrix,const Vec &point) noexcept {
+    static_assert(Terms==3 || Terms==4);
     // Reuse the exact four-lane numerical primitives without their register
     // publication or MAC/status work. Ordinary vertices need one value chain;
     // exceptional exponents retain the scalar arithmetic's exact behavior.
     u32x4 bad{};
     auto lanes=vu::v4::mul(std::bit_cast<u32x4>(matrix[0]),vu::v4::splat(point[0]),bad);
-    for(unsigned column=1;column<4;++column)
+    for(unsigned column=1;column<Terms;++column)
         lanes=vu::v4::madd(lanes,std::bit_cast<u32x4>(matrix[column]),vu::v4::splat(point[column]),bad);
     auto out=std::bit_cast<Vec>(lanes);
     // An exponent at the host range limit affects only its own dot product.
@@ -54,7 +56,9 @@ inline Vec transform(const Mat &matrix,const Vec &point) noexcept {
     if(!mask)return out;
     for(unsigned lane=0;lane<4;++lane) {
         if(!(mask & (1u<<lane)))continue;
-        out[lane]=dot({matrix[0][lane],matrix[1][lane],matrix[2][lane],matrix[3][lane]},point);
+        const Vec row{matrix[0][lane],matrix[1][lane],matrix[2][lane],matrix[3][lane]};
+        if constexpr(Terms==3)out[lane]=dot3(row,point);
+        else out[lane]=dot(row,point);
     }
     return out;
 }
@@ -63,11 +67,39 @@ inline Vec transform(const Mat &matrix,const Vec &point) noexcept {
 inline FloatVec transform(const FloatMat &matrix,const FloatVec &point) noexcept {
     return to_float(transform(std::bit_cast<Mat>(matrix),from_float(point)));
 }
+// Direction vectors omit the translation term entirely. Even adding a
+// zero product can change the sign of a component on a clipping boundary.
+template<unsigned Terms=4>
+inline FloatVec transform_xyz(const FloatMat &matrix,const FloatVec &point) noexcept {
+    auto result=transform<Terms>(std::bit_cast<Mat>(matrix),from_float(point));
+    result[3]=Terms==4 ? fp::kOne : 0u;
+    return to_float(result);
+}
 inline Vec cross3(const Vec &a,const Vec &b) noexcept {
     Vec out{};
     for(unsigned i=0;i<3;++i)out[i]=fp::sub(fp::mul(a[(i+1)%3],b[(i+2)%3]),
                                          fp::mul(a[(i+2)%3],b[(i+1)%3]));
     return out;
+}
+// A rigid basis only needs transposition. Scaled axes need cofactors
+// and the VU reciprocal, including its defined zero-determinant result.
+inline FloatMat inverse_affine(const FloatMat &world,bool scaled) noexcept {
+    auto rows=std::bit_cast<Mat>(world);
+    auto reciprocal=fp::kOne;
+    if(scaled) {
+        const auto axes=rows;
+        for(unsigned i=0;i<3;++i)rows[i]=cross3(axes[(i+1)%3],axes[(i+2)%3]);
+        reciprocal=fp::div(fp::kOne,dot3(axes[2],rows[2])).value;
+    }
+    Mat inverse{};
+    for(unsigned col=0;col<3;++col)for(unsigned lane=0;lane<3;++lane) {
+        auto x=rows[lane][col];
+        if(col!=lane)x=fp::add(0,x);
+        inverse[col][lane]=scaled ? fp::mul(x,reciprocal) : x;
+    }
+    inverse[3]=transform<3>(inverse,sub({},rows[3]));
+    inverse[3][3]=fp::kOne;
+    return std::bit_cast<FloatMat>(inverse);
 }
 inline Mat multiply(const Mat &a,const Mat &b) noexcept {
     Mat out;for(unsigned i=0;i<4;++i)out[i]=transform(a,b[i]);return out;
