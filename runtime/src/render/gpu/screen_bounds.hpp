@@ -1,10 +1,87 @@
 #pragma once
 
 #include "scene_snapshot_batch.hpp"
+#include "native_raster_shape.hpp"
+#include "ps2/ui_coordinates.hpp"
 
 namespace ps2::renderer::gpu::hw::raster {
 
 using scene_snapshot_batch::Rect;
+
+// Preserve the arithmetic of each consumer. Early visibility uses the
+// authored float edges. Feedback copies accumulate extents in double.
+template<class T>
+inline std::pair<T,T> primitive_interval(const ScenePrimitive &shape,unsigned axis) noexcept {
+    using Kind=ScenePrimitive::Kind;
+    switch(shape.kind()) {
+    case Kind::triangle: {
+        const auto &p=shape.triangle().points;
+        const T a=p[0][axis],b=p[1][axis],c=p[2][axis];
+        return {std::min({a,b,c}),std::max({a,b,c})};
+    }
+    case Kind::rectangle: {
+        const auto &r=shape.rectangle();
+        const T a=r.origin[axis],b=a+T(r.extent[axis]);
+        if(!std::isfinite(b))return {b,b};
+        return {std::min(a,b),std::max(a,b)};
+    }
+    case Kind::line: {
+        const auto &line=shape.line();
+        const T a=line.first[axis],b=line.last[axis];
+        return {std::floor(std::min(a,b)-T(.5)),std::ceil(std::max(a,b)+T(1.5))};
+    }
+    case Kind::point: {
+        const auto a=T(shape.point().position[axis]);
+        return {a,a+T(1)};
+    }
+    }
+    return {};
+}
+
+// Discrete lines and points never extend the world view. Scissor limits
+// are inclusive GS cells, while continuum geometry uses open overlap.
+inline const char *screen_rejection(const SceneOutput &output,const ScenePrimitive &shape,
+                                    std::uint32_t scissor_y) noexcept {
+    if(shape.kind()!=ScenePrimitive::Kind::triangle && shape.kind()!=ScenePrimitive::Kind::rectangle)
+        return "unsupported primitive";
+    const auto [left,right]=primitive_interval<float>(shape,0);
+    const auto [top,bottom]=primitive_interval<float>(shape,1);
+    if(!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(top) || !std::isfinite(bottom) ||
+       !(left<right && top<bottom))return "invalid projected bounds";
+    const auto clip_bottom=std::min(output.logical_h,(scissor_y>>16)+1u);
+    if(!(output.project_x(right)>0 && output.project_x(left)<output.logical_w &&
+         bottom>float(scissor_y&65535u) && top<float(clip_bottom)))return "outside native aperture";
+    return nullptr;
+}
+
+// Feedback snapshots retain the logical sprite cells before projection
+// and one physical pixel on each side afterwards. A rejected request leaves
+// the previous destination intact, even when only the second axis misses.
+inline bool primitive_destination(const SceneOutput &output,const ScenePrimitive &shape,bool viewport_space,
+                                  const std::uint32_t (&sc)[4],std::uint32_t (&dst)[4]) noexcept {
+    std::array<std::uint32_t,4> box;
+    for(unsigned axis=0;axis<2;++axis) {
+        auto [lo,hi]=primitive_interval<double>(shape,axis);
+        if(shape.kind()==ScenePrimitive::Kind::rectangle) {
+            lo=std::floor(lo);
+            hi=std::ceil(hi);
+            if(!(hi>lo))return false;
+        }
+        if(!axis && !viewport_space) {
+            lo=camera_projection::project_x(lo,output.logical_w,output.x_scale);
+            hi=camera_projection::project_x(hi,output.logical_w,output.x_scale);
+        }
+        const auto logical=axis ? output.logical_h : output.logical_w;
+        const auto physical=axis ? output.height : output.width;
+        const auto span=source_geometry::projected_span(lo,hi,logical,physical,sc[axis],sc[axis]+sc[axis+2],1);
+        if(!span)return false;
+        box[axis]=span->left;
+        box[axis+2]=span->width;
+    }
+    std::copy(box.begin(),box.end(),dst);
+    return true;
+}
+
 
 // Screen translations round in binary32 before scaling to physical pixels.
 inline Rect clip_bounds(Rect scissor,const std::array<float,2> &lo,const std::array<float,2> &hi,

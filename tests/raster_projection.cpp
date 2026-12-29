@@ -108,7 +108,47 @@ static void screen_morph() {
          morph_rgba(a,b,32769)==0x7fc00001u,"Q16 per-channel half-up rounding");
 }
 
+static void screen_primitives() {
+    using namespace ps2::renderer::gpu::hw;
+    const SceneOutput viewport{640,900,640,448,true,.75f};
+    const std::uint32_t scissor[]{0,0,640,900};
+    std::uint32_t destination[]{10,20,30,40};
+    const auto box=[&]{return Rect{destination[0],destination[1],destination[2],destination[3]};};
+    const auto render=[&](const ScenePrimitive &shape,bool full=false) {
+        return primitive_destination(viewport,shape,full,scissor,destination);
+    };
+    constexpr auto all_y=447u<<16;
+    ScenePrimitive p;
+    p.geometry=ScenePrimitive::Rectangle{{32,112},{-16,-112}};
+    need(render(p) && box()==Rect{91,0,14,226},"reversed sprite and exact 112*900/448");
+    need(render(p,true) && box()==Rect{15,0,18,226},"physical viewport preserves the X origin");
+    const auto prior=box();
+    p.geometry=ScenePrimitive::Rectangle{{32,600},{40,20}};
+    need(!render(p) && box()==prior,"a failed Y clip must not publish the X interval");
+    p.geometry=ScenePrimitive::Rectangle{{16,20},{0,8}};
+    need(!render(p),"empty sprite has no logical coverage");
+    p.geometry=ScenePrimitive::Rectangle{{8.25f,40},{std::numeric_limits<float>::quiet_NaN(),10}};
+    need(!render(p) && screen_rejection(viewport,p,all_y),"nonfinite sprite extent");
+    p.geometry=ScenePrimitive::Rectangle{{-80,1},{5,2}};
+    need(!screen_rejection(viewport,p,all_y) && screen_rejection(viewport,p,all_y|3),
+         "wide visibility and exclusive vertical contact");
+    need(ScenePrimitive::Rectangle::cells(7.25f,-2.75f)==std::pair{-2.f,8.f},"reversed GS cells");
+    p.geometry=ScenePrimitive::Triangle{{{{0,4},{0,10},{0,15}}}};
+    need(render(p) && destination[0]==79 && destination[2]==2 &&
+         screen_rejection(viewport,p,all_y),"raster pad differs from positive visibility");
+    p.geometry=ScenePrimitive::Triangle{{{{-192,1},{-114,8},{-108,5}}}};
+    need(screen_rejection(viewport,p,all_y),"offscreen triangle");
+    p.geometry=ScenePrimitive::Line{{9,1},{8,2},1};
+    need(render(p,true) && box()==Rect{6,0,6,10} && screen_rejection(viewport,p,all_y),"line cell coverage");
+    p.geometry=ScenePrimitive::Point{{8,0}};
+    need(render(p,true) && box()==Rect{7,0,3,4},"point cell coverage");
+    need(!ps2::source_geometry::HorizontalPlacement<640>{640,.75f,0}.snapshot(25,25),
+         "zero-width UI copies stay empty");
+    need(std::signbit(ps2::camera_projection::project_vertex_x(-0.f,640,1.f)),"unscaled vertex bits");
+}
+
 int main() {
+    screen_primitives();
     effect_ratios();
     invariant_depth();
     screen_morph();

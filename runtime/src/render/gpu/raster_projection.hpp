@@ -74,7 +74,7 @@ struct Viewport {
             x_scale>0 && x_scale<=2 && std::abs(offset16[0])<=0x1p24f && std::abs(offset16[1])<=0x1p24f;
     }
     float project_x(float x) const {
-        return x_scale==1.f ? x : float(camera_projection::project_x(x,logical[0],x_scale));
+        return camera_projection::project_vertex_x(x,logical[0],x_scale);
     }
     Rect clamp(Rect box,const std::array<float,2> &lo,const std::array<float,2> &hi) const {
         return clip_bounds(box,lo,hi,{double(physical[0])/logical[0],double(physical[1])/logical[1]},3);

@@ -29,6 +29,11 @@ constexpr double project_x(double x, double logical_w, double scale) noexcept {
     const auto center = logical_w * 0.5;
     return (x - center) * scale + center;
 }
+// Vertex uploads round once to binary32. Identity projection must
+// preserve the source bits even near zero.
+constexpr float project_vertex_x(float x,double logical_w,float scale) noexcept {
+    return scale==classic_x_scale ? x : static_cast<float>(project_x(x,logical_w,scale));
+}
 constexpr double unproject_x(double x, double logical_w, double scale) noexcept {
     const auto center = logical_w * 0.5;
     return (x - center) / scale + center;

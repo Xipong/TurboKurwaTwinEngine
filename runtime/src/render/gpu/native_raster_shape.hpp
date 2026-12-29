@@ -1,6 +1,10 @@
 #pragma once
 
+#include "ps2/camera_projection.hpp"
 #include <array>
+#include <algorithm>
+#include <cmath>
+#include <utility>
 #include <cstdint>
 #include <variant>
 #include <memory>
@@ -10,13 +14,30 @@ namespace ps2::screen_source { struct EffectGeometry; }
 
 namespace ps2::renderer::gpu::hw {
 
+// Dimensions and aperture are sampled together at the draw boundary.
+struct SceneOutput {
+    std::uint32_t width{},height{},logical_w{},logical_h{};
+    bool widescreen{};
+    float x_scale=camera_projection::classic_x_scale;
+    bool operator==(const SceneOutput &) const =default;
+    float project_x(float x) const noexcept {
+        return camera_projection::project_vertex_x(x,logical_w,x_scale);
+    }
+};
+
 // CPU raster geometry shared by source admission, sampling proofs and the
 // native vertex compiler. Rectangles retain their authored extent; exact raw
 // depth has an integer origin and separately rounded floating deltas.
 struct ScenePrimitive {
     using XY=std::array<float,2>;
     struct Triangle { std::array<XY,3> points{}; };
-    struct Rectangle { XY origin{},extent{}; };
+    struct Rectangle {
+        XY origin{},extent{};
+        // Half-open GS cells, including reversed corners.
+        static std::pair<float,float> cells(float a,float b) noexcept {
+            return {std::ceil(std::min(a,b)),std::ceil(std::max(a,b))};
+        }
+    };
     struct Line { XY first{},last{}; std::uint32_t steps{}; };
     struct Point { std::array<std::int32_t,2> position{}; };
     enum class Kind { triangle,rectangle,line,point };
