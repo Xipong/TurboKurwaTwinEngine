@@ -32,7 +32,7 @@ def resolve(manifest, archive_dir, packages):
         if len(fields) != 4:
             raise RuntimeError("Unexpected APT resolver archive record")
         _, name, size, digest = fields
-        if not re.fullmatch(r"[A-Za-z0-9+_.%:~-]+\\.deb", name):
+        if not re.fullmatch(r"[A-Za-z0-9+_.%:~-]+", name) or not name.endswith(".deb"):
             raise RuntimeError("Unexpected APT archive filename")
         match = re.fullmatch(r"SHA256:([a-fA-F0-9]{64})", digest)
         if not match or not size.isdecimal() or int(size) <= 0 or name in selected:
