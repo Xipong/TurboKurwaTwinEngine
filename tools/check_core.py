@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the TwinPulse checkout and the boundary with a consumer's adapter."""
+"""Verify the TurboKurwaTwinEngine checkout and the boundary with a consumer's adapter."""
 import argparse
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-ORIGIN = "https://github.com/Xipong/TwinPulse"
+ORIGIN = "https://github.com/Xipong/TurboKurwaTwinEngine"
 BUILD_DIRS = {"engine", "runtime", "recomp", "host", "cmake"}
 STAGE = BUILD_DIRS | {"tests", "licenses", "LICENSE", "PROVENANCE.md", "CMakeLists.txt"}
 HEADERS = {".h", ".hpp", ".hh", ".hxx", ".inc", ".inl", ".tpp"}
@@ -32,7 +32,7 @@ def pin(root, link, historical=False):
         return None
     match = re.fullmatch(r"160000 commit ([a-f0-9]{40})\t" + re.escape(link) + r"\0", entry)
     if not match:
-        raise ValueError(f"{link}: HEAD must record one TwinPulse gitlink (mode 160000)")
+        raise ValueError(f"{link}: HEAD must record one TurboKurwaTwinEngine gitlink (mode 160000)")
     sha = match[1]
     if git(root, "ls-files", "-s", "-z", "--", link) != f"160000 {sha} 0\t{link}\0":
         raise ValueError(f"{link}: index differs from the committed gitlink {sha}")
@@ -52,7 +52,7 @@ def verify_checkout(core, sha):
             Path(git(core, "rev-parse", "--show-toplevel")).resolve() != core):
         raise ValueError(f"{core}: initialize the pinned checkout here")
     if git(core, "rev-parse", "HEAD") != sha:
-        raise ValueError(f"{core}: expected TwinPulse {sha}")
+        raise ValueError(f"{core}: expected TurboKurwaTwinEngine {sha}")
     if git(core, "config", "--get", "remote.origin.url").removesuffix(".git") != ORIGIN:
         raise ValueError(f"{core}: expected origin {ORIGIN}")
     dirty = git(core, "status", "--porcelain", "--untracked-files=all", "--ignored")
@@ -254,11 +254,11 @@ def main():
         verify_stage(core, files, args.stage)
     for cache in args.cache:
         verify_cache(cache, args.stage or core)
-    print(f"TwinPulse {sha} verified at {args.gitlink}")
+    print(f"TurboKurwaTwinEngine {sha} verified at {args.gitlink}")
 
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        sys.exit(f"TwinPulse boundary: {error}\nFix shared behavior in TwinPulse, then update the consumer pin.")
+        sys.exit(f"TurboKurwaTwinEngine boundary: {error}\nFix shared behavior in TurboKurwaTwinEngine, then update the consumer pin.")

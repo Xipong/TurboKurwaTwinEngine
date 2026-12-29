@@ -1,6 +1,6 @@
-# TwinPulse
+# TurboKurwaTwinEngine
 
-TwinPulse is a C++20 and Rust engine for running recompiled PlayStation 2 code
+TurboKurwaTwinEngine is a C++20 and Rust engine for running recompiled PlayStation 2 code
 on a PC. It translates Emotion Engine code to C++, emulates the I/O processor
 and other devices, and renders scenes with Vulkan. Game projects provide their
 own adapters and assets.
@@ -47,7 +47,7 @@ to trace it across the adapter boundary.
 
 ### Check a consumer
 
-Pin `Xipong/TwinPulse/.github/actions/checkout-runtime` by full commit SHA
+Pin `Xipong/TurboKurwaTwinEngine/.github/actions/checkout-runtime` by full commit SHA
 in the consumer workflow. This selects the checker independently of the
 engine commit recorded by the game's gitlink. After checking out the game,
 pass `gitlink` to fetch and verify Core. Set `adapter-root` in at least one
@@ -76,7 +76,7 @@ mutation.
 
 ### Integrate the runtime
 
-Pin a commit of `https://github.com/Xipong/TwinPulse.git` in the consumer
+Pin a commit of `https://github.com/Xipong/TurboKurwaTwinEngine.git` in the consumer
 project. The CMake entry point retains its original name for compatibility.
 Include `cmake/PS2NativeRuntime.cmake` once in the consumer project. Use
 ps2_add_translator(eerecomp) for guest code generation. For the renderer include

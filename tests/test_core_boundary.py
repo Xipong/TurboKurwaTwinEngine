@@ -7,14 +7,14 @@ import unittest
 
 
 CHECK = Path(__file__).resolve().parents[1] / 'tools/check_core.py'
-URL = 'https://github.com/Xipong/TwinPulse.git'
+URL = 'https://github.com/Xipong/TurboKurwaTwinEngine.git'
 HEADER = 'runtime/include/ps2/video.hpp'
 SOURCE = 'engine/material_pipeline.cpp'
 CODE = ''.join(f'int layer_{i}(int pixel) {{ return (pixel + {i}) * {i + 1}; }}\n'
                for i in range(48))
 PATCH = '--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-previous\n+replacement\n'
 FILES = {
-    'CMakeLists.txt': 'project(TwinPulse)\n',
+    'CMakeLists.txt': 'project(TurboKurwaTwinEngine)\n',
     'cmake/PS2NativeRuntime.cmake': '# Runtime targets\n',
     HEADER: '#pragma once\nvoid publish_frame();\n',
     SOURCE: CODE,
@@ -125,7 +125,7 @@ class CoreBoundaryTest(unittest.TestCase):
     def test_wrong_revision(self):
         self.checkout()
         git(self.core, 'commit', '--allow-empty', '-qm', 'Different revision')
-        self.check(reason='expected TwinPulse')
+        self.check(reason='expected TurboKurwaTwinEngine')
 
     def test_redirected_submodule(self):
         self.checkout()

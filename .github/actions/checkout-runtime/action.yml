@@ -1,5 +1,5 @@
-name: Checkout and verify TwinPulse
-description: Fetch the committed Core from TwinPulse and optionally audit a consumer adapter.
+name: Checkout and verify TurboKurwaTwinEngine
+description: Fetch the committed Core from TurboKurwaTwinEngine and optionally audit a consumer adapter.
 inputs:
   gitlink:
     description: Core path relative to the consumer repository
@@ -36,7 +36,7 @@ runs:
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       if: steps.pin.outputs.pin != ''
       with:
-        repository: Xipong/TwinPulse
+        repository: Xipong/TurboKurwaTwinEngine
         ref: ${{ steps.pin.outputs.pin }}
         path: ${{ inputs.checkout-root }}/${{ inputs.gitlink }}
         persist-credentials: false

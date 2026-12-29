@@ -1,6 +1,6 @@
 #pragma once
 
-// TwinPulse's Vulkan interface. The host owns the opaque objects. Only the
+// TurboKurwaTwinEngine's Vulkan interface. The host owns the opaque objects. Only the
 // renderer records commands, accesses VkDevice and retires GPU allocations.
 // The numeric constants below are the Vulkan values used by the engine.
 // Clients need no Vulkan SDK. Rust checks the native record layouts against ash.

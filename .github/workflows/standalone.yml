@@ -1,4 +1,4 @@
-name: Build and test TwinPulse
+name: Build and test TurboKurwaTwinEngine
 
 on: [push, pull_request]
 
@@ -43,12 +43,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers ninja-build
           rustup toolchain install 1.93.0 --profile minimal
       - name: Build pinned Vulkan backend
-        run: cargo +1.93.0 build --manifest-path engine/vulkan/Cargo.toml --release --locked --target-dir "$RUNNER_TEMP/twinpulse-vulkan" -j 2
+        run: cargo +1.93.0 build --manifest-path engine/vulkan/Cargo.toml --release --locked --target-dir "$RUNNER_TEMP/turbokurwatwinengine-vulkan" -j 2
       - name: Verify immutable RGB promotion on software Vulkan
         env:
           AT1_TEST_SOFTWARE_ADAPTER: '1'
           AT1_VK_VALIDATION: '1'
         run: |
-          cmake -S . -B build-vulkan -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAT1_VULKAN_LIBRARY="$RUNNER_TEMP/twinpulse-vulkan/release/libat1_vulkan.a"
+          cmake -S . -B build-vulkan -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAT1_VULKAN_LIBRARY="$RUNNER_TEMP/turbokurwatwinengine-vulkan/release/libat1_vulkan.a"
           cmake --build build-vulkan --target ps2_immutable_image --parallel 2
           ctest --test-dir build-vulkan -R '^immutable_image$' --output-on-failure --no-tests=error
