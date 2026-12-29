@@ -78,8 +78,7 @@ impl EncoderState {
         self.native.as_mut().unwrap().keep.push(resource);
     }
     pub(super) unsafe fn retain_input(&mut self, buffer: &Buffer) {
-        self.native.as_mut().unwrap().buffers.entry(buffer as *const Buffer as usize)
-            .or_insert_with(|| RecordedBuffer::input(buffer));
+        self.native.as_mut().unwrap().retain_input(buffer);
     }
     pub(super) unsafe fn use_buffer(&mut self, buffer: &Buffer, access: BufferState) {
         self.retain_input(buffer);
@@ -241,6 +240,11 @@ impl EncoderState {
     }
 }
 impl PooledEncoder {
+    unsafe fn retain_input(&mut self, buffer: &Buffer) {
+        self.buffers.entry(buffer as *const Buffer as usize)
+            .or_insert_with(|| RecordedBuffer::input(buffer));
+    }
+
     unsafe fn begin(&mut self, device: &Device) -> Result<(), vk::Result> {
         if self.pool == vk::CommandPool::null() {
             let pool = device.raw.create_command_pool(
@@ -443,6 +447,11 @@ pub(super) unsafe fn bind_sets(
             *handle = bound.set.raw;
             if count > 1 { native.bind_offsets.extend_from_slice(&bound.offsets); }
             if !bound.retained {
+                // A cached set owns the allocations. Each recording separately
+                // protects their mapped bytes until cancellation or retirement.
+                for buffer in bound.set.upload_buffers() {
+                    native.retain_input(buffer);
+                }
                 native.keep.push(Keep::Group(bound.set.clone()));
                 bound.retained = true;
             }

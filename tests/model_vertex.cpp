@@ -190,6 +190,12 @@ void exercise(At1VkDevice device,bool adjusted) {
     check(encoded,"mixed clip and model draws");
     check(calls==5,"merge adjacent triangles only within a pose");
 
+    // The model uniform is read only through its dynamic descriptor. Each
+    // recording protects its bytes independently of the cached group.
+    const auto writer=own(at1VkBeginEncoding(device),at1VkEncoderRelease);
+    const auto reserve=[&] { return at1VkEncoderReserveUpload(writer.get(),uniform.get(),page.size()); };
+    check(!reserve(),"uniform writable during descriptor read");
+
     constexpr auto bytes=width*height*sizeof(Color);
     const auto output=buffer(device,bytes,At1VkBufferUsage_TransferDst);
     At1VkImageSlice src{};
@@ -200,9 +206,15 @@ void exercise(At1VkDevice device,bool adjusted) {
     constexpr At1VkImageSize extent{width,height,1};
     at1VkEncoderCopyTextureToBuffer(encoder.get(),&src,&dst,&extent);
     const auto command=own(at1VkEncoderFinish(encoder.get()),at1VkCommandBufferRelease);
+    {
+        const auto replay=own(at1VkBeginDeferredEncoding(device),at1VkEncoderRelease);
+        check(painter.encode(replay.get(),pass,streamed.get(),clip.size(),draws),"deferred descriptor read");
+    }
+    check(!reserve(),"cancelling replay exposed a recorded uniform");
     const auto recorded=command.get();
     const auto ticket=at1VkSubmit(device,1,&recorded);
     check(ticket && at1VkDevicePoll(device,true,&ticket),"render completion");
+    check(reserve(),"cached descriptor blocked reuse after render completion");
     check(at1VkBufferInvalidate(output.get(),0,bytes),"readback visibility");
     const auto *pixels=static_cast<const Color *>(at1VkBufferHostPointer(output.get()));
     check(pixels,"readback mapping");

@@ -182,10 +182,19 @@ pub(crate) struct DescriptorSet {
     pub raw: vk::DescriptorSet,
     pub layout: Arc<DescriptorSetLayout>,
     resources: Vec<BindingResource>,
+    // Exclusive upper bound of mapped upload bindings. Most sets have none.
+    upload_end: usize,
     /// Dynamic buffer bounds in ascending binding-number order.
     pub dynamic: Vec<(u64, u64, u64, u64)>,
 }
 impl DescriptorSet {
+    pub(crate) fn upload_buffers(&self) -> impl Iterator<Item = &Buffer> {
+        self.resources[..self.upload_end].iter().filter_map(|resource| match resource {
+            BindingResource::Buffer(buffer) if buffer.memory == At1VkMemory_Upload => Some(buffer.as_ref()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn input_attachment(&self, binding: u32) -> Option<&Texture> {
         let index = self.layout.entries.binary_search_by_key(&binding, |entry| entry.binding).ok()?;
         match self.resources.get(index)? {
