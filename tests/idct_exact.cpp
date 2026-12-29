@@ -178,11 +178,6 @@ int main(int argc, char **argv) {
         check(in, "random");
     }
     std::printf("idct exact: %lld blocks, %lld differ (fast = %s)\n", g_blocks, g_failed,
-#if defined(__x86_64__) || defined(__i386__)
-                __builtin_cpu_supports("avx2") ? "runtime AVX2" : "plain"
-#else
-                "plain"
-#endif
-    );
+                ps2::ipu::has_avx2() ? "runtime AVX2" : "plain");
     return g_failed ? 1 : 0;
 }

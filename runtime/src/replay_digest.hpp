@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ps2/memory.hpp"
-#include "ps2/system.hpp"
+#include "ps2/machine.hpp"
 #include "replay_terms.hpp"
 #include "payload_spool.hpp"
 #include <deque>

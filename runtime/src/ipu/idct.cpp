@@ -7,7 +7,25 @@
 #include <immintrin.h>
 #endif
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace ps2::ipu {
+
+bool has_avx2() noexcept {
+#if !defined(__x86_64__) && !defined(__i386__)
+    return false;
+#elif defined(_WIN32)
+    // ClangCL does not link the GNU CPU model used by __builtin_cpu_supports.
+    return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != 0;
+#else
+    return __builtin_cpu_supports("avx2");
+#endif
+}
 
 namespace {
 
@@ -142,7 +160,7 @@ void idct(const int *in, std::int16_t *out) {
     // In particular, an AVX2-capable Deck/desktop uses the native kernel even
     // when the portable runtime was built without -march=native.
     using Transform = void (*)(const int *, std::int16_t *);
-    static const Transform transform = __builtin_cpu_supports("avx2") ? idct_avx2 : idct_plain;
+    static const Transform transform = has_avx2() ? idct_avx2 : idct_plain;
     transform(in, out);
 }
 

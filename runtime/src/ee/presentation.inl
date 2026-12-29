@@ -3,11 +3,6 @@
 namespace {
 std::atomic<bool> g_dump_failed{false};
 
-bool frame_capture_requested(std::uint64_t frame) {
-    if (g_options.frame_every && frame % g_options.frame_every == 0) return true;
-    return std::binary_search(g_options.frame_capture_frames.begin(), g_options.frame_capture_frames.end(), frame);
-}
-
 void capture_picture(const quick::ReportPicture &picture) {
     const auto source = tail_trace::source_frame;
     {
@@ -16,11 +11,21 @@ void capture_picture(const quick::ReportPicture &picture) {
     }
     if (g_options.frames_dir.empty()) return;
     const auto frame = picture_frame();
-    if (!frame_capture_requested(frame)) return;
+    const auto &selected = g_options.frame_capture_frames;
+    const bool requested = std::binary_search(selected.begin(), selected.end(), frame);
+    if (!requested && (!g_options.frame_every || frame % g_options.frame_every)) return;
     const tail_trace::Scope capture("render-seal-copy", frame);
     std::vector<std::uint32_t> rgba;
     std::uint32_t w = 0, h = 0;
-    if (graphics::display(picture, rgba, w, h) && !write_frame_dump(g_options.frames_dir, frame, rgba, w, h))
+    if (!graphics::display(picture, rgba, w, h)) {
+        // Periodic captures may span blank fields before display enable.
+        if (requested) {
+            std::fprintf(stderr, "[capture] no image at requested frame %llu\n", static_cast<unsigned long long>(frame));
+            g_dump_failed.store(true, std::memory_order_relaxed);
+        }
+        return;
+    }
+    if (!write_frame_dump(g_options.frames_dir, frame, rgba, w, h))
         g_dump_failed.store(true, std::memory_order_relaxed);
 }
 } // namespace

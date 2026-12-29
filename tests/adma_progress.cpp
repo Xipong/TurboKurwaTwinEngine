@@ -6,6 +6,7 @@
 #include "iop/iop_hw.hpp"
 #include "iop/iop.hpp"
 #include "iop/spu2.hpp"
+#include "iop/spu2_adapter.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -37,7 +38,9 @@ void run_samples(unsigned n) { iop::run(n * kSampleEeCycles); }
 void check_pcm(unsigned halves) {
     unsigned first = 0;
     while (first < pcm.size() && pcm[first] == 0) ++first;
-    check(first <= 512 && first % 2 == 0, "starts at next half boundary", first);
+    // The first service batch is 32 frames into the ring. A half-buffer
+    // producer pads to frame 256. The mapped producer starts right away.
+    check(first == (spu2::adapter::mapped_rings ? 0u : (256u - 32u) * 2u), "first stereo sample", first);
     if (pcm.size() < first + halves * 512) {
         check(false, "truncated playback", pcm.size());
         return;
@@ -70,8 +73,19 @@ int main() {
     hw::write(kMadr4, kBuffer, 4);
     hw::write(kChcr4, 0x01000201u, 4);
 
-    run_samples(704);
-    check(hw::read(kChcr4, 4) & 0x01000000u, "DMA stays active until the last refill", hw::read(kChcr4, 4));
+    // The mapped input ring takes two halves immediately. The stream
+    // producer starts at the next half boundary, one batch later in the ring.
+    constexpr bool planar = spu2::adapter::mapped_rings;
+    if constexpr (planar) {
+        const auto *input = spu2::ram() + 0x2000;
+        check(input[0] == 0x100 && input[256] == 0x300, "both left planes published", input[256]);
+        check(input[512] == 0x200 && input[768] == 0x400, "both right planes published", input[768]);
+    }
+    run_samples(480);
+    check(hw::read(kChcr4, 4) & 0x01000000u, "DMA stays active before the fourth half", hw::read(kChcr4, 4));
+    run_samples(224);
+    check(bool(hw::read(kChcr4, 4) & 0x01000000u) == !planar,
+          "completion follows the producer lead", hw::read(kChcr4, 4));
     run_samples(96);
     check(!(hw::read(kChcr4, 4) & 0x01000000u), "completion when the final half is queued", hw::read(kChcr4, 4));
     check(hw::read(kDicr, 4) & (1u << 28), "channel 4 raised its done flag", hw::read(kDicr, 4));
