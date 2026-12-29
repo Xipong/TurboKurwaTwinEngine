@@ -117,16 +117,18 @@ jobs:
             # Fingerprint actual build tools and their shared-library contents.
             # Do not include unrelated runner packages (agent, network, etc.),
             # whose versions can differ even on the same hosted image.
+            {
             for tool in "$(rustup which --toolchain 1.93.0 rustc)" "$(rustup which --toolchain 1.93.0 cargo)" \
               "$(command -v cc)" "$(command -v c++)" "$(command -v ld)" "$(command -v ar)" \
               "$CLANG_PATH" "$LIBCLANG_PATH/libclang.so" \
               "$(command -v glslangValidator)" "$(command -v spirv-val)"; do
               real=$(readlink -f "$tool")
-              sha256sum "$real"
+              printf '%s\n' "$real"
               deps=$(ldd "$real" 2>/dev/null || true)
               if grep -q 'not found' <<< "$deps"; then exit 1; fi
-              awk '$2=="=>" && $3~/^\// {print $3} $1~/^\// {print $1}' <<< "$deps" | sort -u | xargs -r sha256sum
+              awk '$2=="=>" && $3~/^\// {print $3} $1~/^\// {print $1}' <<< "$deps"
             done
+            } | sort -u | xargs -r sha256sum
             # Include native toolchain packages (including static objects)
             # and the preprocessed bindgen public header.
             dpkg-query -W -f='${binary:Package} ${Version}\n' |
