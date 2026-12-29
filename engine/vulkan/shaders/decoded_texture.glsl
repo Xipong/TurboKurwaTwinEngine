@@ -43,12 +43,17 @@ vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, u
     AT1_DECODED_PRECISION vec2 center=uv-0.5;
     ivec2 cell=ivec2(floor(center));
     AT1_DECODED_PRECISION vec2 f=center-vec2(cell);
-    int xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
-    int xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
-    int ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
-    int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
-    return decoded_bilinear(decoded_tap(ivec2(xa,ya),mip,extent),decoded_tap(ivec2(xb,ya),mip,extent),
-        decoded_tap(ivec2(xa,yb),mip,extent),decoded_tap(ivec2(xb,yb),mip,extent),f,cutout);
+    ivec2 a=cell, b=cell+1;
+    if(all(equal(mode,uvec2(1)))) {
+        // Both logical and physical clamps start at zero. Apply their
+        // intersection once in decoded_tap instead of wrapping each tap.
+        extent=min(extent,size);
+    } else {
+        a=ivec2(wrap_coord(a.x,size.x,mode.x,mn.x,mx.x),wrap_coord(a.y,size.y,mode.y,mn.y,mx.y));
+        b=ivec2(wrap_coord(b.x,size.x,mode.x,mn.x,mx.x),wrap_coord(b.y,size.y,mode.y,mn.y,mx.y));
+    }
+    return decoded_bilinear(decoded_tap(a,mip,extent),decoded_tap(ivec2(b.x,a.y),mip,extent),
+        decoded_tap(ivec2(a.x,b.y),mip,extent),decoded_tap(b,mip,extent),f,cutout);
 }
 
 vec4 decoded_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, bool exact) {
