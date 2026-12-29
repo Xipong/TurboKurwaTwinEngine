@@ -1,6 +1,7 @@
 #include "ps2/vu1_efu.hpp"
 #include "ps2/vu_lighting.hpp"
 #include "ps2/vu_matrix.hpp"
+#include "ps2/vu_visibility.hpp"
 #include "ps2/vertex_channels.hpp"
 #include <cassert>
 #include <cstdio>
@@ -39,6 +40,32 @@ void check(const Mat &a, const Mat &b) {
     }
 }
 
+void corner_visibility() {
+    // (x,y,z,1) becomes (x,y,99,z). At z=2 the open XY window is
+    // (-4,6) x (-2,8). Neither the stored W nor the output Z clips a point.
+    const FloatMat matrix{{{1,0,0,0},{0,1,0,0},{0,0,0,1},{0,0,99,0}}};
+    const FloatVec lower{-2,-1,0,1},upper{3,4,0,3};
+    const auto outside=[&](const FloatVec &p) {return outside_xyw(p,p,matrix,lower,upper);};
+    assert(!outside({5,7,2,-9}));
+    assert(outside({0,0,1,0}) && outside({0,0,3,0}));
+    assert(!outside({0,0,0x1.000002p0f,0}) && !outside({0,0,0x1.7ffffep1f,0}));
+    assert(outside({-4,0,2,0}) && outside({6,0,2,0}));
+    assert(outside({0,-2,2,0}) && outside({0,8,2,0}));
+    assert(!outside_xyw({0,0,1,0},{0,0,2,0},matrix,lower,upper));
+    assert(!outside_xyw({-5,0,1,0},{0,9,2,0},matrix,lower,upper));
+    // The volume straddles the visible area, but every corner fails X.
+    assert(outside_xyw({-10,-.5f,1.5f,0},{10,.5f,2.5f,0},matrix,lower,upper));
+
+    // The VU truncates (1 + 0xa00 ulps)^2 to 0x3f801400. A rounded
+    // host multiply gives one more ULP, incorrectly admitting equality.
+    const auto w=std::bit_cast<float>(0x3f800a00u);
+    const FloatVec edge{std::bit_cast<float>(0x3f801400u),0,w,0};
+    assert(outside_xyw(edge,edge,matrix,lower,{w,4,0,3}));
+    // Adjacent small normals differ by a subnormal, flushed on subtraction.
+    const FloatVec tiny{0x1.000002p-125f,0,2,0};
+    assert(outside_xyw(tiny,tiny,matrix,{0x1p-126f,-1,0,1},upper));
+}
+
 void lighting(const Mat &matrix, const Vec &point) {
     const auto v = std::bit_cast<v4u>(point);
     const auto col = [&](unsigned i) { return std::bit_cast<v4u>(matrix[i]); };
@@ -56,6 +83,7 @@ void lighting(const Mat &matrix, const Vec &point) {
 }
 
 int main() {
+    corner_visibility();
     constexpr auto one = fp::kOne;
     const Mat identity{{{one,0,0,0},{0,one,0,0},{0,0,one,0},{0,0,0,one}}};
     const Mat edges{{{0x00800000u,0x7f800000u,0x7fffffffu,0xff800000u},
@@ -85,6 +113,12 @@ int main() {
     check(edges, edges);
     const auto p = project(identity, {one, 0x40400000u, 0x40a00000u, 0x40000000u});
     assert((p.integer == Vec{8,24,2,2}));
+    constexpr camera_projection::SceneAperture window{4,3,8,16,0,0,1};
+    const auto visible=[&](FloatVec v){return inside_projected(project(identity,from_float(v)),window,one);};
+    assert(!inside_projected(p,window,one)); // X/W == 0.5 exactly on the left plane
+    assert(visible({1.0001f,3,5,2})); // Same 12.4 coordinate as the edge
+    assert(!visible({9,3,5,2}) && !visible({2,2,5,2}) && !visible({2,8,5,2}));
+    assert(!visible({2,3,0,2}) && !visible({2,3,5,1}));
     assert(p.reciprocal == 0x3f000000u);
     assert((std::bit_cast<Vec>(clamp_color(v4u{0xbf800000u, 0x40400000u, 0x43800000u, one},
                                             vsplat(0x437f0000u))) == Vec{0,3,255,1}));
