@@ -10,6 +10,14 @@ include(CTest)
 if(BUILD_TESTING)
     set(native_cpu_tests primitive_topology model_projection raster_projection gs_local_memory vu_geometry vu_lighting
                          visual_camera visual_matching notification_panel gif_tag video_fields local_texture atlas_tiles)
+    # Optimize only pure tone-fixture caching in unoptimized standalone builds.
+    # The sample generator, tested runtime, assertions and FP arithmetic keep
+    # their original compiler settings.
+    add_library(ps2_stretch_fixture STATIC tests/stretch_fixture.cpp)
+    target_compile_features(ps2_stretch_fixture PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(ps2_stretch_fixture PRIVATE "$<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-O2>")
+    endif()
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline visual_interpolation presentation controller frame_log native_snapshot audio_output
                           ee_machine ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint vif_unit
                           audio_clock stretch_test vu0_inline host_options replay_queue quick_report quick_capture
@@ -63,6 +71,7 @@ if(BUILD_TESTING)
         target_link_libraries(ps2_replay_queue PRIVATE synchronization)
     endif()
     set_tests_properties(replay_queue PROPERTIES TIMEOUT 15)
+    target_link_libraries(ps2_stretch_test PRIVATE ps2_stretch_fixture)
     target_sources(ps2_stretch_test PRIVATE host/stretch.cpp)
     target_include_directories(ps2_stretch_test PRIVATE host)
     target_sources(ps2_vu0_inline PRIVATE recomp/r5900.cpp)

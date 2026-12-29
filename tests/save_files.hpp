@@ -76,9 +76,21 @@ void check(bool ok, const std::string &message) {
     }
 }
 
+constexpr std::size_t kReadChunkBytes = 64 * 1024;
 Bytes read_file(const fs::path &p) {
     std::ifstream in(p, std::ios::binary);
-    return Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    Bytes bytes;
+    std::array<std::uint8_t, kReadChunkBytes> chunk;
+    // Keep reading the opened stream, not a separately observed file size.
+    // Append every byte actually read, including a short final block. Like
+    // the old stream iterator, an unopened or empty stream returns no bytes.
+    for (;;) {
+        const auto count = in.rdbuf()->sgetn(reinterpret_cast<char *>(chunk.data()),
+                                            static_cast<std::streamsize>(chunk.size()));
+        if (count <= 0) break;
+        bytes.insert(bytes.end(), chunk.data(), chunk.data() + count);
+    }
+    return bytes;
 }
 void write_file(const fs::path &p, const Bytes &data) {
     std::ofstream out(p, std::ios::binary | std::ios::trunc);
@@ -716,6 +728,20 @@ void guard_cases() {
     }
 }
 
+// Exercise the test reader at the chunk boundary, including the final short
+// block and every binary byte value. No production save path is involved.
+void read_file_cases() {
+    const fs::path target = fresh_folder() / "bytes.bin";
+    check(!fs::exists(target) && read_file(target).empty(), "test reader: missing file returns no bytes");
+    write_file(target, {});
+    check(fs::is_regular_file(target) && read_file(target).empty(), "test reader: empty file returns no bytes");
+    for (const auto size : {kReadChunkBytes - 1, kReadChunkBytes, kReadChunkBytes + 1, 2 * kReadChunkBytes + 3}) {
+        const Bytes raw = pattern(size, 29);
+        write_file(target, raw);
+        check(read_file(target) == raw, "test reader: exact binary contents and EOF at " + std::to_string(size));
+    }
+}
+
 // os::replace_file, which writes save states (system.cpp save_state) and the card
 void file_cases() {
     const fs::path dir = fresh_folder(), target = dir / "state.p2s";
@@ -1010,6 +1036,7 @@ int run_save_tests(int argc, char **argv) {
     pc_card_cases();
     serial_checkpoint();
     serial_motors();
+    read_file_cases();
     file_cases();
     std::printf("save files: %d of %d checks passed, %d failed\n", checks - failed, checks, failed);
     if (!failed) fs::remove_all(g_work, error);
