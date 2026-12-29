@@ -20,7 +20,6 @@ pub(crate) struct Buffer {
     pub raw: vk::Buffer,
     pub device: Arc<Device>,
     pub size: u64,
-    pub allocation_size: u64,
     pub usage: u32,
     pub memory: u32,
     pub allocation: Option<Allocation>,
@@ -50,8 +49,8 @@ impl Buffer {
             .as_ref()
             .ok_or(vk::Result::ERROR_MEMORY_MAP_FAILED)?;
         if allocation.mapped_ptr().is_none()
-            || offset > self.allocation_size
-            || size > self.allocation_size - offset
+            || offset > self.size
+            || size > self.size - offset
         {
             return Err(vk::Result::ERROR_MEMORY_MAP_FAILED);
         }
@@ -415,10 +414,6 @@ pub(crate) fn create_buffer_named(
     if size > device.adapter.max_buffer_size || size > isize::MAX as u64 {
         return Err("buffer exceeds device/host address limit".into());
     }
-    let actual_size = size.max(4).checked_add(3).ok_or("buffer size overflow")? & !3;
-    if actual_size > device.adapter.max_buffer_size {
-        return Err("aligned buffer exceeds device limit".into());
-    }
     if !matches!(
         memory,
         At1VkMemory_Device | At1VkMemory_Upload | At1VkMemory_Readback
@@ -432,7 +427,7 @@ pub(crate) fn create_buffer_named(
             .raw
             .create_buffer(
                 &vk::BufferCreateInfo::default()
-                    .size(actual_size)
+                    .size(size.max(1)) // Vulkan requires a nonzero backing even for an empty logical range.
                     .usage(buffer_usage)
                     .sharing_mode(vk::SharingMode::EXCLUSIVE),
                 None,
@@ -445,7 +440,6 @@ pub(crate) fn create_buffer_named(
             raw,
             device: device.clone(),
             size,
-            allocation_size: actual_size,
             usage,
             memory,
             allocation: None,

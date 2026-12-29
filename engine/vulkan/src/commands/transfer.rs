@@ -99,10 +99,9 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
     let destination = ref_handle::<Buffer, _>(dst);
     if !same_device(&encoder.device, &source.device)
         || !same_device(&encoder.device, &destination.device)
-        || ptr::eq(source, destination)
+        || (ptr::eq(source, destination) && src_offset.abs_diff(dst_offset) < bytes)
         || !bounds(source, src_offset, bytes)
         || !bounds(destination, dst_offset, bytes)
-        || [src_offset, dst_offset, bytes].iter().any(|v| v % 4 != 0)
         || source.usage & At1VkBufferUsage_TransferSrc == 0
         || destination.usage & At1VkBufferUsage_TransferDst == 0
     {
@@ -113,8 +112,14 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
     if bytes == 0 {
         return;
     }
-    state.use_buffer(source, copy_source());
-    state.use_buffer(destination, copy_destination());
+    if ptr::eq(source, destination) {
+        // The hazard tracker owns one state per buffer, even for disjoint ranges.
+        state.use_buffer(source, buffer_access(vk::PipelineStageFlags2::COPY,
+            vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE));
+    } else {
+        state.use_buffer(source, copy_source());
+        state.use_buffer(destination, copy_destination());
+    }
     state.emit_access_barriers(AccessDomain::Explicit);
     state.emit(Command::CopyBuffer(source.raw, destination.raw,
         vk::BufferCopy { src_offset, dst_offset, size: bytes }));
@@ -197,12 +202,44 @@ unsafe fn image_region<'a>(
     Ok(ImageRegion { texture, region })
 }
 
-fn buffer_layout(
-    region: &mut vk::BufferImageCopy,
+struct ImageRows {
+    row: u64,
+    rows: u64,
+    stride: u64,
+    image_rows: u64,
+    layers: u64,
+    alignment: u64,
+    bytes: u64,
+}
+
+impl ImageRows {
+    // Only host uploads pass here. The checked source footprint includes gaps
+    // between rows or layers, but the staging allocation holds just the texels.
+    unsafe fn stage(&self, batch: &mut UploadBatch, device: &Arc<Device>, src: *const u8)
+        -> Result<(vk::Buffer, u64), String>
+    {
+        let bytes = self.row * self.rows * self.layers;
+        batch.stage_with(device, bytes, self.alignment, |mut dst| {
+            if bytes == self.bytes {
+                return ptr::copy_nonoverlapping(src, dst, bytes as usize);
+            }
+            for layer in 0..self.layers {
+                for y in 0..self.rows {
+                    let start = (layer * self.image_rows + y) * self.stride;
+                    ptr::copy_nonoverlapping(src.add(start as usize), dst, self.row as usize);
+                    dst = dst.add(self.row as usize);
+                }
+            }
+        })
+    }
+}
+
+fn image_rows(
+    region: &vk::BufferImageCopy,
     format: vk::Format,
     layout: &At1VkBufferPitch,
     available: u64,
-) -> Result<u64, &'static str> {
+) -> Result<ImageRows, &'static str> {
     let (bw, bh, mut block) = convert::block_info(format).ok_or("Unsupported image copy format")?;
     if region.image_subresource.aspect_mask == vk::ImageAspectFlags::STENCIL {
         block = 1;
@@ -211,30 +248,47 @@ fn buffer_layout(
     let height = region.image_extent.height;
     let row = u64::from(width.div_ceil(bw)) * u64::from(block);
     let rows = u64::from(height.div_ceil(bh));
+    // Both queues belong to the graphics family. Color copies use the
+    // format's block size, including 12-byte RGB32. Depth/stencil uses four.
+    let alignment = if convert::aspects(format) == vk::ImageAspectFlags::COLOR { u64::from(block) } else { 4 };
     // Vulkan specifies both pitches in texels, including compressed images.
     // Compute the byte footprint only to bound the actual DMA.
     if (layout.rowLength != 0 && (layout.rowLength < width || layout.rowLength % bw != 0))
         || (layout.imageHeight != 0 && (layout.imageHeight < height || layout.imageHeight % bh != 0))
-        || layout.offset % u64::from(block.max(4)) != 0
     {
         return Err("Invalid image copy row layout");
     }
     let stride = if layout.rowLength == 0 { row } else { u64::from(layout.rowLength / bw) * u64::from(block) };
     let image_rows = if layout.imageHeight == 0 { rows } else { u64::from(layout.imageHeight / bh) };
     let layers = u64::from(region.image_subresource.layer_count);
-    let bytes = stride
-        .checked_mul(image_rows)
-        .and_then(|v| v.checked_mul(layers - 1))
-        .and_then(|v| v.checked_add(stride.checked_mul(rows - 1)?))
+    let bytes = (layers - 1).checked_mul(image_rows)
+        .and_then(|v| v.checked_add(rows - 1))
+        .and_then(|v| v.checked_mul(stride))
         .and_then(|v| v.checked_add(row))
         .ok_or("Image copy size overflow")?;
     if layout.offset.checked_add(bytes).is_none_or(|v| v > available) {
         return Err("Image copy exceeds buffer range");
     }
+    Ok(ImageRows { row, rows, stride, image_rows, layers, alignment, bytes })
+}
+
+fn buffer_layout(
+    region: &mut vk::BufferImageCopy,
+    format: vk::Format,
+    layout: &At1VkBufferPitch,
+    available: u64,
+) -> Result<u64, &'static str> {
+    let rows = image_rows(region, format, layout, available)?;
+    if layout.offset % rows.alignment != 0 {
+        return Err("Misaligned image copy buffer offset");
+    }
+    if layout.rowLength != 0 && rows.stride > i32::MAX as u64 {
+        return Err("Image copy row exceeds Vulkan pitch limit");
+    }
     region.buffer_offset = layout.offset;
     region.buffer_row_length = layout.rowLength;
     region.buffer_image_height = layout.imageHeight;
-    Ok(bytes)
+    Ok(rows.bytes)
 }
 
 #[derive(Clone, Copy)]
@@ -573,23 +627,27 @@ impl UploadBatch {
 
     unsafe fn stage_data(&mut self, device: &Arc<Device>, src: *const u8, bytes: usize,
                          alignment: u64) -> Result<(vk::Buffer, u64), String> {
-        let (page, offset) = self.stage(device, bytes as u64, alignment)?;
-        ptr::copy_nonoverlapping(src, page.mapped_ptr().unwrap().as_ptr().add(offset as usize), bytes);
-        page.flush(offset, bytes as u64).map_err(|e| format!("Flush staging upload: {e}"))?;
+        self.stage_with(device, bytes as u64, alignment, |dst| ptr::copy_nonoverlapping(src, dst, bytes))
+    }
+
+    unsafe fn stage_with(&mut self, device: &Arc<Device>, bytes: u64, alignment: u64,
+                         write: impl FnOnce(*mut u8)) -> Result<(vk::Buffer, u64), String> {
+        let (page, offset) = self.stage(device, bytes, alignment)?;
+        write(page.mapped_ptr().unwrap().as_ptr().add(offset as usize));
+        page.flush(offset, bytes).map_err(|e| format!("Flush staging upload: {e}"))?;
         Ok((page.raw, offset))
     }
 
-    pub(super) unsafe fn stage(
+    unsafe fn stage(
         &mut self,
         device: &Arc<Device>,
         bytes: u64,
         alignment: u64,
     ) -> Result<(&Buffer, u64), String> {
         if device.lost.load(Ordering::Acquire) { return Err("Cannot stage an upload on a lost device".into()); }
-        let alignment = alignment.max(4);
         for index in 0..self.active_pages {
             let page = &self.pages[index];
-            let offset = page.cursor.div_ceil(alignment) * alignment;
+            let offset = page.cursor.next_multiple_of(alignment);
             if let Some(end) = offset.checked_add(bytes).filter(|&end| end <= page.buffer.size) {
                 let page = &mut self.pages[index];
                 page.cursor = end;
@@ -603,9 +661,9 @@ impl UploadBatch {
         // new bytes never overlaps an older packet's GPU reads.
         let idle = self.pages[self.active_pages..].iter_mut().position(|page|
             bytes <= page.buffer.size && Arc::get_mut(&mut page.buffer).is_some());
-        let sealed_alignment = alignment.max(device.adapter.properties.limits.non_coherent_atom_size.max(1));
+        let atom = device.adapter.properties.limits.non_coherent_atom_size.max(1);
         let tail = || self.append_sealed_pages.then(|| self.pages[self.active_pages..].iter().enumerate().find_map(|(relative, page)| {
-            let offset = page.cursor.div_ceil(sealed_alignment) * sealed_alignment;
+            let offset = page.cursor.next_multiple_of(atom).next_multiple_of(alignment);
             offset.checked_add(bytes).filter(|&end| end <= page.buffer.size)
                 .map(|_| (self.active_pages + relative, offset))
         })).flatten();
@@ -639,7 +697,7 @@ pub(super) unsafe fn record_buffer_upload(
     if data.is_empty() {
         return Ok(());
     }
-    let (source_buffer, source) = queue.stage_data(device, data.as_ptr(), data.len(), 4)?;
+    let (source_buffer, source) = queue.stage_data(device, data.as_ptr(), data.len(), 1)?;
     // Host writes finish before vkQueueSubmit2. Upload pages retire before reuse.
     let state = queue.pending.as_mut().unwrap();
     state.use_buffer(buffer, copy_destination());
@@ -682,8 +740,6 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
         let buffer = b.cast::<Buffer>().as_ref().ok_or("Missing queued buffer")?;
         if !same_device(device, &buffer.device)
             || !bounds(buffer, offset, size as u64)
-            || offset % 4 != 0
-            || size % 4 != 0
             || size > isize::MAX as usize || (size != 0 && data.is_null())
             || buffer.usage & At1VkBufferUsage_TransferDst == 0
         {
@@ -718,12 +774,10 @@ pub unsafe extern "C" fn at1VkUploadTexture(
         }
         // The host prefix is skipped before staging. Only the staging offset
         // is used by Vulkan, so an asset can start at any byte in its file.
-        let available = (data_size as u64).checked_sub(layout.offset).ok_or("Image offset exceeds host data")?;
-        let staged = At1VkBufferPitch { offset: 0, ..*layout };
-        let bytes = buffer_layout(&mut image.region, image.texture.format, &staged, available)?;
+        let rows = image_rows(&image.region, image.texture.format, layout, data_size as u64)?;
         let pixels = data.cast::<u8>().add(layout.offset as usize);
         upload_stream::with_batch(device, |batch| {
-            let (source, offset) = batch.stage_data(device, pixels, bytes as usize, 16)?;
+            let (source, offset) = rows.stage(batch, device, pixels)?;
             image.region.buffer_offset = offset;
             let state = batch.pending.as_mut().unwrap();
             // The staging writes precede submission. Only the image needs barriers.
@@ -831,6 +885,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transfer_offsets_follow_format_and_range() {
+        let mut region = vk::BufferImageCopy {
+            image_subresource: vk::ImageSubresourceLayers::default().layer_count(1),
+            image_extent: vk::Extent3D { width: 3, height: 1, depth: 1 },
+            ..Default::default()
+        };
+        for (format, alignment, bytes) in [
+            (vk::Format::R8_UNORM, 1, 3),
+            (vk::Format::R16_UINT, 2, 6),
+            (vk::Format::D16_UNORM, 4, 6),
+            (vk::Format::R32G32B32_SFLOAT, 12, 36),
+        ] {
+            region.image_subresource.aspect_mask = convert::aspects(format);
+            let mut pitch = At1VkBufferPitch { offset: alignment, ..Default::default() };
+            assert_eq!(buffer_layout(&mut region, format, &pitch, alignment + bytes), Ok(bytes));
+            assert!(buffer_layout(&mut region, format, &pitch, alignment + bytes - 1).is_err());
+            if alignment > 1 {
+                pitch.offset -= 1;
+                assert!(buffer_layout(&mut region, format, &pitch, alignment + bytes).is_err());
+            }
+        }
+        let pitch = At1VkBufferPitch { rowLength: 1 << 29, ..Default::default() };
+        assert!(buffer_layout(&mut region, vk::Format::R32_UINT, &pitch, 12).is_err());
+    }
+
+    #[test]
     fn copy_pitch_uses_texels_even_for_compressed_array_layers() {
         let mut region = vk::BufferImageCopy {
             image_subresource: vk::ImageSubresourceLayers::default().layer_count(2),
@@ -858,7 +938,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan 1.3+ device"]
-    fn missing_copy_buffer_fails_the_encoder() {
+    fn invalid_buffer_transfers_fail_the_encoder() {
         unsafe {
             let device = test_api::device(ptr::null());
             let buffer = At1VkBufferSlice::default();
@@ -875,6 +955,16 @@ mod tests {
             run(&|encoder| assert_eq!(at1VkEncoderCopyBufferToTexture(encoder, &buffer, &image, &extent), 0));
             run(&|encoder| at1VkEncoderClearBuffer(encoder, ptr::null_mut(), 0, 4));
             run(&|encoder| at1VkEncoderCopyBufferToBuffer(encoder, ptr::null_mut(), 0, ptr::null_mut(), 0, 4));
+            let data = resources::at1VkDeviceCreateBuffer(device, &At1VkBufferDescriptor {
+                size: 11,
+                usage: At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst,
+                ..Default::default()
+            });
+            assert!(!data.is_null());
+            run(&|encoder| at1VkEncoderCopyBufferToBuffer(encoder, data, 1, data, 3, 3));
+            run(&|encoder| at1VkEncoderCopyBufferToBuffer(encoder, data, 0, data, 9, 3));
+            run(&|encoder| at1VkEncoderClearBuffer(encoder, data, 1, 4));
+            resources::at1VkBufferRelease(data);
             at1VkDeviceRelease(device);
         }
     }

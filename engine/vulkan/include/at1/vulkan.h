@@ -562,6 +562,7 @@ void at1VkEncoderClearBuffer(At1VkEncoder commandEncoder, At1VkBuffer buffer, ui
  */
 void *at1VkEncoderReserveUpload(At1VkEncoder encoder, At1VkBuffer buffer, uint64_t capacity);
 At1VkBool at1VkEncoderSealUpload(At1VkEncoder encoder, At1VkBuffer buffer, uint64_t bytes);
+/* Byte ranges may share a buffer if they do not overlap. */
 void at1VkEncoderCopyBufferToBuffer(At1VkEncoder commandEncoder, At1VkBuffer source, uint64_t sourceOffset, At1VkBuffer destination, uint64_t destinationOffset, uint64_t size);
 At1VkBool at1VkEncoderCopyBufferToTexture(At1VkEncoder encoder, At1VkBufferSlice const * source, At1VkImageSlice const * destination, At1VkImageSize const * copySize);
 void at1VkEncoderCopyTextureToBuffer(At1VkEncoder commandEncoder, At1VkImageSlice const * source, At1VkBufferSlice const * destination, At1VkImageSize const * copySize);
@@ -639,6 +640,7 @@ void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
 /* Notification for an already submitted timeline value. Never flushes or
  * submits hidden work. The callback runs outside the queue lock. */
 void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
+/* Buffer uploads accept arbitrary byte ranges. Clear offsets and sizes remain word-aligned. */
 At1VkBool at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
 /* Host data may begin at any byte offset. Buffer-to-image copies require GPU alignment. */
 At1VkBool at1VkUploadTexture(At1VkDevice device, At1VkImageSlice const * destination, void const * data, size_t dataSize, At1VkBufferPitch const * dataLayout, At1VkImageSize const * writeSize);

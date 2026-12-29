@@ -40,6 +40,48 @@ At1VkCommandBuffer finish(At1VkEncoder encoder) {
     return command;
 }
 
+void byte_transfers(At1VkDevice device) {
+    constexpr auto both=At1VkBufferUsage_TransferSrc|At1VkBufferUsage_TransferDst;
+    auto data=buffer(device,11,both,At1VkMemory_Device);
+    auto output=buffer(device,15,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
+    const std::uint8_t bytes[]{0,1,2,3,4,5,6,7,8,9,10};
+    check(at1VkUploadBuffer(device,data,0,bytes,sizeof bytes),"odd buffer size");
+    check(at1VkUploadBuffer(device,data,1,bytes+6,3),"unaligned buffer upload");
+
+    auto desc=At1VkTextureDescriptor{};
+    desc.size={3,2,2};
+    desc.format=At1VkTextureFormat_R8Unorm;
+    desc.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_Sampled;
+    auto image=at1VkDeviceCreateTexture(device,&desc);
+    check(image,"R8 array");
+    auto slice=At1VkImageSlice{};
+    slice.texture=image;
+    const std::uint8_t rows[]{11,12,13,99,14,15,16,99,99,99,99,99,17,18,19,99,20,21,22};
+    const At1VkBufferPitch pitch{0,4,3};
+    check(at1VkUploadTexture(device,&slice,rows,sizeof rows,&pitch,&desc.size),"strided R8 upload");
+
+    auto encoder=at1VkBeginEncoding(device);
+    // Adjacent ranges in one buffer. The second copy consumes the first.
+    at1VkEncoderCopyBufferToBuffer(encoder,data,1,data,4,3);
+    at1VkEncoderCopyBufferToBuffer(encoder,data,4,output,0,3);
+    auto dst=At1VkBufferSlice{};
+    dst.buffer=output;
+    dst.layout.offset=3;
+    at1VkEncoderCopyTextureToBuffer(encoder,&slice,&dst,&desc.size);
+    auto command=finish(encoder);
+    auto ticket=at1VkSubmit(device,1,&command);
+    at1VkCommandBufferRelease(command);
+    const std::uint8_t expected[]{6,7,8,11,12,13,14,15,16,17,18,19,20,21,22};
+    check(ticket && at1VkDevicePoll(device,true,&ticket) &&
+          at1VkBufferInvalidate(output,0,sizeof expected),"byte readback");
+    const auto mapped=at1VkBufferHostPointer(output);
+    check(mapped && !std::memcmp(mapped,expected,sizeof expected),"byte ranges or layer padding");
+    at1VkTextureRelease(image);
+    at1VkBufferRelease(output);
+    at1VkBufferRelease(data);
+    std::puts("PASS byte transfers and strided R8 array");
+}
+
 void packed_asset(At1VkDevice device) {
     // An odd-width base and its 1x1 mip follow a one-byte asset header.
     alignas(std::uint32_t) std::array<std::byte,1+7*4> asset{};
@@ -179,6 +221,7 @@ int main(int argc,char **argv) try {
     };
     auto device=at1VkCreateDevice(instance,&desc);
     check(device,"Vulkan device");
+    byte_transfers(device);
     packed_asset(device);
     for(unsigned af:{0u,1u,8u})promotion(device,af);
     at1VkDeviceRelease(device);
