@@ -13,7 +13,6 @@ namespace host_runner {
 // be validated. Their owners live on the calling EE stack until run returns.
 struct Session {
     bool trace_audio = false;
-    int (*execute)() = ps2::run;
     void (*before_replay)() = nullptr;
     void (*prepare_labels)(bool window) = nullptr;
     std::function<void(int)> completed;
@@ -53,7 +52,7 @@ struct Session {
         }
         const auto run_session = [&]() -> int {
             try {
-                const int status = execute();
+                const int status = ps2::run();
                 if (completed) completed(status);
                 return status;
             } catch (const std::exception &error) {
@@ -92,22 +91,14 @@ struct Session {
     std::_Exit(result);
 }
 
-inline int run_inline(const std::function<int()> &emulate, void (*shutdown)()) {
-    const int result = emulate();
-    if (ps2::quick_file_shutdown_failed()) exit_process(2);
-    shutdown();
-    return result;
-}
-
 // The queue owner drains capture work after EE completion. A profiler can
 // stop at its final requested marker without consuming newer source frames.
 struct Headless {
-    std::function<void()> start_workers;
-    std::function<void()> publish;
-    std::function<void()> before_present;
+    void (*start_workers)() = nullptr;
+    void (*publish)() = nullptr;
     bool (*profile_pending)() = nullptr;
     void (*wait_for_progress)(ps2::Rendered, std::uint32_t) = nullptr;
-    std::function<int(int)> shutdown;
+    void (*shutdown)() = nullptr;
 };
 
 inline int run_headless(const std::function<int()> &emulate, const Headless &render) {
@@ -130,7 +121,7 @@ inline int run_headless(const std::function<int()> &emulate, const Headless &ren
         const bool finishing_profile = finished && render.profile_pending;
         if (finishing_profile && !render.profile_pending()) break;
         // A zero budget consumes one ordered unit and returns before later work.
-        const auto state = ps2::render_pending(false, render.before_present, finishing_profile ? 0.0 : 8.0);
+        const auto state = ps2::render_pending(false, finishing_profile ? 0.0 : 8.0);
         if (state == ps2::Rendered::idle) {
             if (finished) break;
             ps2::wait_render_work(4, ticket);
@@ -139,7 +130,9 @@ inline int run_headless(const std::function<int()> &emulate, const Headless &ren
         }
     }
     emulation.join();
-    exit_process(render.shutdown(result));
+    if (ps2::frame_dump_failed() && !result) result = 1;
+    render.shutdown();
+    exit_process(result);
 }
 
 }  // namespace host_runner

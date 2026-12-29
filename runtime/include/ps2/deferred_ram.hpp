@@ -120,7 +120,7 @@ void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes);
 // A producer keeps its original admission, clipping, scheduling and completion
 // policy. Publish only the physical span it is actually about to write, after
 // staging has succeeded and before any callback/ACK can consume the new bytes.
-inline void copy_to_ram(std::uint32_t at, const void *data, std::size_t bytes) {
+inline void copy_to_ram(std::uint32_t at, const void *data, std::size_t bytes, const char * /*via*/ = "copy") {
     assert(at <= kRamSize && bytes <= kRamSize - at);
     if (!bytes) return;
     const auto source=reinterpret_cast<std::uintptr_t>(data)-reinterpret_cast<std::uintptr_t>(g_ram);

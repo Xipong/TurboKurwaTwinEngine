@@ -33,8 +33,6 @@ namespace {
 void on_registered(std::uint32_t sid);
 bool prepare_reboot(const std::string &command);
 void invalid_reboot_length();
-iop::kernel::Job retry_job(std::uint32_t client, std::uint32_t server);
-void install_reply_jobs();
 
 // A copy between the two memories with a size the game chose, cut so it neither reads nor writes past either one (EE 32 MiB at
 // `ee`, IOP 2 MiB at `iop_address`). Real games never reach the end, so for them the size comes back unchanged.
@@ -545,7 +543,7 @@ void command(std::uint32_t src, std::uint32_t size) {
                     // A job, not a lambda: an IOP event that is a lambda cannot be saved, so a save state taken while the bind
                     // waits would fail (kernel.cpp).
                     iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindRetryUsec),
-                                          retry_job(client, server));
+                                          iop::kernel::Job{iop::kernel::kJobSifBindRetry, client, server});
                     break;
                 }
                 if (!reply.server_data) std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) timed out\n", server, client);
@@ -646,6 +644,32 @@ void reboot(std::uint32_t src, std::uint32_t size) {
 
 #include "sif_rpc.inl"
 #include "sif_services.inl"
+
+// The guest packet and queue order is shared. Only endpoint indexing,
+// redundant request sizes and optional command registrations vary on disk.
+void state_request(ps2::state::Stream &s, Request &r, bool repeat_size) {
+    s.pod(r.call);
+    if (repeat_size) {
+        auto size = r.call.send_size;
+        s.pod(size);
+        if (size != r.call.send_size) throw std::runtime_error("inconsistent SIF request size");
+    }
+    s.bounded_vec(r.data, iop::kRamSize);
+}
+
+void state_transport(ps2::state::Stream &s, auto servers, auto request, auto commands) {
+    s.fields(g_ee_recv, g_data_addr, g_processed);
+    s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
+    servers(s);
+    s.map(g_binds);
+    s.map(g_held_calls);
+    s.map(g_requests, [&](std::deque<Request> &queue) { s.deque(queue, request); });
+    s.map(g_queue_threads);
+    commands(s);
+    s.pod(g_sreg);
+    s.map(g_iop_clients);
+    s.fields(g_packets.id, g_packets.base, g_packets.next, g_packets.busy, g_packets.reply);
+}
 
 }
 

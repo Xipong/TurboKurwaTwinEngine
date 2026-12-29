@@ -14,6 +14,14 @@ Executor<0> first{g_cpu.vu0, g_vu0_code, g_vu0_mem, halted, frame_count};
 
 }
 
+// Each adapter keeps its own section tag and its VU1 wire layout.
+// Cached blocks belong to the overwritten program, never to the restored one.
+void serialize_vu0_memory(ps2::state::Stream &s) {
+    s.bytes(g_vu0_code, sizeof g_vu0_code);
+    s.bytes(g_vu0_mem, sizeof g_vu0_mem);
+    if (s.loading()) code_changed();
+}
+
 Vu0Regs &regs() { return g_cpu.vu0; }
 std::uint32_t tpc() { return g_cpu.vu0.tpc; }
 

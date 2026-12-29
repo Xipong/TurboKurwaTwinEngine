@@ -90,7 +90,8 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `runtime/src/disc/` reads installed files, optical images and volume ranges.
   Adapters select the medium and provide the title's boot layout.
 * `runtime/src/ee/` owns EE scheduling, interrupt service, timers, register
-  access, DMA bus routing, VU execution and checked ELF loading. The adapter supplies the
+  access, RAM, VU execution and checked ELF loading.
+  `runtime/src/dmac.cpp` owns the DMA channels and bus transfers. The adapter supplies the
   memory map, device endpoints, game calls and guest state sections.
 * `runtime/src/iop/` owns the IOP scheduler and hardware, SIO2 protocol,
   memory card filesystem, SPU2 mixer, DMA and transfer logic. Local bindings
@@ -104,6 +105,9 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   The renderer owns the shared Vulkan code, shader registry, mip generation
   and resource management. Effects, UI, material recognition and assets stay
   with the author. Existing at1-prefixed ABI and archive names are retained.
+* `cmake/desktop.cmake` binds the same SDL sources to the desktop player
+  and virtual controller fixture. The host owns display mode discovery,
+  window transitions, keyboard and mouse sampling and input configuration.
 * `host/window/run.inl` coordinates startup, vblank, render and window threads,
   final readback and shutdown. The adapter supplies the display callbacks
   and indicates which thread owns the last picture. Both renderers use
@@ -123,13 +127,15 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
 * `host/native_snapshot.hpp` creates a final snapshot exclusively. Numbered
   frame dumps may replace an earlier capture. Both use the same in-place
   RGB packing after validating the extent against the readback.
+  Headless and windowed runs consume ordered picture markers. Enabling
+  diagnostics or requesting a dump keeps rendering on its queue owner.
+  A failed file write is reported at shutdown after draining the queue.
 * F9 uses `runtime/src/quick_report.hpp` for the recent EE frame rate, the
   time since the last frame and the SDL output recorded in the startup log.
   Adapters describe their own state and choose the report directory.
 * `runtime/src/replay_queue.hpp` serializes recording jobs and closes their
-  file. The adapter supplies the journal for pending device work or writes
-  complete observations directly. Both paths use the same CPU terms and
-  reject new frames and flush requests after close.
+  file. The journal captures CPU terms at the source frame, preserves the
+  order of outstanding device writes and rejects frames and flushes after close.
 * `host/window/audio.cpp` owns SDL playback, callback delivery, hotplug,
   PCM capture and pacing telemetry. `--list-audio-devices` lists playback
   outputs. A named output must match exactly once before and after open.

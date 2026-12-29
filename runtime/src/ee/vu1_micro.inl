@@ -6,6 +6,11 @@
 #include <cstdio>
 #include <cstring>
 
+namespace ps2 {
+alignas(64) std::uint8_t g_vu1_code[16384];
+alignas(64) std::uint8_t g_vu1_mem[16384];
+}
+
 namespace ps2::vu {
 namespace {
 Vu0Regs g_vu1{};
@@ -56,7 +61,7 @@ void note_runaway(std::uint32_t first) {
         std::fprintf(stderr, " 0x%03X/%u/0x%04X%s", k.address, k.qwords, k.entry, k.cut ? "(cut)" : "");
     }
     std::fprintf(stderr, "\n");
-    output::describe_vif();
+    vif::describe_vu1();
 }
 
 // A packet that runs past the end of the data memory goes on at its start; the queue wants it in one piece.

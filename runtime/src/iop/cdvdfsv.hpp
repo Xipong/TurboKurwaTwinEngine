@@ -20,12 +20,13 @@ inline std::uint32_t ee_sectors(std::uint32_t dst, std::uint32_t count) {
 
 // CDVD payloads stop at the physical boundary. RPC parameter words below
 // instead wrap around it, including an unaligned word in a mirrored alias.
-inline auto ee_sink(const Job &job, auto write) {
+inline auto ee_sink(const Job &job) {
     const std::uint32_t at = job.c & (ps2::kRamSize - 1);
     const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
     const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
-    return [at, admitted, write](std::size_t offset, const std::uint8_t *data, std::size_t n) {
-        if (offset < admitted) write(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset));
+    return [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
+        if (offset < admitted)
+            copy_to_ram(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset), "cdvd:read");
     };
 }
 
@@ -56,7 +57,7 @@ class Rpc {
     static std::string ee_text(std::uint32_t a, std::size_t limit) {
         std::string s;
         for (std::size_t i = 0; i < limit; ++i) {
-            const char ch = static_cast<char>(*Media::access((a + i) & (ps2::kRamSize - 1),1));
+            const char ch = static_cast<char>(*ram_access_range((a + i) & (ps2::kRamSize - 1),1));
             if (!ch) break;
             s += ch;
         }
@@ -67,17 +68,17 @@ class Rpc {
         const auto at=a&(ps2::kRamSize-1);
         std::uint32_t v;
         const auto first=std::min<std::size_t>(sizeof v,ps2::kRamSize-at);
-        std::memcpy(&v,Media::access(at,first),first);
+        std::memcpy(&v,ram_access_range(at,first),first);
         if(first!=sizeof v)
-            std::memcpy(reinterpret_cast<std::uint8_t *>(&v)+first,Media::access(0,sizeof v-first),sizeof v-first);
+            std::memcpy(reinterpret_cast<std::uint8_t *>(&v)+first,ram_access_range(0,sizeof v-first),sizeof v-first);
         return v;
     }
     static void write_ee(std::uint32_t address, const void *value, std::size_t size) {
         const auto at=address&(ps2::kRamSize-1);
         const auto first=std::min<std::size_t>(size,ps2::kRamSize-at);
         const auto *bytes=static_cast<const std::uint8_t *>(value);
-        Media::write(at,bytes,first);
-        if(first!=size)Media::write(0,bytes+first,size-first);
+        copy_to_ram(at, bytes, first, "cdvd:read");
+        if(first!=size)copy_to_ram(0, bytes + first, size - first, "cdvd:read");
     }
     static void set_ee32(std::uint32_t a, std::uint32_t v) {write_ee(a,&v,sizeof v);}
 
@@ -110,7 +111,7 @@ public:
                 break;
             }
             case 0x03: set_ee32(ret, 0x14); break;
-            case 0x04: set_ee32(ret, Media::error()); break;
+            case 0x04: set_ee32(ret, disc_error()); break;
             case 0x05: set_ee32(ret, 1); set_ee32(ret + 4, 0); break;
             case 0x0C: set_ee32(ret, stream.active ? 0x12u : 0x0Au); break;
             case 0x16: set_ee32(ret, 1); break;
@@ -138,6 +139,7 @@ public:
             case 0x01:
                 if (ret_size >= 4) set_ee32(ret, 0);
                 count = ee_sectors(dst, count);
+                set_disc_error(0);
                 Media::issue(Job{kJobFsvRead, sector, count, dst}, ReadSource::disc);
                 return false;
             case 0x04: set_ee32(ret, 1); return true;

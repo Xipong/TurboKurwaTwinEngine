@@ -1,0 +1,39 @@
+// The adapter binds its queue and exact selected picture. Reports and
+// numbered dumps both read that picture on the graphics owner.
+namespace {
+std::atomic<bool> g_dump_failed{false};
+
+bool frame_capture_requested(std::uint64_t frame) {
+    if (g_options.frame_every && frame % g_options.frame_every == 0) return true;
+    return std::binary_search(g_options.frame_capture_frames.begin(), g_options.frame_capture_frames.end(), frame);
+}
+
+void capture_picture(const quick::ReportPicture &picture) {
+    const auto source = tail_trace::source_frame;
+    {
+        const tail_trace::Scope capture("render-seal-capture", source);
+        quick::on_present(picture);
+    }
+    if (g_options.frames_dir.empty()) return;
+    const auto frame = picture_frame();
+    if (!frame_capture_requested(frame)) return;
+    const tail_trace::Scope capture("render-seal-copy", frame);
+    std::vector<std::uint32_t> rgba;
+    std::uint32_t w = 0, h = 0;
+    if (graphics::display(picture, rgba, w, h) && !write_frame_dump(g_options.frames_dir, frame, rgba, w, h))
+        g_dump_failed.store(true, std::memory_order_relaxed);
+}
+} // namespace
+
+bool frame_dump_failed() noexcept { return g_dump_failed.load(std::memory_order_relaxed); }
+
+void enter_render_thread() {
+    graphics::queue::role() = graphics::queue::Role::Render;
+    tune_render_owner();
+}
+
+std::uint32_t render_wake_ticket() { return graphics::queue::render().wake_ticket(); }
+void wait_render_work(int timeout_ms, std::uint32_t observed_wake) {
+    graphics::queue::render().wait_for_work(timeout_ms, observed_wake);
+}
+void wake_render_thread() { graphics::queue::render().wake(); }

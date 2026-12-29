@@ -41,6 +41,39 @@ static int test_events() {
     return 0;
 }
 
+static int test_final_picture() {
+    // At the last VBlank the worker can still be about to execute VIF1, or
+    // have popped it but not flushed its output. Drive both orders without
+    // depending on the scheduler or on a native screenshot being requested.
+    for (bool replay : {false, true}) for (bool popped : {false, true}) {
+        ee::HaltSignal halt;
+        std::string visible;
+        struct Worker {
+            ee::HaltSignal &halt;
+            std::string &visible;
+            bool popped;
+            void publish_tail() const {
+                std::string batch = popped ? "kick" : "";
+                if (!popped && !halt.pending()) batch += "kick";
+                visible += batch + "present";
+            }
+        } worker{halt, visible, popped};
+        const auto stop = [&](const char *why) {
+            if (visible != "kickpresent") visible += "early halt";
+            halt.request(why);
+        };
+        ee::finish_frame(8, 9, false, worker, stop);
+        if (!visible.empty() || halt.pending()) return 13;
+        ee::finish_frame(9, replay ? 0 : 9, replay, worker, stop);
+        if (visible != "kickpresent" || !halt.pending() ||
+            halt.reason() != (replay ? "the replay is over" : "frame limit reached")) return 14;
+    }
+    struct Inline {} direct;
+    ee::HaltSignal halt;
+    ee::finish_frame(9, 9, true, direct, [&](const char *why) { halt.request(why); });
+    return halt.reason() == "the replay is over" ? 0 : 15;
+}
+
 static int test_image() {
     std::array<std::uint8_t,160> elf{};
     std::array<std::uint8_t,64> ram{};
@@ -98,6 +131,7 @@ static int test_scripted_input() {
 }
 
 int main() {
+    if (const auto result=test_final_picture()) return result;
     if (const auto result=test_scripted_input()) return result;
     if (const auto result=test_events()) return result;
     return test_image();

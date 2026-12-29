@@ -12,6 +12,16 @@ int main() {
         if (!hp::parse_limit("0", fps) || fps != 0) return 3;
     }
 
+    // A monitor change must not drop a custom cap or a windowed restore size.
+    const auto sizes = hp::sizes_for_display({1920,1080}, {1400,850},
+        {{1920,1080},{0,0},{320,240},{999999,1080}});
+    if (sizes.front() != std::pair{320,240} || sizes.back() != std::pair{3840,2160} ||
+        std::count(sizes.begin(),sizes.end(),std::pair{1920,1080}) != 1 ||
+        std::count(sizes.begin(),sizes.end(),std::pair{1400,850}) != 1) return 20;
+    const auto choices = hp::rates_for_display(hp::presentation_rates, 75, 171);
+    for (const int rate : {0, 75, 171, 200, 360})
+        if (std::count(choices.begin(),choices.end(),rate) != 1 || choices.back() != 0) return 21;
+
     hp::Boundary gate;
     const hp::Clock::time_point start{};
     if (hp::render_wakeup(start, false, false, start, 250us) != start + 4ms ||

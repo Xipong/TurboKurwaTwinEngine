@@ -12,9 +12,8 @@ static bool run(std::initializer_list<const char *> args, bool window = true, bo
     return options.apply_timing(fs::current_path(), window, frames, capture);
 }
 
-static bool parse(host_runner::Launch &launch, std::initializer_list<const char *> args,
-                  bool window_available = true) {
-    return launch.parse(int(args.size()), args.begin(), 1, window_available,
+static bool parse(host_runner::Launch &launch, std::initializer_list<const char *> args) {
+    return launch.parse(int(args.size()), args.begin(), 1,
         [&](std::string_view flag, int &index) {
             if (flag != "--adapter" || index + 1 == int(args.size())) return false;
             launch.args.push_back(args.begin()[++index]);
@@ -75,9 +74,9 @@ int main() {
     const auto accepted = [](std::initializer_list<const char *> args) {
         ps2::MachineOptions settings;
         host_runner::Launch command(settings, "guest");
-        return parse(command, args, false);
+        return parse(command, args);
     };
-    if (accepted({"player", "--window"}) || accepted({"player", "--adapter"}) ||
+    if (!accepted({"player", "--window"}) || accepted({"player", "--adapter"}) ||
         accepted({"player", "--save-state", "4:"}) || accepted({"player", "--save-state", "bad:path"}) ||
         accepted({"player", "--frame-at", "1abc"}) || accepted({"player", "--frame-every", "-1"}) ||
         accepted({"player", "--rtc", "18446744073709551616"})) return 12;

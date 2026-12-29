@@ -1,9 +1,8 @@
-// Compile once in the device owner's dmac.cpp, after defining the bus
-// operations. This keeps address translation, device ownership, observers
-// and checkpoint layouts local while sharing all channel and chain logic.
-#pragma once
-
 #include "dmac.hpp"
+#include "ee/vu_memory.hpp"
+#include "hw_adapter.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "ipu/ipu.hpp"
 #include "ee/kernel.hpp"
 #include "vif.hpp"
@@ -16,6 +15,10 @@
 #include <vector>
 
 namespace ps2::dmac {
+
+namespace bus {
+#include "ee/dma_bus.inl"
+}
 
 namespace {
 
@@ -60,12 +63,12 @@ bool transfer_ram_spr(Channel &c, std::uint32_t address, std::uint32_t qwc) {
     const auto bytes = qwc * 16;
     const std::uint8_t *input = nullptr;
     if constexpr (ToSpr) input = bus::source(at, bytes);
-    else if (!bus::group_spr_writes(at, bytes)) return false;
+    else if (!ram_policy::group_spr_writes(at, bytes)) return false;
     auto offset = c.sadr & (kScratchpadSize - 1);
     for (auto left = bytes; left;) {
         const auto n = std::min(left, kScratchpadSize - offset);
         if constexpr (ToSpr) std::memcpy(g_spr + offset, input + (bytes - left), n);
-        else bus::write_ram(at, g_spr + offset, n, "dma:spr_to_ram");
+        else copy_to_ram(at, g_spr + offset, n, "dma:spr_to_ram");
         offset = (offset + n) & (kScratchpadSize - 1);
         at += n;
         left -= n;
@@ -93,7 +96,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (ch == 2) {
         // A disabled graphics path must reject the transfer before
         // dereferencing a potentially retired VU source address.
-        bus::send_gif(qwc, [=] { return payload(ch, address, qwc); });
+        hw::devices::send_gif(qwc, [=] { return payload(ch, address, qwc); });
         return;
     }
     const auto *data = payload(ch, address, qwc);
@@ -139,7 +142,8 @@ void finish(int ch) {
     static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace && ch <= 4) std::fprintf(stderr, "[dma] ch%d done chcr 0x%08X tadr 0x%08X madr 0x%08X\n", ch, c.chcr, c.tadr, c.madr);
     c.chcr &= ~0x100u;
-    bus::complete(ch);
+    if (ch == 1) hw::devices::vif1_idle();
+    hw::dmac_raise(ch);
     if (ch == 8 && g_mfifo_waiting && (g_ch[1].chcr & 0x100u) && !g_ch[1].paused) {
         g_mfifo_waiting = false;
         run_chain(1);
@@ -223,7 +227,9 @@ void run_normal(int ch) {
     } else if ((c.chcr & 1u) || ch == 2 || ch == 0 || ch == 9) {
         deliver(ch, c.madr, c.qwc);
     } else if (ch == 1) {
-        bus::read_image(c.madr, c.qwc);
+        hw::devices::read_dma_image([&](auto read, auto publish) {
+            bus::read_image(c.madr, c.qwc, read, publish);
+        });
     } else {
         std::fprintf(stderr, "[dma] channel %d reads from a device (not emulated)\n", ch);
     }
@@ -458,8 +464,8 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
     while (done < count) {
         if (!(c.chcr & 0x100u) || !c.qwc) break;
         const std::size_t n = std::min<std::size_t>(count - done, c.qwc);
-        if (bus::group_ipu_writes() && static_cast<std::uint64_t>(c.madr) + n * 16 <= kRamSize) {
-            bus::write_ram(c.madr & (kRamSize - 16), qwords + done * 16, n * 16, "dma:ipu_push");
+        if (ram_policy::group_ipu_writes() && static_cast<std::uint64_t>(c.madr) + n * 16 <= kRamSize) {
+            copy_to_ram(c.madr & (kRamSize - 16), qwords + done * 16, n * 16, "dma:ipu_push");
             c.madr += static_cast<std::uint32_t>(n * 16);
             c.qwc -= static_cast<std::uint32_t>(n);
             done += n;
@@ -564,5 +570,19 @@ std::uint32_t register_access(std::uint32_t a, std::uint32_t v = 0) {
 
 std::uint32_t read(std::uint32_t a) { return register_access<false>(a); }
 void write(std::uint32_t a, std::uint32_t v) { register_access<true>(a, v); }
+
+void state(ps2::state::Stream &s) {
+    s.tag("dmac");
+    s.pod(g_ch);
+    s.fields(g_ctrl, g_pcr, g_sqwc, g_rbsr, g_rbor, g_stadr, g_enable);
+    if constexpr (hw::devices::saves_dma_waits) {
+        s.fields(g_start_pending, g_mfifo_waiting);
+    } else if (s.loading()) {
+        // With no explicit wait fields, derive the stall from the restored ring.
+        g_start_pending = 0;
+        const Channel &v = g_ch[1];
+        g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);
+    }
+}
 
 }

@@ -1,5 +1,9 @@
 #pragma once
 
+#include <array>
+#include <bitset>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -7,10 +11,57 @@ namespace keymap {
 
 struct Config;
 
-struct ActionInfo {
-    const char *name;     // the word in keys.ini
-    const char *comment;  // the line in keys.ini
+// The physical controls have stable indices in the host action stream.
+// Adapters may append their own actions after Help.
+enum Action {
+    DpadUp, DpadDown, DpadLeft, DpadRight,
+    LeftUp, LeftDown, LeftLeft, LeftRight,      // left stick, pushed all the way
+    RightUp, RightDown, RightLeft, RightRight,  // right stick, pushed all the way
+    Cross, Circle, Square, Triangle,
+    L1, R1, L2, R2, L3, R3,
+    Start, Select,
+    Help,
 };
+
+constexpr auto action_names(auto... extra) {
+    return std::array{"dpad_up", "dpad_down", "dpad_left", "dpad_right",
+                      "left_up", "left_down", "left_left", "left_right",
+                      "right_up", "right_down", "right_left", "right_right",
+                      "cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2",
+                      "l3", "r3", "start", "select", "help", extra...};
+}
+
+template<std::size_t Actions>
+struct Bindings {
+    std::vector<int> inputs[Actions];
+    int look = -1; // No explicit picture setting in keys.ini.
+    bool operator==(const Bindings &) const = default;
+
+    template<std::size_t Inputs>
+    std::bitset<Actions> resolve(const std::bitset<Inputs> &state) const {
+        std::bitset<Actions> down;
+        if (state.none()) return down;
+        for (std::size_t action = 0; action < Actions; ++action) {
+            for (int input : inputs[action]) {
+                if (input > 0 && std::size_t(input) < Inputs && state.test(input)) {
+                    down.set(action);
+                    break;
+                }
+            }
+        }
+        return down;
+    }
+};
+
+// The two sticks use axes. Only these 16 actions reach the digital wire.
+inline std::uint16_t pad_buttons(const auto &down) {
+    constexpr Action order[] = {Select, L3, R3, Start, DpadUp, DpadRight, DpadDown, DpadLeft,
+                                L2, R2, L1, R1, Triangle, Circle, Cross, Square};
+    std::uint16_t mask = 0;
+    for (unsigned bit = 0; bit < std::size(order); ++bit)
+        if (down.test(order[bit])) mask |= 1u << bit;
+    return mask;
+}
 
 // An input is a number: a keyboard scancode (SDL's, below 512: the key by its place on the keyboard), or one of these.
 constexpr int kMouseLeft = 1000, kMouseMiddle = 1001, kMouseRight = 1002, kMouseX1 = 1003, kMouseX2 = 1004;

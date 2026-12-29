@@ -55,7 +55,7 @@ class ReplayQueue {
         failure_={operation,error ? error : std::error_code(EIO,std::generic_category())};
         failed_.store(true,std::memory_order_release);
     }
-    void process(Job &job) noexcept {
+    void write(Job &job) noexcept {
         if(!failed())try {
             writer_.write(file_,job.sample,job.text,job.flush);
         } catch(const ReplayFailure &error) {
@@ -65,6 +65,9 @@ class ReplayQueue {
         } catch(...) {
             fail("process",std::make_error_code(std::errc::io_error));
         }
+    }
+    void process(Job &job) noexcept {
+        write(job);
         pending_bytes_.fetch_sub(job.charge,std::memory_order_relaxed);
         pending_jobs_.fetch_sub(1,std::memory_order_relaxed);
         if(job.receipt) {
@@ -73,7 +76,18 @@ class ReplayQueue {
         }
     }
     void work() noexcept {
-        inbox_.consume([this](Job &job) {process(job);});
+        bool dirty = false;
+        inbox_.consume([&](Job &job) {
+            dirty = !job.flush;
+            process(job);
+        });
+        // fclose only drains stdio. A final short batch can still live in
+        // the journal. Publish its ready prefix without waiting for the GPU.
+        if (dirty && !failed()) {
+            Job tail;
+            tail.flush = ReplayDrain::available;
+            write(tail);
+        }
         if(std::fclose(file_))fail("close",std::error_code(errno ? errno : EIO,std::generic_category()));
         file_=nullptr;
     }

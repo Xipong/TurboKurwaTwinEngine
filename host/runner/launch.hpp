@@ -38,7 +38,7 @@ struct Launch {
     host_options::Options options;
 
     template<class ReadExtra>
-    bool parse(int argc, const char *const *argv, int first_option, bool window_available, ReadExtra extra) {
+    bool parse(int argc, const char *const *argv, int first_option, ReadExtra extra) {
         using host_options::read_decimal;
         for (int i = 0; i < argc; ++i) {
             const std::string a = argv[i];
@@ -108,7 +108,7 @@ struct Launch {
             std::unique(machine.frame_capture_frames.begin(), machine.frame_capture_frames.end()),
             machine.frame_capture_frames.end());
 
-        return !window || window_available;
+        return true;
     }
 
     bool capturing(bool extra_capture) const {

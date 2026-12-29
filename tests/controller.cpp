@@ -1,4 +1,5 @@
 #include "controller_button_state.hpp"
+#include "input/key_layout.hpp"
 
 int main() {
     host_input::ControllerButtons pad;
@@ -35,5 +36,21 @@ int main() {
     if (!gate.deliver(true, center(hold, 159))) return 13;
     if (gate.deliver(false, center(0, 128)) || !gate.blocked()) return 14;
     if (gate.deliver(true, center(0, 159)) || gate.blocked()) return 15;
+    // A physical key may have several assignments, including a host action.
+    // The guest sees only the corresponding digital buttons.
+    keymap::Bindings<keymap::Help + 1> keys;
+    keys.inputs[keymap::Cross] = {-1, 0, 3, 99};
+    keys.inputs[keymap::L3] = {3};
+    keys.inputs[keymap::Help] = {3};
+    keys.inputs[keymap::LeftLeft] = {5};
+    std::bitset<8> state;
+    state.set(3).set(5);
+    const auto down = keys.resolve(state);
+    if (down.count() != 4 || !down.test(keymap::Help) || !down.test(keymap::LeftLeft)) return 16;
+    if (keymap::pad_buttons(down) != ((1u << 14) | (1u << 1))) return 17;
+    state.reset(3);
+    if (keymap::pad_buttons(keys.resolve(state))) return 18;
+    state.reset();
+    if (keys.resolve(state).any()) return 19;
     return 0;
 }

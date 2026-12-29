@@ -41,7 +41,6 @@ static bool check_final_frame(host_window::FinalOwner owner, const char *expecte
 
 int main() {
     using host_window::FinalOwner;
-    if (!check_final_frame(FinalOwner::synchronous, "R")) return 14;
     if (!check_final_frame(FinalOwner::window, "SDR")) return 15;
     if (!check_final_frame(FinalOwner::graphics, "[DR]S")) return 16;
     // Both surface formats can be compacted in place without retaining alpha.
@@ -53,6 +52,8 @@ int main() {
     const auto dir = fs::absolute(fs::temp_directory_path()) / ("snapshot-" + std::to_string(id));
     if (!fs::create_directory(dir)) return 2;
     const auto path = dir / u8"frame-\u03b1.ppm";
+    std::vector<std::uint32_t> one{0};
+    if (ps2::write_frame_dump((dir / "missing").string(), 7, one, 1, 1)) return 17;
     const auto small = dir / "frame_00007.ppm";
     const auto large = dir / "frame_18446744073709551615.ppm";
     struct Cleanup {

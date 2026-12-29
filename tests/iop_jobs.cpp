@@ -60,5 +60,42 @@ int main() {
             return 6;
         } catch (const std::runtime_error &) {}
     }
+    // A tagged bind and an ordinary reply share a saved ordinal but dispatch
+    // to different handlers. A standalone bind persists its original deadline.
+    constexpr JobKind tagged[] = {kJobNone, kJobSifReply};
+    constexpr JobKind separate[] = {kJobNone, kJobSifBindRetry};
+    handlers[kJobSifBindRetry] = handlers[kJobSifReply] = complete;
+    for (bool flat : {false, true}) {
+        const std::span<const JobKind> ids = flat ? tagged : separate;
+        ScheduledJobs pending;
+        pending.push({77, 3, {kJobSifBindRetry, 0x1234, 0x5678}});
+        if (flat) pending.push({77, 4, {kJobSifReply}});
+        Writer checkpoint;
+        pending.state(checkpoint, ids, flat, handlers);
+
+        Writer wire;
+        if (!flat) wire.count(0); // hardware queue
+        wire.count(flat ? 2 : 1);
+        std::uint64_t at = 77, seq = 3;
+        Job bind = flat ? Job{1, 1, 0x1234, 0x5678} : Job{1, 0x1234, 0x5678};
+        wire.fields(at, seq, bind);
+        if (flat) {
+            Job reply{1};
+            ++seq;
+            wire.fields(at, seq, reply);
+        }
+        if (checkpoint.out != wire.out) return 7;
+        Reader reader(wire.out.data(), wire.out.size());
+        ScheduledJobs restored;
+        restored.state(reader, ids, flat, handlers);
+        reader.require_end();
+        Writer resaved;
+        restored.state(resaved, ids, flat, handlers);
+        if (resaved.out != wire.out || !restored.next()) return 8;
+        const auto retry = restored.pop().job;
+        if (retry.kind != kJobSifBindRetry || retry.a != 0x1234 || retry.b != 0x5678 || retry.c != flat) return 9;
+        if (flat && (!restored.next() || restored.pop().job.kind != kJobSifReply)) return 10;
+        if (restored.next()) return 11;
+    }
     return 0;
 }

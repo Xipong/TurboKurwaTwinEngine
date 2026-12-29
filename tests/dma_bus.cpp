@@ -1,5 +1,6 @@
 #include "ps2/watched_ram.hpp"
 #include "ps2/ee_memory.hpp"
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 
@@ -20,9 +21,6 @@ namespace vu { void code_changed() { ++invalidations; } }
 namespace dmac::bus {
 std::uint8_t *vu1_window(std::uint32_t, bool) { throw std::logic_error("unmapped VU1"); }
 #include "ee/dma_bus.inl"
-void write_ram(std::uint32_t at, const std::uint8_t *bytes, std::size_t n, const char *via) {
-    copy_to_ram(at, bytes, n, via);
-}
 }
 }
 
@@ -40,4 +38,32 @@ int main() {
     if (spans != 1 || source(16)[0] != 8) return 3;
     ram_detail::mirror_store(24, std::uint32_t{17});
     if (stores != 1 || g_ram[24] != 17) return 4;
+
+    // A graphics FIFO read into scratchpad or VU must never publish a
+    // watch on whichever RAM offset shares its low address bits.
+    const auto read = [](std::uint8_t *out, std::uint32_t qwc) { std::memset(out, 8, qwc * 16); };
+    for (auto *dest : {g_spr, g_vu0_code, g_vu0_mem}) std::memset(dest + 16, 0, q.size());
+    for (auto address : {0x80000010u, 0x11000010u, 0x11004010u}) {
+        read_image(address, 1, read, watch_span);
+        if (std::memcmp(source(address), q.data(), q.size())) return 5;
+    }
+    if (spans != 1 || invalidations != 2 || g_ram[24] != 17) return 6;
+    read_image(16, 1, read, watch_span);
+    if (spans != 2 || g_ram[24] != 8) return 7;
+    // Split a transfer at the end of each physical mapping.
+    read_image(0x80000000u + kScratchpadSize - 16, 2, read, watch_span);
+    if (spans != 2 || g_spr[kScratchpadSize - 1] != 8 || g_spr[0] != 8) return 8;
+    unsigned split{};
+    read_image(kRamSize - 16, 2, read, [&](std::uint32_t at, std::uint32_t n, const char *) {
+        if (n != 16 || at != (split ? 0u : kRamSize - 16) || g_ram[at] != 8)
+            throw std::logic_error("wrong DMA wrap");
+        ++split;
+    });
+    if (split != 2) return 9;
+    unsigned batches{};
+    read_image(kRamSize + 64, 4, read, [&](std::uint32_t at, std::uint32_t n, const char *) {
+        if (at != 64 || n != 64 || g_ram[127] != 8) throw std::logic_error("wrong DMA mirror");
+        ++batches;
+    });
+    if (batches != 1) return 10;
 }

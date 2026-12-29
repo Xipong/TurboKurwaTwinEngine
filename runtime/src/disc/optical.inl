@@ -1,5 +1,6 @@
 #include "ps2/optical_disc.hpp"
 #include "disc/volumes.hpp"
+#include "disc/boot_config.hpp"
 #include "disc/transfer.hpp"
 #include "ps2/os.hpp"
 #include <memory>
@@ -165,6 +166,7 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
     return true;
 }
 
+bool is_native_data() { return g_native_data; }
 bool is_open() { return static_cast<bool>(g_reader); }
 
 namespace {
@@ -289,11 +291,6 @@ bool read_exact_file(const std::string &path, std::size_t limit, std::vector<std
     return true;
 }
 
-std::string_view trim_boot_value(std::string_view text) {
-    const auto begin = text.find_first_not_of(" \t\r\n");
-    return begin == std::string_view::npos ? std::string_view{} : text.substr(begin, text.find_last_not_of(" \t\r\n") - begin + 1);
-}
-
 }
 
 bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out) {
@@ -311,34 +308,25 @@ bool read_boot_program(std::string &program, std::string &why) {
     // These are host allocation limits for untrusted file metadata, not PS2 hardware limits.
     std::vector<std::uint8_t> cnf;
     if (!read_exact_file("SYSTEM.CNF", 64u << 10, cnf, why)) return false;
-    std::string_view text(reinterpret_cast<const char *>(cnf.data()), cnf.size());
-    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
-    text = text.substr(0, text.find('\0'));  // tolerate a padded configuration file
-    while (!text.empty()) {
-        const auto end = text.find('\n');
-        const auto line = text.substr(0, end);
-        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
-        const auto equal = line.find('=');
-        if (equal == std::string_view::npos || upper(std::string(trim_boot_value(line.substr(0, equal)))) != "BOOT2") continue;
-        const auto value = trim_boot_value(line.substr(equal + 1));
-        const auto colon = value.find(':');
-        if (value.empty() || (colon != std::string_view::npos && upper(std::string(value.substr(0, colon))) != "CDROM0")) {
-            why = "SYSTEM.CNF: BOOT2 must name a file on cdrom0";
-            return false;
-        }
-        const std::string path(value);
-        const auto member = find(path);
-        if (!member || member->directory) {
-            why = path + ": BOOT2 file is absent";
-            return false;
-        }
-        program = path;
-        if (colon == std::string_view::npos)
-            program = std::string("cdrom0:") + ((path.front() == '\\' || path.front() == '/') ? "" : "\\") + path;
-        return true;
+    const auto value = config::boot2({reinterpret_cast<const char *>(cnf.data()), cnf.size()});
+    if (!value) {
+        why = "SYSTEM.CNF does not name a BOOT2 program";
+        return false;
     }
-    why = "SYSTEM.CNF does not name a BOOT2 program";
-    return false;
+    if (!config::disc_program(*value)) {
+        why = "SYSTEM.CNF: BOOT2 must name a file on cdrom0";
+        return false;
+    }
+    const std::string path(*value);
+    const auto member = find(path);
+    if (!member || member->directory) {
+        why = path + ": BOOT2 file is absent";
+        return false;
+    }
+    program = path;
+    if (path.find(':') == std::string::npos)
+        program = std::string("cdrom0:") + ((path.front() == '\\' || path.front() == '/') ? "" : "\\") + path;
+    return true;
 }
 
 bool read_boot_elf(std::string &program, std::vector<std::uint8_t> &elf, std::string &why) {

@@ -42,4 +42,25 @@ int main() {
     vsync = {0x100, 0};
     signal();
     if (!valid || writes != 3 || reads != 1 || vsync.flag) return 6;
+
+    // A guest call must consume cycles, return on the same stack and
+    // leave the interrupt status intact. Restore all caller registers.
+    ps2::Cpu cpu{};
+    cpu.budget = 100;
+    cpu.r[29].w[0] = 4096;
+    cpu.cop0[12] = 1;
+    cpu.vu0.tpc = 8;
+    const GuestFrame frame(cpu);
+    cpu.pc = 4;
+    if (frame.returned(4, 10)) return 7;
+    cpu.budget = 90;
+    if (!frame.returned(4, 10) || frame.returned(4, 9) || frame.returned(8, 10)) return 8;
+    cpu.cop0[12] = 0;
+    if (frame.returned(4, 10)) return 9;
+    cpu.cop0[12] = 1;
+    cpu.r[29].w[0] -= 16;
+    if (frame.returned(4, 10)) return 10;
+    cpu.vu0.tpc = 0;
+    frame.resume(12);
+    if (cpu.pc != 12 || cpu.budget != 90 || cpu.r[29].w[0] != 4096 || cpu.vu0.tpc != 8) return 11;
 }

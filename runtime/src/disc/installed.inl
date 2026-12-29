@@ -1,6 +1,7 @@
 // The adapter supplies the admitted layout and read telemetry. All handles
 // retain their original file. Only the emulation owner publishes a new mount.
 #include "ps2/installed_disc.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "disc/transfer.hpp"
 
 namespace ps2::disc {
@@ -99,6 +100,82 @@ std::optional<Entry> find(const std::string &raw) {
     auto file = g_native_layout ? g_native_layout->find(raw) : std::nullopt;
     if (file && file->component) file->mount = g_mount;
     return file;
+}
+
+void report_archive_stats() {
+    if (g_native_layout) g_native_layout->report_archive_stats();
+}
+
+namespace {
+std::optional<Entry> installed_movie(const std::string &name) {
+    const auto file = find(name);
+    return file && file->movie ? file : std::nullopt;
+}
+
+}
+
+NativeFile open_native_movie(const std::string &name) {
+    return hold_file(installed_movie(name));
+}
+
+std::optional<std::uint32_t> native_movie_sector(const std::string &name) {
+    const auto file = installed_movie(name);
+    if (file) return file->sector;
+    return {};
+}
+
+namespace {
+
+NativeFile stream_member(const InstalledLayout &layout, std::uint64_t mount, std::uint32_t member) {
+    auto source = layout.open_stream_member(member);
+    if (source.read) source.mount = mount;
+    return source;
+}
+
+} // namespace
+
+NativeFile open_native_stream_member(std::uint32_t member) {
+    if (!g_native_layout) return {};
+    return stream_member(*g_native_layout, g_mount, member);
+}
+
+StreamBank prepare_stream_bank() {
+    if (!g_native_layout) return {};
+    return [layout = g_native_layout, mount = g_mount](std::uint32_t member) {
+        return stream_member(*layout, mount, member);
+    };
+}
+
+std::optional<ArchiveMember> archive_member(std::string_view name) {
+    if (!g_native_layout) return {};
+    const auto member = g_native_layout->archive_member(name);
+    if (!member) return {};
+    return ArchiveMember{member->ordinal, member->bytes};
+}
+
+ArchiveRead prepare_archive_read(ArchiveMember member) {
+    if (!g_native_layout || !member.bytes) return {};
+    return {g_mount, [layout = g_native_layout, member] {
+        const hitch_history::Scope read("archive-resource", "native-io", 0, member.ordinal, member.bytes,
+                                      std::chrono::milliseconds(1));
+        return layout->archive_resource({member.ordinal, member.bytes});
+    }};
+}
+
+std::function<void()> prepare_archive_warm(ArchiveMember member) {
+    if (!g_native_layout) return {};
+    return g_native_layout->prepare_archive_warm({member.ordinal, member.bytes});
+}
+
+static AssetBytes read_named(const InstalledLayout &layout, std::string_view name, std::size_t limit) {
+    ReadScope trace("rpk-named", 0, 0, name);
+    const auto bytes = layout.named_resource(name, limit);
+    trace.bytes_read(bytes ? bytes->size() : 0);
+    return bytes;
+}
+
+AssetBytes named_resource(std::string_view name, std::size_t limit) {
+    return g_native_layout ? read_named(*g_native_layout, name, limit) : AssetBytes{};
 }
 
 } // namespace ps2::disc

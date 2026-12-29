@@ -167,7 +167,6 @@ struct PresentationOptions {
     bool defer_log{};
     FrameLog::Counter interpreted{};
     int history_ticks{};
-    void (*present_inline)(){};
     void (*enter_render)(){};
     void (*before_poll)(){};
     void (*wait_for_render)(std::uint32_t, bool, bool){};

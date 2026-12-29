@@ -1,6 +1,21 @@
-// The EE memory owner supplies physical RAM publication and the VU1 mapping.
-// Keep the slow-access sequence increment in one place per guest operation.
+#include "ee/hw.hpp"
+#include "ipu/ipu.hpp"
+#include "ee/vu_memory.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/system.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "ps2/ram_publication.inl"
+
 namespace ps2 {
+
+alignas(64) std::uint8_t g_ram[kRamSize + 64];
+alignas(64) std::uint8_t g_spr[kScratchpadSize];
+alignas(64) std::uint8_t g_vu0_code[4096];
+alignas(64) std::uint8_t g_vu0_mem[4096];
 
 namespace {
 
@@ -17,7 +32,16 @@ std::uint8_t *vu_memory(std::uint32_t p) {
     case 0x0: return g_vu0_code + (p & 0xFFFu);
     case 0x4: return g_vu0_mem + (p & 0xFFFu);
     case 0x8: case 0x9: case 0xA: case 0xB:
-    case 0xC: case 0xD: case 0xE: case 0xF: return vu1_memory(p);
+    case 0xC: case 0xD: case 0xE: case 0xF: {
+        if constexpr (vu::kUnitCount > 1) {
+            static const bool trace = std::getenv("PS2_TRACE_VU_ACCESS") != nullptr;
+            static int shown = 0;
+            if (trace && shown++ < 40)
+                std::fprintf(stderr, "[vu1-ee] the EE touches VU1 memory at 0x%08X (pc 0x%08X, frame %llu)\n",
+                             p, g_cpu.pc, static_cast<unsigned long long>(frame_count()));
+        }
+        return vu1_memory(p);
+    }
     default: return nullptr;
     }
 }

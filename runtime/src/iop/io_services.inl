@@ -1,8 +1,14 @@
-// The media adapter defines File before including this implementation.
+// A media adapter resolves a disc file and supplies the console's ROM
+// territory. Cursor, ROM bytes and transfer publication share one path.
+#include "disc/transfer.hpp"
+#include "iop/file_cursor.hpp"
 #include "iop/kernel.hpp"
 #include "iop/read_publication.hpp"
 #include "ps2/state.hpp"
+#include <cctype>
 #include <cstdio>
+#include <cstring>
+#include <utility>
 #include <map>
 
 namespace ps2::iop::io {
@@ -12,6 +18,27 @@ namespace {
 constexpr int kNoEntry = -2;
 constexpr int kBadFd = -9;
 constexpr int kTooMany = -24;
+
+struct File : FileCursor {
+    DiscFile source;
+    std::uint32_t size = 0;
+    bool in_memory = false;
+    decltype(rom_version('J')) version{};
+
+    bool bind(const std::string &path) {
+        in_memory = path == romver_name;
+        if (!in_memory) return source.bind(path, size);
+        version = rom_version(rom_region());
+        size = static_cast<std::uint32_t>(version.size());
+        return true;
+    }
+
+    void read(void *out, std::uint32_t bytes) const {
+        if (!out) throw std::runtime_error("missing IOP file destination");
+        if (in_memory) std::memcpy(out, version.data() + position, bytes);
+        else source.read(position, out, bytes);
+    }
+};
 
 std::map<int, File> g_files;
 
@@ -67,7 +94,7 @@ int read_extent(int fd, std::uint32_t requested, Read read) {
     const auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     auto &file = it->second;
-    return file.read_extent(file.length(), requested, [&](std::uint32_t n) { read(file, n); });
+    return file.read_extent(file.size, requested, [&](std::uint32_t n) { read(file, n); });
 }
 }
 
@@ -79,7 +106,7 @@ int read(int fd, std::uint8_t *out, std::uint32_t size) {
 
 int read_to(int fd, std::uint32_t size, const disc::ByteSink &sink) {
     return read_extent(fd, size, [&](const File &file, std::uint32_t n) {
-        file.read_to(sink, n);
+        disc::detail::stage(n, sink, [&](void *out) { file.read(out, n); });
     });
 }
 
@@ -98,7 +125,7 @@ std::int64_t seek(int fd, std::int64_t offset, int whence) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     File &f = it->second;
-    return f.seek(f.length(), offset, whence);
+    return f.seek(f.size, offset, whence);
 }
 
 bool stat(const std::string &path, std::uint32_t &mode, std::uint32_t &size) {

@@ -1,4 +1,4 @@
-// Include once from the adapter that defines keymap::Config, Action and kInfo.
+// Include once from the adapter that defines keymap::Config, kActionNames and action_comment.
 // Both parsing and edits resolve names through the same action_number().
 #include <SDL.h>
 #include <algorithm>
@@ -12,7 +12,7 @@
 namespace keymap {
 namespace {
 
-int action_number(const std::string &name);
+static_assert(kActionNames.size() == ActionCount);
 
 constexpr int kScancodes = SDL_NUM_SCANCODES;
 
@@ -30,11 +30,11 @@ std::string trim(std::string_view s) {
     return std::string(s.substr(a, b - a));
 }
 
-int canonical_action(const std::string &name) {
+int action_number(const std::string &name) {
     auto key = trim(name);
     for (char &ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     for (int action = 0; action < ActionCount; ++action)
-        if (key == kInfo[action].name) return action;
+        if (key == kActionNames[action]) return action;
     return -1;
 }
 
@@ -89,7 +89,7 @@ bool lookup(const std::string &text, int &input) {
 
 }  // namespace
 
-const char *action_name(int action) { return kInfo[action].name; }
+const char *action_name(int action) { return kActionNames[action]; }
 
 const char *look_name(int look) {
     static const char *const names[kLookCount] = {"Crisp", "Crisp + smooth edges", "Soft", "Soft + smooth edges", "Sharp", "Sharp + smooth edges"};
@@ -183,17 +183,37 @@ std::string file_name(int input) {
 }
 
 std::string action_line(int action, const std::string &keys) {
-    const std::string name = kInfo[action].name;
+    const std::string name = kActionNames[action];
     return name + std::string(12 - std::min<std::size_t>(11, name.size()), ' ') + "= " + keys;
 }
 
-std::string default_lines(const Config &config) {
-    std::string text;
+std::string default_layout(const Config &config, const char *title, const char *reserved,
+                           const std::string &options = {}) {
+    std::string text = std::string("# ") + title + " keyboard and mouse controls.\n"
+        "# Edit a binding, save, then return focus to the game. Delete this file to restore defaults on restart.\n"
+        "# Use comma-separated SDL key names or 'none'. Names refer to physical key positions.\n"
+        "# Mouse inputs include Left Mouse, Right Mouse, Middle Mouse, Mouse X1, Mouse X2, Wheel Up and Wheel Down.\n"
+        "# " + reserved + " are reserved. Invalid entries are logged.\n\n";
     for (int action = 0; action < ActionCount; ++action) {
-        if (kInfo[action].comment[0])
-            text += std::string(action ? "\n" : "") + "# " + kInfo[action].comment + "\n";
+        if (const char *comment = action_comment(action))
+            text += std::string(action ? "\n" : "") + "# " + comment + "\n";
         text += action_line(action, list(config, action)) + "\n";
     }
+    text += options;
+    text += "\n# F2 cycles crisp, soft and sharp, with or without smooth edges.\n"
+            "look = " + std::string(look_word(kDefaultLook)) + "\n";
+    return text;
+}
+
+std::string common_card_lines(const Config &c, const char *shortcuts) {
+    std::string text = "Start (pause, press start):  " + list(c, Start) + "\nSelect:  " + list(c, Select) +
+        "\nD-pad (menus):  " + list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight) +
+        "\nL3, R3 (sticks pressed in):  " + list(c, L3) + ", " + list(c, R3) + "\n";
+    text += shortcuts;
+    text += "F2 picture look, now: " + std::string(look_name(c.look < 0 ? kDefaultLook : c.look)) +
+            " (sharp + smooth edges, sharp, crisp, crisp + smooth edges, soft, soft + smooth edges)\n"
+            "On some laptops the F keys need the Fn key held down.\n";
+    if (!c.inputs[Help].empty()) text += "This card at once: " + list(c, Help) + "\n";
     return text;
 }
 
@@ -272,7 +292,7 @@ std::array<bool, ActionCount> parse_bindings(const std::string &text, Config &co
             }
         }
         if (inputs.empty() && !none) {
-            problems.push_back("line " + std::to_string(number) + ": nothing usable for " + kInfo[action].name + ", the default stays");
+            problems.push_back("line " + std::to_string(number) + ": nothing usable for " + kActionNames[action] + ", the default stays");
             continue;
         }
         config.inputs[action] = std::move(inputs);

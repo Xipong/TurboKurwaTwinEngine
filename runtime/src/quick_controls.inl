@@ -8,6 +8,10 @@ ReportFrames g_report_frames;
 
 std::int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 
+bool read_report_picture(const ReportPicture &picture, auto &pixels, auto &w, auto &h) {
+    return graphics::display(picture, pixels, w, h);
+}
+
 #include "quick_capture.inl"
 
 // ---- messages for the player ----

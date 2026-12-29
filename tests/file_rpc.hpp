@@ -17,10 +17,11 @@ static_assert(kArgs + 276 <= kRecv);
 
 // A call from the EE to the endpoint `endpoint`, as the EE kernel sends it: the arguments' address (sceSifSetDma to the RPC receive
 // address), then the call packet to the command buffer.
-inline void ee_call(std::uint32_t endpoint, std::uint32_t method, std::uint32_t send_size, std::uint32_t recv_size) {
+inline void ee_call(std::uint32_t endpoint, std::uint32_t method, std::uint32_t send_size,
+                    std::uint32_t recv_size, std::uint32_t args = kArgs) {
     std::uint32_t packet[14] = {56, 0, 0x8000000Au, 0, 0, 0, 0, 0, method, send_size, kRecv, recv_size, 0, endpoint};
     std::memcpy(ps2::g_ram + kPacket, packet, sizeof packet);
-    const std::uint32_t list[8] = {kArgs, 0xDEADBEF0u, send_size, 0, kPacket, 0x0001E000u, sizeof packet, 0};
+    const std::uint32_t list[8] = {args, 0xDEADBEF0u, send_size, 0, kPacket, 0x0001E000u, sizeof packet, 0};
     std::memcpy(ps2::g_ram + kList, list, sizeof list);
     ps2::sif::set_dma(kList, 2);
 }

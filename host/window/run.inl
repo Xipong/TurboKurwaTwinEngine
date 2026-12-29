@@ -22,32 +22,25 @@ int run_window(const std::function<int()> &emulate, const std::function<int()> &
         if (const int error = finish_startup()) return fail_startup(error);
     }
     std::fprintf(stderr, "[window] presenting through the native Vulkan renderer\n");
-    const auto direct = options.present_inline;
-    ps2::g_options.on_vblank = [direct] {
-        if (direct) poll();
+    ps2::g_options.on_vblank = [] {
         WindowFrame frame;
-        if (direct) frame.post(direct);
-        else WindowDisplay::post(frame);
+        WindowDisplay::post(frame);
         frame.report();
     };
 
     WindowPasses passes;
-    if (!direct) display.start(!snapshot.empty());
+    display.start(!snapshot.empty());
     report_presentation_settings(g_window, display.limit(), options.history_ticks);
 
-    int result = 0;
-    if (direct) {
-        result = emulate();
-    } else {
-        start_graphics_owner(options.enter_render, [&](std::uint32_t ticket) { passes.render(ticket, display, options); });
-        result = run_sdl_loop(emulate, !snapshot.empty(), WindowDisplay::publish_tail,
+    start_graphics_owner(options.enter_render, [&](std::uint32_t ticket) { passes.render(ticket, display, options); });
+    int result = run_sdl_loop(emulate, !snapshot.empty(), WindowDisplay::publish_tail,
                               [&] { return passes.service_input(options); });
-    }
 
-    finish_display(direct ? FinalOwner::synchronous : WindowDisplay::final_owner, g_graphics,
+    finish_display(WindowDisplay::final_owner, g_graphics,
                    [&] { display.drain(); },
                    [&] { return write_native_snapshot(snapshot, WindowDisplay::read_frame, WindowDisplay::snapshot_source); },
                    result);
+    if (ps2::frame_dump_failed() && !result) result = 1;
     if (options.stop_output) options.stop_output();
     const bool saved = finish_save_files(g_window, display.save_text());
     if (!saved) result = 2;
@@ -59,10 +52,6 @@ int run_window(const std::function<int()> &emulate, const std::function<int()> &
     passes.report();
     display.report();
 
-    if (direct && saved) {
-        g_frame_log.finish();
-        return result;
-    }
     // Threaded players bypass atexit. A discarded save must not be retried
     // there, and a timed-out writer may still refer to process-owned state.
     if (ps2::g_options.on_exit) ps2::g_options.on_exit();

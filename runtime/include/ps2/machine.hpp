@@ -97,7 +97,9 @@ std::uint64_t frame_count();
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
 void init_graphics();
-bool frame_capture_requested(std::uint64_t frame);
+bool frame_dump_failed() noexcept;
+// Install the FIFO consumer role and graphics crash attribution on its owner.
+void enter_render_thread();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
 enum class Rendered { idle, presented, busy, waiting, waiting_gpu };

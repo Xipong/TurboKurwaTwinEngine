@@ -4,6 +4,7 @@
 #include "ps2/system.hpp"
 #include "virtual_pad.hpp"
 #include "window/controls.hpp"
+#include "window/desktop_buttons.hpp"
 
 #include <SDL.h>
 
@@ -144,6 +145,37 @@ struct Expect {
 };
 
 
+void check_wheel_motion() {
+    desktop_input::WheelMotion wheel;
+    SDL_MouseWheelEvent input{};
+    input.y = 1;
+    input.preciseY = 0.25f;
+    check(!wheel.steps(input) && !wheel.steps(input) && !wheel.steps(input) && wheel.steps(input) == 1,
+          "four quarter-detents produce one step even with a rounded SDL direction");
+    input.preciseY = 0.5f;
+    const auto first = wheel.steps(input, 1);
+    const auto second = wheel.steps(input, 2);
+    ++input.which;
+    const auto third = wheel.steps(input, 2);
+    input.direction = SDL_MOUSEWHEEL_FLIPPED;
+    check(!first && !second && !third && !wheel.steps(input, 2) && wheel.steps(input, 2) == -1,
+          "wheel fractions stay with their owner, device and direction");
+}
+
+void check_binding_file() {
+    const std::string unknown = "jump=J\r\nx=A\r\npause=P\r\nkeycard=K\r\n";
+    const auto edited = keymap::with_inputs("cross=F\r\n" + unknown, keymap::Cross, {SDL_SCANCODE_U});
+    auto config = keymap::defaults();
+    std::vector<std::string> problems;
+    keymap::parse(edited + "l3=X\r\nstart=Pause\r\nhelp=H\r\n", config, problems);
+    check(edited.ends_with(unknown) && problems.size() == 4 &&
+          config.inputs[keymap::Cross] == std::vector<int>{SDL_SCANCODE_U} &&
+          config.inputs[keymap::Help] == std::vector<int>{SDL_SCANCODE_H} &&
+          config.inputs[keymap::L3] == std::vector<int>{SDL_SCANCODE_X} &&
+          config.inputs[keymap::Start] == std::vector<int>{SDL_SCANCODE_PAUSE},
+          "ignore unknown action names while retaining X and Pause as physical keys");
+}
+
 bool initialize_pads(bool with_video) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     SDL_SetMainReady();
@@ -161,6 +193,8 @@ bool initialize_pads(bool with_video) {
     }
     SDL_version v;
     SDL_GetVersion(&v);
+    check_binding_file();
+    check_wheel_motion();
     std::printf("SDL %d.%d.%d\n", v.major, v.minor, v.patch);
     return true;
 }

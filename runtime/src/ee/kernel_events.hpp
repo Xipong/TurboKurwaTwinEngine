@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/cpu.hpp"
 #include <cstdint>
 
 namespace ps2::kernel {
@@ -17,6 +18,27 @@ struct VSyncFlag {
         store_word(flag, 1u);
         if (data) store_doubleword(data, status());
         *this = {};
+    }
+};
+
+// Checked, synchronous calls borrow the live CPU. A scheduler context
+// intentionally omits caller-saved state, so keep the entire ABI here.
+// Only validated returns restore registers. The call's time remains charged.
+struct GuestFrame {
+    Cpu &cpu;
+    const Cpu saved;
+    explicit GuestFrame(Cpu &c) : cpu(c), saved(c) {}
+
+    bool returned(std::uint32_t continuation, int reserve) const {
+        return cpu.pc == continuation && cpu.budget >= 0 && cpu.budget < saved.budget &&
+               saved.budget - cpu.budget <= reserve && cpu.r[29].w[0] == saved.r[29].w[0] &&
+               cpu.cop0[12] == saved.cop0[12];
+    }
+    void resume(std::uint32_t continuation) const {
+        const auto charged = cpu.budget;
+        cpu = saved;
+        cpu.pc = continuation;
+        cpu.budget = charged;
     }
 };
 

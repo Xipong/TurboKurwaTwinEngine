@@ -232,7 +232,7 @@ void write64(std::uint32_t a, std::uint64_t v) {
 void read128(std::uint32_t a, Reg128 &out) {
     std::memset(&out, 0, sizeof out);
     if (a >= 0x10005000u && a < 0x10006000u) {
-        devices::read_image(reinterpret_cast<std::uint8_t *>(&out));
+        devices::read_image(reinterpret_cast<std::uint8_t *>(&out), 1);
         return;
     }
     if (a >= 0x10007000u && a < 0x10007010u) {
@@ -268,7 +268,22 @@ void state(ps2::state::Stream &s) {
     s.pod(irq.intc_stat);
     s.pod(irq.intc_mask);
     s.pod(irq.dmac_stat);
-    devices::save_registers(s, g_regs, irq);
+    // Some layouts preserve the polled latch separately from pending
+    // interrupts, using the otherwise unmapped INTC_STAT key.
+    if (devices::saves_intc_latch && s.saving() && irq.intc_latched != irq.intc_stat) {
+        auto registers = g_regs;
+        registers[kIntcStat] = irq.intc_latched;
+        s.map(registers);
+    } else {
+        s.map(g_regs);
+        if (s.loading()) {
+            irq.intc_latched = irq.intc_stat;
+            if constexpr (devices::saves_intc_latch) {
+                const auto latch = g_regs.extract(kIntcStat);
+                if (!latch.empty()) irq.intc_latched = static_cast<std::uint32_t>(latch.mapped());
+            }
+        }
+    }
     if (s.loading()) reset_polling();
     std::uint32_t crt[] = {g_crt[0], crt_mode(), g_crt[2]};
     s.pod(crt);

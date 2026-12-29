@@ -11,7 +11,7 @@ if(BUILD_TESTING)
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline presentation controller frame_log native_snapshot audio_output
                           ee_machine ee_kernel iop_jobs iop_file_cursor disc_access card_filesystem sif_protocol quick_checkpoint vif_unit
                           audio_clock stretch_test vu0_inline host_options replay_queue quick_report quick_capture
-                          video_geometry replacement_name ee_memory dma_bus surface_worker_cpu fpu_half_scale
+                          native_image video_geometry replacement_name ee_memory dma_bus surface_worker_cpu fpu_half_scale
                           material_program readback_pool rgba_mips texture_cache)
         add_executable(ps2_${test} tests/${test}.cpp)
         target_link_libraries(ps2_${test} PRIVATE PS2::Headers)
@@ -25,6 +25,13 @@ if(BUILD_TESTING)
     endforeach()
     target_sources(ps2_card_filesystem PRIVATE runtime/src/iop/card_filesystem.cpp)
     target_include_directories(ps2_dma_bus PRIVATE runtime/src)
+    add_executable(ps2idctexacttest tests/idct_exact.cpp runtime/src/ipu/idct.cpp)
+    target_link_libraries(ps2idctexacttest PRIVATE PS2::Headers)
+    target_include_directories(ps2idctexacttest PRIVATE runtime/src)
+    target_compile_options(ps2idctexacttest PRIVATE -ffp-contract=off)
+    add_test(NAME idct_exact COMMAND ps2idctexacttest 20000)
+    target_include_directories(ps2_native_image PRIVATE runtime/src/render/gpu)
+    target_compile_options(ps2_native_image PRIVATE -UNDEBUG)
     target_include_directories(ps2_video_geometry PRIVATE engine/vulkan/include)
     target_include_directories(ps2_host_options PRIVATE host)
     target_sources(ps2_host_options PRIVATE runtime/src/os.cpp)

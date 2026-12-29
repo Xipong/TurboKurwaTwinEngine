@@ -117,7 +117,8 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
         return;
     }
     try {
-        g_rec.sink = open_recorder(opened);
+        std::fpos_t start{};
+        g_rec.sink = std::make_unique<AsyncReplayRecord>(opened, std::fgetpos(opened, &start) == 0);
     } catch (const std::system_error &error) {
         std::fclose(opened);
         recording_error("start writer for", error.code());
@@ -164,7 +165,16 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
 
 // ---- the replay ----
 
-struct Replay : ReplaySource {
+struct Replay {
+    DigestSequence digests;
+    unsigned slices = kSlices;
+
+    std::uint64_t sample(std::uint64_t frame, bool compare) {
+        constexpr auto discard = [](std::uint64_t, std::uint64_t) {};
+        digests.sample(frame, discard, slices);
+        if (compare) digests.drain(true, discard);
+        return digests.chain();
+    }
     bool active = false;
     bool first = true;
     bool finished = false;
@@ -187,7 +197,7 @@ struct Replay : ReplaySource {
 };
 Replay g_rep;
 
-void replay_end(int status, const std::string &why) {
+void replay_error(int status, const std::string &why) {
     g_rep.status = status;
     g_rep.finished = true;
     halt(why);
@@ -215,7 +225,7 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
             if (g_rep.began + 1 != g_frames) {
                 std::fprintf(stderr, "[replay] the recording began at frame %llu, but this run is at frame %llu: wrong state for this recording?\n",
                              static_cast<unsigned long long>(g_rep.began), static_cast<unsigned long long>(g_frames - 1));
-                replay_end(5, "wrong start for the recording");
+                replay_error(5, "wrong start for the recording");
                 return;
             }
         }
@@ -252,7 +262,7 @@ void frame_check() {
                     std::fprintf(stderr, "[replay] DIFFERENT: the game went another way between frame %llu and frame %llu (the checkpoint at %llu differs)\n",
                                  static_cast<unsigned long long>(g_rep.last_good), static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(g_frames));
                     if (!g_options.replay_continue) {
-                        replay_end(3, "the replay went another way");
+                        replay_error(3, "the replay went another way");
                         return;
                     }
                     g_rep.first_bad = g_frames;
@@ -264,11 +274,14 @@ void frame_check() {
         if (g_frames >= g_rep.end && g_rep.first_bad) {
             std::fprintf(stderr, "[replay] played on to frame %llu as asked (--replay-continue); the game went another way at the checkpoint of frame %llu\n",
                          static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(g_rep.first_bad));
-            replay_end(3, "the replay is over, another way");
+            replay_error(3, "the replay is over, another way");
         } else if (g_frames >= g_rep.end) {
             std::fprintf(stderr, "[replay] same to the end: frames %llu to %llu, %llu checkpoints all equal\n", static_cast<unsigned long long>(g_rep.began),
                          static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(g_rep.checked));
-            replay_end(0, "the replay is over");
+            // VBlank still owns this frame. Its presentation and device
+            // fence must precede the normal halt, just like --frames.
+            g_rep.finished = true;
+            g_rep.status = 0;
         }
         return;
     }

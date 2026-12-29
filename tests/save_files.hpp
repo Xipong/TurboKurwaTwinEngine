@@ -2,11 +2,15 @@
 
 // Synthetic SIO2 and file-publication checks shared by the standalone
 // ps2savetest binaries. Every mount runs in its own child process.
+#include "iop/card_filesystem.hpp"
 #include "iop/sio2.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <semaphore>
 #include <chrono>
@@ -201,6 +205,63 @@ Bytes card_page(unsigned page, Bytes bytes = {}, bool damage_ecc = false) {
     return bytes;
 }
 
+// Guest-side filesystem observer using the actual SIO2 card packets, not card_image() or a raw image patch. It walks the
+// superblock, indirect FAT, FAT and directory, appends a file to the initially empty root, and follows the links on readback.
+bool card_fs(bool save) {
+    const auto word = [](const Bytes &p, unsigned at) {
+        std::uint32_t w = 0;
+        for (unsigned i = 0; i < 4; ++i) w |= static_cast<std::uint32_t>(p.at(at + i)) << (8 * i);
+        return w;
+    };
+    const auto put = [](Bytes &p, unsigned at, std::uint32_t w) {
+        for (unsigned i = 0; i < 4; ++i) p.at(at + i) = static_cast<std::uint8_t>(w >> (8 * i));
+    };
+    const Bytes super = card_page(0);
+    if (std::memcmp(super.data(), "Sony PS2 Memory Card Format ", 28) || word(super, 40) != 0x00020200) return false;
+    const unsigned alloc = word(super, 52), root = word(super, 60), end = word(super, 56);
+    if (alloc >= 8192 || end < 3 || end > 8192 - alloc || root >= 128) return false;
+    const unsigned indirect = word(super, 80);
+    if (!indirect || indirect >= alloc) return false;
+    const unsigned fat_cluster = word(card_page(2 * indirect), 0);
+    if (!fat_cluster || fat_cluster >= alloc) return false;
+    const unsigned fat = 2 * fat_cluster;
+    Bytes entries = card_page(fat), dot = card_page(2 * (alloc + root));
+    const Bytes payload = pattern(512, 77);
+    constexpr char name[] = "PC-SAVE-TEST";
+    if (save) {
+        if (word(dot, 4) != 2 || word(entries, 4 * root) != 0xFFFFFFFF) return false;
+        unsigned free[2] = {}, count = 0;
+        for (unsigned i = 0; i < std::min(end, 128u) && count < 2; ++i)
+            if (word(entries, i * 4) == 0x7FFFFFFF) free[count++] = i;
+        if (count != 2) return false;
+        Bytes file(512, 0);
+        put(file, 0, 0x8497);  // exists, regular file, read/write/execute
+        put(file, 4, static_cast<std::uint32_t>(payload.size()));
+        put(file, 16, free[1]);
+        std::memcpy(file.data() + 64, name, sizeof name);
+        put(dot, 4, 3);
+        put(entries, 4 * root, 0x80000000 | free[0]);
+        for (unsigned n : free) put(entries, 4 * n, 0xFFFFFFFF);
+        card_page(fat, entries);
+        card_page(2 * (alloc + root), dot);
+        card_page(2 * (alloc + free[0]), file);
+        card_page(2 * (alloc + free[1]), payload);
+        return ps2::flush_memory_card(false);
+    }
+    const std::uint32_t next = word(entries, 4 * root);
+    if (word(dot, 4) != 3 || !(next & 0x80000000) || (next & 0x7FFFFFFF) >= std::min(end, 128u)) return false;
+    const Bytes file = card_page(2 * (alloc + (next & 0x7FFFFFFF)));
+    const unsigned cluster = word(file, 16);
+    return (word(file, 0) & 0x8010) == 0x8010 && word(file, 4) == payload.size() &&
+           !std::memcmp(file.data() + 64, name, sizeof name) && cluster < std::min(end, 128u) &&
+           word(entries, 4 * cluster) == 0xFFFFFFFF && card_page(2 * (alloc + cluster)) == payload;
+}
+
+int guest_card_child(bool save) {
+    try { return card_fs(save) ? 0 : 1; }
+    catch (const std::exception &e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
+}
+
 // The child mounts an isolated card and writes through the same command
 // handler as the game. No test switch is needed in the player.
 int run_child(const std::string &mode, const std::string &card) {
@@ -211,6 +272,8 @@ int run_child(const std::string &mode, const std::string &card) {
         return ps2::os::replace_file(card, text, sizeof text - 1) ? 0 : 1;  // never returns: cut before the rename
     }
     ps2::iop::sio2::reset();
+    if (mode == "guest-card-save" || mode == "guest-card-read")
+        return guest_card_child(mode == "guest-card-save");
     if (mode == "no-card") {
         Bytes image;
         return ps2::iop::sio2::card_image(image, true) ? 1 : 0;
@@ -334,6 +397,12 @@ void bad_card(const char *what, const Bytes &content) {
 }
 
 void card_cases() {
+    {
+        const auto card = fresh_folder() / "existing.ps2";
+        write_file(card, ps2::card::formatted_card());
+        check(child("guest-card-save", card) == 0 && child("guest-card-read", card) == 0,
+              "SIO2 guest creates a file on a formatted card and reads it after relaunch");
+    }
     {
         const fs::path dir = fresh_folder(), card = dir / "card.ps2";
         check(child("card", card) == 0 && has_marker(read_file(card)), "no card file: a new card is written");
@@ -633,6 +702,62 @@ void file_cases() {
     check(!fs::exists(dir / "state.p2s.tmp"), "normal write: no temporary file is left");
 }
 
+// Assemble the wire bytes independently of the SIO2 writer. Each adapter
+// provides its control-bank order, pad records and DMA length unit.
+void serial_checkpoint(const std::array<std::uint32_t, 8> &controls, const Bytes &pads, std::uint32_t block_size) {
+    namespace sio = ps2::iop::sio2;
+    const auto dma = 123 + pads.size();
+    Bytes image(dma + 2 * 16 + 8 + 1);  // Two DMA records, 64-bit card address and terminator.
+    std::memcpy(image.data(), "sio2", 4);
+    const auto word = [&](std::size_t at, std::uint32_t value) {
+        std::memcpy(image.data() + at, &value, 4);
+    };
+    word(8, (4u << 8) | (9u << 18));
+    for (unsigned i = 0; i < controls.size(); ++i) word(72 + 4 * i, controls[i]);
+    word(112, 3);
+    image[116] = 1;
+    image[117] = 0x4c;  // A mode query still waiting for its fourth byte.
+    std::copy(pads.begin(), pads.end(), image.begin() + 123);
+    image[dma] = 1;
+    word(dma + 4, 0x1200);
+    word(dma + 8, block_size);
+    word(dma + 12, 2);
+    image.back() = 0x55;
+    sio::reset();
+    ps2::state::Reader restore(image.data(), image.size());
+    sio::state(restore);
+    restore.require_end();
+    ps2::state::Writer saved;
+    sio::state(saved);
+    check(saved.out == image, "SIO2 checkpoint preserves byte layout");
+    for (unsigned i = 0; i < 4; ++i)
+        check(sio::read(0x1f808240 + 8 * i) == 0x100 + i && sio::read(0x1f808244 + 8 * i) == 0x104 + i,
+              "SIO2 control banks restore in hardware order");
+    sio::write(0x1f808260, 1);
+    for (unsigned expected : {0xffu, 0x41u, 0x5au, 0u, 0u, 0u, 7u, 0u, 0u})
+        check(sio::read(0x1f808264) == expected, "SIO2 resumes partial mode query");
+    sio::reset();
+}
+
+// A recognizable state prefix with a complete zeroed EE image but no final
+// tag used to overwrite live registers and RAM before the reader failed.
+void damaged_state() {
+    Bytes image(ps2::kRamSize + ps2::kScratchpadSize + sizeof(ps2::Cpu) + 4096);
+    std::memcpy(image.data(), "PS2STATE", 8);
+    std::memcpy(image.data() + 8, &ps2::state::current_version, 4);
+    std::memcpy(image.data() + 12, "at1res", 6);
+    constexpr std::size_t reserved_bytes = 4 + 64 + 64 * 6 * 4;
+    std::memcpy(image.data() + 20 + reserved_bytes, "ee", 2);
+    ps2::g_cpu.pc = 0x123450;
+    ps2::g_ram[0] = 0xA1;
+    ps2::g_spr[0] = 0xB2;
+    for (const auto size : {std::size_t{4096}, image.size()}) {
+        check(!ps2::load_state(image.data(), size) && ps2::g_cpu.pc == 0x123450 &&
+              ps2::g_ram[0] == 0xA1 && ps2::g_spr[0] == 0xB2,
+              "truncated or unterminated save refused before replacing the EE");
+    }
+}
+
 int run_save_tests(int argc, char **argv, void (*extra_cases)()) {
     if (argc == 3 && std::string(argv[1]).find("card") != std::string::npos) return run_child(argv[1], argv[2]);
     if (argc == 3 && std::string(argv[1]) == "cut-file") return run_child(argv[1], argv[2]);
@@ -651,6 +776,7 @@ int run_save_tests(int argc, char **argv, void (*extra_cases)()) {
     game_folders();
     card_cases();
     guard_cases();
+    damaged_state();
     extra_cases();
     file_cases();
     std::printf("save files: %d of %d checks passed, %d failed\n", checks - failed, checks, failed);

@@ -2,6 +2,7 @@
 include_guard(DIRECTORY)
 get_filename_component(PS2_RUNTIME_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 include("${CMAKE_CURRENT_LIST_DIR}/optimization.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/desktop.cmake")
 include("${PS2_RUNTIME_ROOT}/engine/native_scene.cmake")
 
 add_library(ps2_headers INTERFACE)
@@ -34,6 +35,7 @@ function(ps2_attach_runtime target)
     target_sources(${target} PRIVATE "${src}/os.cpp" "${src}/cop.cpp"
         "${src}/dispatch.cpp" "${src}/ee_interrupts.cpp"
         "${src}/ipu/idct.cpp" "${src}/ipu/ipu.cpp"
+        "${src}/ee/memory.cpp" "${src}/dmac.cpp"
         "${src}/ee/kernel.cpp" "${src}/ee/hw.cpp"
         "${src}/iop/cpu.cpp" "${src}/iop/kernel.cpp" "${src}/iop/hw.cpp"
         "${src}/iop/sio2.cpp" "${src}/iop/card_filesystem.cpp" "${src}/iop/spu2.cpp")

@@ -22,19 +22,28 @@ class ScheduledJobs : public EventQueue<Event> {
 public:
     void state(ps2::state::Stream &s, std::span<const JobKind> ids, bool chronological,
                const JobHandler (&handlers)[kJobCount]) {
+        // Layouts without a bind ordinal store retries as a tagged reply.
+        // Translate only here. The live scheduler always has separate jobs.
+        const bool shared_reply = std::find(ids.begin(), ids.end(), kJobSifBindRetry) == ids.end();
+        constexpr std::uint32_t bind_tag = 1;
         auto transfer = [&](Event &event) {
             Job wire = event.job;
             if (s.saving()) {
+                if (shared_reply && wire.kind == kJobSifBindRetry)
+                    wire = Job{kJobSifReply, bind_tag, wire.a, wire.b};
                 const auto id = std::find(ids.begin(), ids.end(), wire.kind);
                 if (id == ids.end()) throw std::runtime_error("unrepresentable scheduled IOP job");
                 wire.kind = static_cast<std::uint32_t>(id - ids.begin());
             }
             s.fields(event.at, event.seq, wire);
             if (s.loading()) {
-                if (wire.kind >= ids.size() || ids[wire.kind] >= kJobCount || !handlers[ids[wire.kind]])
+                if (wire.kind >= ids.size()) throw std::runtime_error("invalid scheduled IOP ordinal");
+                wire.kind = ids[wire.kind];
+                if (shared_reply && wire.kind == kJobSifReply && wire.a == bind_tag)
+                    wire = Job{kJobSifBindRetry, wire.b, wire.c, 1}; // deadline omitted from checkpoint
+                if (wire.kind >= kJobCount || !handlers[wire.kind])
                     throw std::runtime_error("invalid scheduled IOP job");
                 event.job = wire;
-                event.job.kind = ids[wire.kind];
             }
         };
         if (chronological) {

@@ -106,7 +106,21 @@ void retry_bind(std::uint32_t client, std::uint32_t server) {
 
 void install_iop_side() {
     iop::kernel::register_job(iop::kernel::kJobSifDmaCallback, [](const iop::kernel::Job &j) { iop::kernel::call_guest(j.a, j.b); });
-    install_reply_jobs();
+    iop::kernel::register_job(iop::kernel::kJobSifBindRetry, [](const iop::kernel::Job &j) {
+        // Only a restored retry without a saved deadline may recreate a bind.
+        // A stale event in a live session must not resurrect a finished call.
+        if (j.c)
+            g_iop_binds.try_emplace(j.a, IopBind{j.b, iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindTimeoutUsec), true});
+        retry_bind(j.a, j.b);
+    });
+    if constexpr (kTiming.reply_usec) {
+        iop::kernel::register_job(iop::kernel::kJobSifReply, [](const iop::kernel::Job &) {
+            if (g_hle_replies.empty()) return;
+            const Call c = g_hle_replies.front();
+            g_hle_replies.pop_front();
+            reply_call(c);
+        });
+    }
     g_loop_stub = iop::kernel::hle_stub(rpc_loop);
     g_finish_stub = iop::kernel::hle_stub(rpc_finish);
     if constexpr (kSifLibraryVersion) {

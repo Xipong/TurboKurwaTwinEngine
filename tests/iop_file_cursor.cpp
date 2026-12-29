@@ -1,4 +1,5 @@
 #include "iop/file_cursor.hpp"
+#include "disc/boot_config.hpp"
 
 #include <string_view>
 
@@ -9,6 +10,18 @@ int main() {
     constexpr auto jp = rom_version('J');
     static_assert(std::string_view(us.data(), us.size()) == "0220AC20060210\n");
     static_assert(std::string_view(jp.data(), jp.size()) == "0220JC20060210\n");
+
+    // A name without a device and a name in a subdirectory are valid BOOT2
+    // values. A comment or another key containing BOOT2 is not an assignment.
+    using ps2::disc::config::region;
+    using namespace std::string_view_literals;
+    static_assert(region("BOOT2 = SLUS_000.01;1", 'E') == 'A');
+    static_assert(region("\xEF\xBB\xBF\tboot2 = cdrom0:\\bin\\slps_000.01;1\r\n", 'E') == 'J');
+    static_assert(region("NOBOOT2=cdrom0:\\SLUS_1\nBOOT2=CDROM0:/scka_2", 'E') == 'K');
+    static_assert(region("BOOT2=cdrom0:\\SCAJ_1", 'E') == 'H');
+    static_assert(region("BOOT2=cdrom0:\\PBPX_952.01;1", 'J') == 'A');
+    static_assert(region("BOOT2=host:\\SLUS_1", 'J') == 'J');
+    static_assert(region("VER = 1\0BOOT2=cdrom0:\\SLUS_1"sv, 'E') == 'E');
 
     // Adding the base first used to overflow on a relative GT4 seek.
     FileCursor cursor{3};

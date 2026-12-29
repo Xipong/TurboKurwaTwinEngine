@@ -51,6 +51,10 @@ struct Thread {
     int wait_id{};
     std::uint64_t order{};
     ThreadContext context{};
+
+    bool contains_stack(std::uint32_t first, std::uint32_t end) const {
+        return !stack_size || (first >= stack && end <= std::uint64_t(stack) + stack_size);
+    }
 };
 
 struct Semaphore {
@@ -157,6 +161,59 @@ Thread *thread(int id) {
     if (id == 0) return current();
     auto it = g_threads.find(id);
     return it == g_threads.end() ? nullptr : &it->second;
+}
+
+// Code reached from a host callback executes on the original thread.
+// A failed check leaves its state intact for the caller's fatal report.
+struct CheckedCall : GuestFrame {
+    const Thread *const owner;
+    const int id, wait;
+    CheckedCall(Cpu &c, const Thread *t) : GuestFrame(c), owner(t), id(g_current), wait(t->wait_id) {}
+
+    bool running() const {
+        return g_current == id && current() == owner && owner->status == kRun &&
+               owner->wait == kWaitNone && owner->wait_id == wait;
+    }
+
+    bool invoke(std::uint32_t address, std::uint32_t continuation, int reserve, auto set_args, auto result_valid) const {
+        set_args();
+        cpu.r[31].sd[0] = continuation;
+        cpu.pc = address;
+        dispatch(cpu, 0, 0);
+        if (halted() || !returned(continuation, reserve) || !running() || !result_valid()) return false;
+        resume(saved.pc);
+        return true;
+    }
+
+    // Long-running calls use the kernel stack and may exhaust several
+    // budgets. Let the binding check its timeout at each safe point.
+    void enter_handler(std::uint32_t address) const {
+        g_in_handler = true;
+        g_guest_calls.push_back(address);
+        cpu.r[29].sd[0] = kKernelStackTop;
+        cpu.r[31].sd[0] = kHandlerReturn;
+        cpu.pc = address;
+        set_budget(cpu, 20000);
+    }
+
+    void leave_handler(std::uint32_t continuation) const {
+        resume(continuation);
+        g_guest_calls.pop_back();
+        g_in_handler = false;
+    }
+};
+
+// A callback can request a retry after a scheduler wait or abort on a
+// failed guard. Neither case executes the next guest instruction.
+template<class BeforeStep>
+void dispatch_handler(Cpu &c, BeforeStep before_step) {
+    while (!halted()) {
+        c.pc &= ~kUnwind;
+        if (c.pc == kHandlerReturn) break;
+        if (!before_step()) continue;
+        if (c.budget <= 0) set_budget(c, 20000);
+        dispatch(c, 0, 0);
+    }
 }
 
 void make_ready(Thread &t) {
@@ -266,16 +323,11 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     c.r[31].sd[0] = static_cast<std::int32_t>(kHandlerReturn);
     c.pc = address;
     g_guest_calls.push_back(address);
-    while (!halted()) {
-        c.pc &= ~kUnwind;
-        if (c.pc == kHandlerReturn) break;
-        if (adapter::advance_wait(c)) {
-            preempt(c);
-            continue;
-        }
-        if (c.budget <= 0) set_budget(c, 20000);
-        dispatch(c, 0, 0);
-    }
+    dispatch_handler(c, [&] {
+        if (!adapter::advance_wait(c)) return true;
+        preempt(c);
+        return false;
+    });
     g_guest_calls.pop_back();
     const std::uint32_t result = c.r[2].w[0];
     load_context(c, saved);

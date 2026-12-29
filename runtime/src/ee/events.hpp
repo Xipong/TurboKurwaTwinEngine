@@ -34,6 +34,16 @@ public:
     }
 };
 
+// An ordinary end of execution is not a request to cancel device work.
+// A VU job checks the shutdown flag even before its first instruction.
+// Publish its final packets and the selected picture before setting it.
+inline void finish_frame(std::uint64_t frame, std::uint64_t limit, bool replay_complete,
+                         const auto &outputs, auto stop) {
+    if (!replay_complete && (!limit || frame < limit)) return;
+    if constexpr (requires { outputs.publish_tail(); }) outputs.publish_tail();
+    stop(replay_complete ? "the replay is over" : "frame limit reached");
+}
+
 struct Event {
     int id;
     std::uint64_t at;

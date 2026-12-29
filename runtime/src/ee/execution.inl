@@ -3,11 +3,6 @@
 Cpu g_cpu;
 Options g_options;
 
-bool frame_capture_requested(std::uint64_t frame) {
-    if (g_options.frame_every && frame % g_options.frame_every == 0) return true;
-    return std::binary_search(g_options.frame_capture_frames.begin(), g_options.frame_capture_frames.end(), frame);
-}
-
 namespace quick {
 // Called by vblank with the pad state the host asked for; a recording notes it, a replay replaces it by the recorded one. `apply` is the
 // set of ports (bit 0 = port 1) that must be given to the game: the ones the host changed, and all of them at the first frame.
@@ -78,6 +73,7 @@ std::uint64_t g_iop_synced = 0;
 bool g_state_request = false;
 bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
 bool g_resumed = false;
+bool g_restart_pending = false;
 std::atomic<std::uint32_t> g_video_options{0};
 
 std::uint64_t run_due_events() {
@@ -201,7 +197,6 @@ void vblank();
 template<class Hooks>
 void publish_vblank() {
     g_observed_frame.store(++g_frames, std::memory_order_relaxed);
-    if constexpr (requires { Hooks::capture(); }) Hooks::capture();
     report_load();
     time_frames();
     apply_presses();
@@ -212,13 +207,13 @@ void publish_vblank() {
     track_words();
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
-    Hooks::frame_output();
+    if constexpr (requires { Hooks::frame_output(); }) Hooks::frame_output();
     hw::vblank_start();
     iop::vblank(true);
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
     kernel::on_vblank_start();
     if constexpr (requires { Hooks::publish_cadence(); }) Hooks::publish_cadence();
-    if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
+    if (!halted()) ee::finish_frame(g_frames, g_options.max_frames, replay_status() == 0, Hooks{}, halt);
     if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
     if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
     schedule(hw::kEventVblank, now() + frame_cycles(), vblank);
@@ -329,7 +324,20 @@ void scheduling_state(state::Stream &s) {
 }
 
 template<class Boot>
+bool install_elf_image(std::span<const std::uint8_t> data, std::uint32_t &entry, Boot boot) {
+    if constexpr (requires { boot.admit_image(); })
+        if (!boot.admit_image()) return false;
+    return ee::load_image(data, entry, kScratchpadBase, {g_spr, kScratchpadSize},
+        [&](std::span<const ee::Segment> segments) {
+            if constexpr (requires { boot.prepare_image(segments); }) boot.prepare_image(segments);
+        },
+        [](auto at, auto bytes) { fill_ram(at, 0, bytes); },
+        [](auto at, auto source, auto bytes) { copy_to_ram(at, source, bytes, "boot:load_exec"); });
+}
+
+template<class Boot>
 void start_process(std::uint32_t entry, const std::vector<std::string> &args, Boot boot) {
+    boot.prepare();
     hw::reset();
     if constexpr (requires { boot.before_kernel(); }) boot.before_kernel();
     kernel::reset();
@@ -357,6 +365,29 @@ void start_process(std::uint32_t entry, const std::vector<std::string> &args, Bo
     schedule(hw::kEventVblank, frame_cycles(), vblank);
 }
 
+// Replace guest time and RAM, retaining the outer host frame stream and
+// attached recorder, input and window. The adapter authenticates the image.
+template<class Boot>
+void replace_process(std::span<const std::uint8_t> image, const std::vector<std::string> &args, Boot boot) {
+    if (!flush_memory_card())
+        throw std::runtime_error("installed restart could not persist the memory card");
+    std::uint32_t entry = 0;
+    if (!install_elf_image(image, entry, boot))
+        throw std::runtime_error("installed restart rejected its boot ELF");
+    boot.retire_heap();
+    g_events.clear();
+    g_base = g_iop_synced = 0;
+    g_given = g_cpu.budget = 0;
+    g_resumed = g_state_request = g_file_state_request = false;
+    std::memset(g_vu0_code, 0, sizeof g_vu0_code);
+    std::memset(g_vu0_mem, 0, sizeof g_vu0_mem);
+    std::memset(iop::ram_ptr(0), 0, iop::kRamSize);
+    start_process(entry, args, boot);
+    set_budget(g_cpu, kMaxSlice);
+    std::fprintf(stderr, "[ee] restarted installed program at host frame %llu\n",
+                 static_cast<unsigned long long>(g_frames));
+}
+
 template<class Hooks>
 int run_ee() {
     crash::enter_thread(crash::Thread::Game);
@@ -379,6 +410,7 @@ int run_ee() {
                 g_file_state_request = false;
                 save_state(g_options.save_state_path);
             }
+            if constexpr (requires { Hooks::state_operation(); }) Hooks::state_operation();
             quick::service();
         }
         c.pc &= ~kUnwind;
@@ -432,6 +464,9 @@ int run_ee() {
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
     std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n",
                  static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(now()), halt_reason().c_str());
+    // Explicit dumps and recordings now own their bytes. Retire remaining
+    // writes before the terminal host stops pumping the graphics queue.
+    ram_overwrite(0, kRamSize);
     return quick_files_ok ? 0 : 2;
 }
 

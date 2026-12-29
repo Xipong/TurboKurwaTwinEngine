@@ -10,6 +10,9 @@
 
 namespace ps2::disc {
 
+// True when the optical address space comes from the installed volumes.
+bool is_native_data();
+
 struct Entry {
     std::uint32_t sector;
     std::uint32_t size;
