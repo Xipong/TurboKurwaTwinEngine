@@ -115,13 +115,13 @@ void install_cdvdfsv() {
                 if (!stream.can_read(count)) { set_ee32(ret, 0); return true; }
                 count = ee_sectors(dst, count);
                 const std::uint32_t pos = stream.position;
-                stream.position += count;
+                stream.advance(count);
                 set_ee32(ret, count);
                 cdvd::issue(Job{kJobFsvRead, pos, count, dst, 0, rpc}, ReadSource::stream);
                 return false;
             }
-            case 3: stream.active = false; set_ee32(ret, 1); return true;
-            case 4: case 9: stream.position = sector; set_ee32(ret, 1); return true;
+            case 3: stream.stop(); set_ee32(ret, 1); return true;
+            case 4: case 9: stream.seek(sector); set_ee32(ret, 1); return true;
             // EE clients can reconfigure an active buffer without restarting playback.
             case 5: stream.configure(sector, count, dst); set_ee32(ret, 1); return true;
             // sceCdStStat: how many sectors the stream buffer holds now (ps2sdk cdvdstm.c, command 6: the filled banks times the sectors
@@ -171,7 +171,8 @@ void install_cdvdfsv() {
 
 void cdvdfsv_state(ps2::state::Stream &s) {
     s.tag("cdvdfsv");
-    s.fields(stream.active, stream.position, stream.capacity, stream.banks, stream.buffer_address);
+    s.fields(stream.active, stream.position, stream.capacity, stream.banks, stream.buffer_address,
+             stream.since, stream.reader, stream.ticket);
 }
 
 } // namespace ps2::iop::kernel

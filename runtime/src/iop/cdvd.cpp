@@ -50,13 +50,35 @@ void issue(Job job, ReadSource source) {
     schedule(deadline, job);
 }
 
+static std::uint64_t retry_at() {
+    return now() + (Media::sector_image ? usec_to_cycles(1000) : kSlice);
+}
+
 bool complete(const Job &job) {
     if (Media::publish(job)) return true;
-    schedule(now() + (Media::sector_image ? usec_to_cycles(1000) : kSlice), job);
+    schedule(retry_at(), job);
     return false;
 }
 
+void Stream::seek(std::uint32_t sector) {
+    cancel_reader();
+    position = sector;
+    since = now();
+    Media::prefetch(position, capacity ? capacity : 16u);
+}
+
 namespace {
+void finish_stream(const Job &job) {
+    // A seek or stop can release a waiter before this event is dispatched.
+    // A new call on the same thread must not inherit the previous transfer.
+    auto *t = stream.waiting();
+    if (!t || job.d != stream.ticket || !stream.active || job.a != stream.position) return;
+    if (!complete(job)) return;
+    stream.reader = 0;
+    stream.advance(job.b);
+    wake(*t, job.b);
+}
+
 void write_clock(std::uint32_t p) {
     const auto clock = disc_clock();
     for (std::uint32_t i = 0; i < clock.size(); ++i) write8(p + i, clock[i]);
@@ -184,6 +206,7 @@ void install() {
     drive = {};
     stream = {};
     register_hle_library("cdvdman", 0x0101);
+    register_job(kJobCdStream, finish_stream);
     register_job(kJobCdRead, [](const Job &job) {
         if (complete(job)) finish_read();
     });
@@ -217,32 +240,44 @@ void install() {
     install_status();
     // The stream functions, numbered in the alphabetical order of the library's export table (Init, Read, Seek, Start, Stat, Stop).
     def("cdvdman", 56, "sceCdStInit", [](Cpu &c) {
-        stream = {};
+        stream.stop();
+        stream.position = 0;
         if (trace_cd()) std::fprintf(stderr, "[cd] StInit buffer %u bank %u at 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
         stream.configure(arg(c, 0), arg(c, 1), arg(c, 2));
         c.r[2] = 1;
     });
     def("cdvdman", 57, "sceCdStRead", [](Cpu &c) {
-        // (sectors, destination in IOP memory, mode 0 = wait / 1 = do not wait, error out): returns the sectors delivered
+        // SCECdvdStreamMode (PS2SDK): STMNBLK = 0, STMBLK = 1.
         const std::uint32_t dst = arg(c, 1), error = arg(c, 3);
         const std::uint32_t sectors = iop_disc_sector_count("sceCdStRead", dst, arg(c, 0));
         if (trace_cd()) std::fprintf(stderr, "[cd] StRead %u sectors from %u to 0x%08X mode %u\n", sectors, stream.position, dst, arg(c, 2));
         if (error) write32(error, 0);
-        if (!stream.can_read(sectors) || (dst & 0x1FFFFFFFu) >= kRamSize) { c.r[2] = 0; return; }
-        read_disc_to_iop(stream.position, sectors, dst);
-        stream.position += sectors;
-        c.r[2] = sectors;
+        c.r[2] = 0;
+        if (!stream.can_read(sectors) || (dst & 0x1FFFFFFFu) >= kRamSize) return;
+        Job job{kJobCdStream, stream.position, sectors, dst};
+        const auto due = stream.since + read_cycles(sectors);
+        const bool elapsed = now() >= due;
+        if (elapsed && Media::publish(job)) {
+            stream.advance(sectors);
+            c.r[2] = sectors;
+            return;
+        }
+        if (arg(c, 2) != 1 || in_interrupt()) return;
+        auto *t = current();
+        if (!t) return;
+        stream.reader = t->id;
+        job.d = ++stream.ticket;
+        block(c, kWaitHle, kJobCdStream);
+        schedule(elapsed ? retry_at() : due, job);
     });
     def("cdvdman", 58, "sceCdStSeek", [](Cpu &c) {
         if (trace_cd()) std::fprintf(stderr, "[cd] StSeek %u (was at %u)\n", arg(c, 0), stream.position);
-        stream.position = arg(c, 0);
-        Media::prefetch(stream.position, stream.capacity ? stream.capacity : 16u);
+        stream.seek(arg(c, 0));
         c.r[2] = 1;
     });
     def("cdvdman", 59, "sceCdStStart", [](Cpu &c) {
         if (trace_cd()) std::fprintf(stderr, "[cd] StStart %u (was at %u)\n", arg(c, 0), stream.position);
         stream.start(arg(c, 0));
-        Media::prefetch(stream.position, stream.capacity ? stream.capacity : 16u);
         c.r[2] = 1;
     });
     def("cdvdman", 60, "sceCdStStat", [](Cpu &c) {
@@ -251,7 +286,7 @@ void install() {
     });
     def("cdvdman", 61, "sceCdStStop", [](Cpu &c) {
         if (trace_cd()) std::fprintf(stderr, "[cd] StStop at %u\n", stream.position);
-        stream.active = false;
+        stream.stop();
         c.r[2] = 1;
     });
     def("cdvdman", 74, "sceCdPowerOff", [](Cpu &c) { c.r[2] = 1; });

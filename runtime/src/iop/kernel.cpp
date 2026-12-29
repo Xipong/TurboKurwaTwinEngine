@@ -69,6 +69,16 @@ public:
         return result;
     }
 
+    std::vector<Job> cdvd_calls() const {
+        std::vector<Job> result;
+        for (const auto &event : software_) {
+            const auto kind = event.job.kind;
+            if (kind == kJobFsvRead || kind == kJobFsvIopRead || kind == kJobFsvComplete)
+                result.push_back(event.job);
+        }
+        return result;
+    }
+
     void reconsider_deadline() const {
         const auto *slice = ActiveSlice::current;
         if (!slice) return;
@@ -347,6 +357,7 @@ std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u;
 
 void register_job(std::uint32_t kind, JobHandler handler) { g_jobs[kind] = handler; }
 std::vector<Job> scheduled_movie_reads() {return g_events.movie_reads();}
+std::vector<Job> scheduled_cdvd_calls() { return g_events.cdvd_calls(); }
 
 void cancel_alarms(std::uint32_t handler, std::uint32_t arg) { g_events.cancel_alarms(handler, arg); }
 

@@ -113,12 +113,17 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   complete when the copy returns. Interrupt callbacks run on a permitted
   dispatch. Timer status, mailbox payloads, registered drivers, RPC
   ownership, queued device work and interrupts survive a checkpoint.
+  CDVD jobs retain their own SIF reply handles. On restore each handle must
+  be unique among outstanding jobs and match the held server and method.
 * CDVD and CDVDFSV share one drive, stream cursor, ring capacity and bank
   count. A native file can publish at the first eligible dispatch. An
   optical image uses one 400 us seek plus 250 us per sector, with a 1 ms
   retry for unavailable data. Splitting the same image across host files
-  leaves the IOP, RPC and stream timing unchanged. A checkpoint preserves
-  progress through that transfer. These are emulated timing rules.
+  leaves the IOP, RPC and stream timing unchanged. A direct stream poll
+  cannot consume unavailable sectors. A blocking reader wakes on delivery,
+  and a stop or seek releases it without writing the canceled payload.
+  A checkpoint preserves the pending transfer and its reader. These are
+  emulated timing rules.
 * The SIO2 snapshot saves the serial queue, drain position, controller
   mode, mask and motor mapping. Loading leaves the external card in place
   and neutralizes live input and vibration until the next sample. The first

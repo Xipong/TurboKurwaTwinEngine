@@ -634,6 +634,24 @@ void reboot(std::uint32_t src, std::uint32_t size) {
 #include "sif_rpc.inl"
 #include "sif_services.inl"
 
+// The machine restores the IOP queue before SIF. Only the CDVDFSV N server
+// owns these jobs. Guest servers and other deferred calls have their own owners.
+void validate_cdvd_calls() {
+    using namespace iop::kernel;
+    constexpr auto endpoint = 0x80000595u ^ kServerXor;
+    std::set<std::uint32_t> seen;
+    for (const auto &job : scheduled_cdvd_calls()) {
+        const auto held = g_held_calls.find(job.rpc);
+        if (!job.rpc || !seen.insert(job.rpc).second || held == g_held_calls.end() || held->second.server_data != endpoint)
+            throw std::runtime_error("invalid CDVD reply handle");
+        const auto method = held->second.rpc_number;
+        if ((job.kind == kJobFsvRead && method != 1 && method != 9) ||
+            (job.kind == kJobFsvIopRead && method != 0x0D) ||
+            (job.kind == kJobFsvComplete && method != 8))
+            throw std::runtime_error("CDVD job and SIF method disagree");
+    }
+}
+
 void state_servers(ps2::state::Stream &s) {
     if (s.count(g_hle_servers.size()) != g_hle_servers.size())
         throw std::runtime_error("HLE RPC server count mismatch");
@@ -666,6 +684,7 @@ void state(ps2::state::Stream &s) {
         if (!rpc) throw std::runtime_error("invalid SIF reply handle");
         s.pod(call);
     });
+    if (s.loading()) validate_cdvd_calls();
     const auto request = [&s](Request &r) {
         s.pod(r.call);
         s.bounded_vec(r.data, iop::kRamSize);

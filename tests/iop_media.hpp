@@ -86,7 +86,7 @@ inline void module_checkpoint(int id) {
 
 inline bool modules() {
     iop::reset();
-    const iop_fixture::Imports libs[]{{0, "modload", {9, 10, 22}}, {0x100, "cdvdman", {6, 28, 44}}};
+    const iop_fixture::Imports libs[]{{0, "modload", {9, 10, 22}}, {0x100, "cdvdman", {6, 28, 44, 56, 57, 58, 59, 60, 61}}};
     const int caller = iop::load_module_buffer(module(libs, 0x7F0, 0xCAFE0001u), "iop-media.irx", "");
     check(caller > 0, "synthetic IOP module loads");
     if (caller <= 0) return false;
@@ -142,10 +142,109 @@ inline std::vector<std::uint8_t> payload() {
     return bytes;
 }
 
+// Exercise the real N server and the same section order as a machine load.
+// Both EE packets use the same guest rpc_id. Only their host handles differ.
+inline void checkpoint_reads() {
+    const auto jobs = kernel::scheduled_cdvd_calls();
+    check(jobs.size() == 2, "one EE and one IOP transfer await their replies");
+    if (jobs.size() != 2) return;
+    ps2::state::Writer saved;
+    kernel::state(saved);
+    ps2::sif::state(saved);
+    auto load = [](const auto &bytes) {
+        ps2::state::Reader r(bytes.data(), bytes.size());
+        kernel::state(r);
+        ps2::sif::state(r);
+        r.require_end();
+    };
+    auto reject = [&](kernel::Job first, kernel::Job second, const char *why) {
+        auto broken = saved.out;
+        // Locate both original records before replacing either one.
+        auto locate = [&](const kernel::Job &job) {
+            const auto *p = reinterpret_cast<const std::uint8_t *>(&job);
+            return std::search(broken.begin(), broken.end(), p, p + sizeof job);
+        };
+        const auto a = locate(jobs[0]), b = locate(jobs[1]);
+        if (a == broken.end() || b == broken.end()) return check(false, "missing job in kernel snapshot");
+        std::memcpy(&*a, &first, sizeof first);
+        std::memcpy(&*b, &second, sizeof second);
+        bool rejected = false;
+        try { load(broken); } catch (const std::runtime_error &) { rejected = true; }
+        check(rejected, why);
+    };
+    auto a = jobs[0], b = jobs[1];
+    a.rpc = 0;
+    reject(a, b, "a pending CDVD job cannot lack a reply handle");
+    a.rpc = 0xFFFF1234;
+    reject(a, b, "a pending CDVD job cannot name an absent call");
+    reject(b, b, "even two reads of the same kind cannot share a reply");
+    a = jobs[0];
+    std::swap(a.rpc, b.rpc);
+    reject(a, b, "a valid handle cannot be borrowed from another method");
+    load(saved.out);
+}
+
+inline void direct_stream(std::uint32_t lsn, const std::vector<std::uint8_t> &expected, std::uint64_t ticks) {
+    constexpr std::uint32_t dst = 0x120000, error = dst - 4;
+    const auto advance = [](std::uint64_t n) { iop::run(n * iop::kClockDivider); };
+    const auto poll = [] { return call("cdvdman", 57, {2, dst, 0, error}); };
+    std::memset(iop::g_ram + dst, 0, expected.size());
+    iop::set_ram32(error, 0xffffffffu);
+    check(call("cdvdman", 56, {8, 2, 0x160000}) == 1 && !poll(), "unstarted direct stream has no bytes");
+    check(call("cdvdman", 59, {lsn}) == 1, "start direct stream");
+    if (ticks) {
+        advance(ticks - 1);
+        check(!poll() && !iop::ram32(error) && !iop::ram32(dst), "poll just before deadline leaves destination and cursor alone");
+        advance(1);
+    }
+    check(poll() == 2 && std::equal(expected.begin(), expected.end(), iop::g_ram + dst),
+          "poll sees both sectors at the medium deadline");
+    check(call("cdvdman", 61, {}) && !poll(), "stopped direct stream cannot deliver data");
+    if (!ticks) return;
+
+    // Execute the import on an actual IOP thread. A stopped waiter and its
+    // pending retry must not consume the next stream, even on the same thread.
+    constexpr std::uint32_t entry = 0x150000;
+    iop::set_ram32(entry, (std::uint32_t{iop::kHleOpcode} << 26) | g_hle.at("cdvdman").at(57));
+    const auto id = kernel::create_thread(entry, 0x1000, 20, 0, 0, 0);
+    if (id <= 0) return check(false, "create direct stream waiter");
+    const auto begin = [&] {
+        std::memset(iop::g_ram + dst, 0, expected.size());
+        call("cdvdman", 59, {lsn});
+        kernel::start_thread(id, 2, dst);
+        kernel::thread(id)->context.r[6] = 1;
+        advance(8);
+        check(kernel::thread(id)->waiting() && !iop::ram32(dst), "blocking read sleeps without early publication");
+    };
+    begin();
+    call("cdvdman", 61, {});
+    advance(8);
+    check(!kernel::thread(id)->waiting() && !iop::ram32(dst), "stop releases the blocked reader with no data");
+    begin();
+    ps2::state::Writer snapshot;
+    iop::state(snapshot);
+    const auto finish = [&] {
+        advance(ticks - 8);
+        check(kernel::thread(id)->waiting() && !iop::ram32(dst), "canceled work cannot complete a reissued read");
+        advance(8);
+        check(!kernel::thread(id)->waiting() && kernel::thread(id)->context.r[2] == 2 &&
+              std::equal(expected.begin(), expected.end(), iop::g_ram + dst),
+              "thread wakes with the number of sectors actually transferred");
+    };
+    finish();
+    ps2::state::Reader restore(snapshot.out.data(), snapshot.out.size());
+    iop::state(restore);
+    restore.require_end();
+    finish();
+    check(kernel::delete_thread(id), "completed stream waiter exits");
+    call("cdvdman", 61, {});
+}
+
 // The media fixture supplies the latency of this two-sector transfer
 // independently of the drive code. Both IOP and RPC must honor the same edge.
 inline void read_pair(std::uint32_t lsn, const std::vector<std::uint8_t> &expected, std::uint64_t ticks) {
     const auto advance = [](std::uint64_t cycles) { iop::run(cycles * iop::kClockDivider); };
+    direct_stream(lsn, expected, ticks);
     constexpr std::uint32_t dst = 0x10000;
     std::memset(iop::g_ram + dst, 0, expected.size());
     check(call("cdvdman", 6, {lsn, 2, dst, 0}) == 1, "IOP read admitted");
@@ -158,12 +257,17 @@ inline void read_pair(std::uint32_t lsn, const std::vector<std::uint8_t> &expect
     constexpr std::uint32_t ee = 0x110000;
     const std::uint32_t args[]{lsn, 2, ee, 0, 0};
     std::memset(ps2::g_ram + ee, 0, expected.size());
+    std::memset(iop::g_ram + dst, 0, expected.size());
     file_rpc::call_word(0x80000595u, 1, args, sizeof args, 0);
+    const std::uint32_t iop_args[]{lsn, 2, dst, 0, 0};
+    file_rpc::call_word(0x80000595u, 0x0D, iop_args, sizeof iop_args, 0);
+    checkpoint_reads();
     advance(ticks);
-    check(ps2::ld32(ee) == 0, "RPC holds data until completion dispatch");
+    check(ps2::ld32(ee) == 0 && !iop::ram32(dst), "both restored RPCs hold data until completion dispatch");
     advance(1);
-    check(std::equal(expected.begin(), expected.end(), ps2::g_ram + ee),
-          "RPC publishes the two sectors together at the same tick as IOP");
+    check(std::equal(expected.begin(), expected.end(), ps2::g_ram + ee) &&
+          std::equal(expected.begin(), expected.end(), iop::g_ram + dst),
+          "both restored RPCs publish at the same tick as the direct read");
 }
 
 inline int result() {

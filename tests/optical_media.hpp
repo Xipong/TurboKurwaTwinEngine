@@ -9,7 +9,37 @@
 
 namespace iop_media {
 
+inline void cold_stream() {
+    namespace disc = ps2::disc;
+    constexpr auto sector = disc::kSector;
+    const auto image = optical_fixture::image(20, sector);
+    static bool ready;
+    static unsigned reads;
+    ready = false;
+    reads = 0;
+    const auto reader = [image](std::uint64_t at, void *out, std::size_t n) {
+        if (at >= 24 * sector) {
+            ++reads;
+            std::memset(out, static_cast<int>(at / sector), n);
+        } else std::memcpy(out, image.data() + at, n);
+        return n;
+    };
+    check(disc::open("cold.iso", image.size(), reader, [](std::uint64_t, std::size_t) { return ready; }),
+          "mount cold media for direct streaming");
+    constexpr std::uint32_t dst = 0x120000;
+    iop::set_ram32(dst, file_rpc::kSentinel);
+    call("cdvdman", 59, {24});
+    iop::run(kernel::usec_to_cycles(650) * iop::kClockDivider);
+    check(!call("cdvdman", 57, {1, dst, 0, 0}) && !reads && iop::ram32(dst) == file_rpc::kSentinel,
+          "poll does not fetch or advance when backing bytes are late");
+    ready = true;
+    check(call("cdvdman", 57, {1, dst, 0, 0}) == 1 && reads == 1 && iop::ram32(dst) == 0x18181818u,
+          "the first ready poll receives the original sector");
+    call("cdvdman", 61, {});
+}
+
 inline void volume_transfer() {
+    cold_stream();
     namespace fs = std::filesystem;
     namespace disc = ps2::disc;
     const auto bytes = payload();

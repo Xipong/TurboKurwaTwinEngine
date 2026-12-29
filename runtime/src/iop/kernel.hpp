@@ -82,6 +82,7 @@ enum JobKind : std::uint32_t {
     kJobSifDmaCallback,
     kJobSifBindRetry,
     kJobFsvComplete,
+    kJobCdStream,
     kJobCount
 };
 struct Job {
@@ -95,6 +96,7 @@ void register_job(std::uint32_t kind, JobHandler handler);
 void schedule(std::uint64_t at, const Job &job);
 void cancel_alarms(std::uint32_t handler, std::uint32_t arg);
 std::vector<Job> scheduled_movie_reads();
+std::vector<Job> scheduled_cdvd_calls();
 
 void set_disc_error(std::uint32_t error);
 std::uint32_t disc_error();

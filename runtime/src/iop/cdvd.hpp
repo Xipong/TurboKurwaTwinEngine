@@ -81,8 +81,24 @@ struct Stream {
         buffer_address = address;
     }
 
-    void start(std::uint32_t sector) { position = sector; active = true; }
-    bool can_read(std::uint32_t sectors) const { return active && sectors != 0; }
+    // A nonblocking IOP read polls the window opened by Start/Seek or the
+    // preceding read. A blocking caller owns that position until delivery.
+    std::uint64_t since = 0;
+    int reader = 0;
+    std::uint32_t ticket = 0;
+    Thread *waiting() const {
+        auto *t = reader ? thread(reader) : nullptr;
+        return t && t->waiting(kWaitHle, kJobCdStream) ? t : nullptr;
+    }
+    void cancel_reader() {
+        if (auto *t = waiting()) wake(*t, 0);
+        reader = 0;
+    }
+    void stop() { cancel_reader(); active = false; }
+    void seek(std::uint32_t sector);
+    void start(std::uint32_t sector) { active = true; seek(sector); }
+    void advance(std::uint32_t sectors) { position += sectors; since = now(); }
+    bool can_read(std::uint32_t sectors) const { return active && sectors != 0 && !waiting(); }
     std::uint32_t buffered() const { return active ? full() : 0u; }
 
     // sceCdStStat of a full buffer. cdvdstm.c fills one bank after the other and never the bank the reader is in, so a full buffer holds all
