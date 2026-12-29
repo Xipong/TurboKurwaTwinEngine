@@ -67,12 +67,14 @@ struct ModelStyle {
 
 // std140 model vertex hook: independently authored pose endpoints.
 struct ModelTransform {
-    float matrix[4][4];
-    std::array<float,4> viewport,depth;
+    float matrix[4][4]{};
+    std::array<float,4> viewport{};
+    // Depth scale, bias, divisor and post-viewport horizontal offset in NDC.
+    std::array<float,4> depth{};
 };
 struct ModelSample {
-    ModelTransform left,right;
-    std::array<float,2> time;
+    ModelTransform left{},right{};
+    float time{},x_divisor=1;
     ModelStyle style{};
 };
 static_assert(offsetof(ModelSample,style)==12*16+8 && sizeof(ModelSample)==14*16);

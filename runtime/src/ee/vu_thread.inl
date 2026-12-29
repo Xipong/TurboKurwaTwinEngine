@@ -10,8 +10,6 @@ void sync_vu_thread() {
     while (g_vu_fence.load() == seen) graphics::queue::wait(g_vu_fence, seen);
 }
 
-std::atomic<double> g_vu_idle_ms{0.0};
-
 void run_vu_thread() {
     graphics::queue::role() = graphics::queue::Role::Vu;
     graphics::queue::Ring &in = graphics::queue::vu();
@@ -58,10 +56,9 @@ void run_vu_thread() {
             }
         }
         out.flush();
-        const auto start = std::chrono::steady_clock::now();
         bool found = false;
         if (spin_us > 0) {
-            const auto until = start + std::chrono::microseconds(spin_us);
+            const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(spin_us);
             while (!(found = in.peek(h, payload)) && std::chrono::steady_clock::now() < until) {
 #if defined(__x86_64__) || defined(_M_X64)
                 __builtin_ia32_pause();
@@ -69,7 +66,6 @@ void run_vu_thread() {
             }
         }
         if (!found) in.wait_for_work(50);
-        g_vu_idle_ms.store(g_vu_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 }
 } // namespace
@@ -92,5 +88,4 @@ void drain_vu_thread() {
     if (graphics::queue::role() == graphics::queue::Role::Emulation) sync_vu_thread();
 }
 
-double vu_thread_idle_ms() { return g_vu_idle_ms.load(); }
 std::uint64_t vu1_interpreted_calls() { return vu::interpreted_calls(); }

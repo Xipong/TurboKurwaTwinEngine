@@ -4,9 +4,6 @@
 #ifndef AT1_RIGID_MODEL_TRIANGLES
 #define AT1_RIGID_MODEL_TRIANGLES false
 #endif
-#ifndef UNLIT_MODEL
-#define UNLIT_MODEL false
-#endif
 layout(std430,set=0,binding=1) readonly buffer Geometry { uvec4 world_geometry[]; };
 struct ModelParameters {
     uvec4 info;
@@ -107,7 +104,7 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     precise mat4 normal=p.normal;
     precise vec4 position=vec4(vertex.position.xyz,1.0);
     precise vec3 source_stq=vertex.stq.xyz;
-    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && program==5u) {
+    if(!AT1_RIGID_MODEL_TRIANGLES && program==5u) {
         // The source envelope carries four weights in XYZ.W, normal.W and
         // ST.ZW; its fifth weight is the remaining base-pose contribution.
         precise vec4 weights=vec4(vertex.position.w,vertex.normal.w,vertex.stq.zw);
@@ -121,17 +118,17 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
         result.clip=native_model_position(world_rigid_chart,position.xyz);
     }
     precise vec4 color=vertex.color;
-    if(!UNLIT_MODEL && (program==0u || program==1u || program==5u || program==11u)) {
+    if(program==0u || program==1u || program==5u || program==11u) {
         precise vec3 light=max(model_product3(model_light_basis(normal,p),vertex.normal.xyz),vec3(0.0));
         precise vec3 intensity=min(model_light_color(light,p)+p.light_color[3].xyz,vec3(1.0));
         color=vec4(intensity*color.xyz,color.w);
-    } else if(!UNLIT_MODEL && (program==3u || program==4u)) {
+    } else if(program==3u || program==4u) {
         color=model_gloss(vertex,model,p);
     } else if(program==9u || program==10u) {
         color=color*p.color;
     }
     if(program==7u || program==10u) {source_stq=vec3(source_stq.xy+p.eye.xy,source_stq.z);}
-    if(!UNLIT_MODEL && program==8u) {
+    if(program==8u) {
         // Animated UV values can retain raw packed integer bits from an
         // earlier native model. Normalize before arithmetic, never as NaNs.
         source_stq.x=model_normalize(model_normalize(source_stq.x)+model_normalize(p.eye.x));
@@ -139,14 +136,14 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     }
     precise float reciprocal=model_reciprocal(result.clip.w);
     result.stq=source_stq*reciprocal;
-    if(!UNLIT_MODEL && program==8u) {
+    if(program==8u) {
         result.stq.x=model_normalize(model_normalize(source_stq.x)*model_normalize(reciprocal));
         result.stq.y=model_normalize(model_normalize(source_stq.y)*model_normalize(reciprocal));
     }
     result.color=model_color(color);
     result.raw_color=uvec2(model_fixed(color.x,0u),model_fixed(color.y,0u));
     result.fog=((program==0u || program==5u)?0.0:1.0);
-    if(!UNLIT_MODEL && program==2u) {
+    if(program==2u) {
         precise float fog=clamp((result.clip.z*reciprocal-p.fog.y)*p.fog.x,0.0,1.0);
         result.fog=float((uint(trunc(fog*4080.0))>>4u)&255u)/255.0;
     }
@@ -161,6 +158,57 @@ vec2 world_model_uv_offset() {
     return vec2(model_number(value.x),model_number(value.y));
 }
 
+// Both the ordinary mesh and a joined run address the same resident SoA.
+// Addresses are absolute vec4 slots. The stride includes any guard vertices.
+struct UnlitCorner {
+    vec2 position;
+    vec4 color;
+    vec3 st;
+    uvec3 codes;
+    float delta;
+    bool truncate_alpha;
+};
+
+float unlit_alpha(uint address,bool gain) {
+    precise float alpha=uintBitsToFloat(world_geometry[address].w);
+    if(gain) alpha*=world_model.color.w;
+    precise float stored=float(model_fixed(alpha,0u)&255u)/255.0;
+    return (stored*255.0)*world_view.tint.w;
+}
+
+bool unlit_corner(uvec3 addresses,uint stride,uint corner,bool odd,bool interpolate_color,
+                  bool test_alpha,out UnlitCorner value) {
+    precise mat4 chart=world_unlit_chart(world_model.camera);
+    ModelTriangle tri=project_model_triangle(chart,uintBitsToFloat(world_geometry[addresses.x].xyz),
+        uintBitsToFloat(world_geometry[addresses.y].xyz),uintBitsToFloat(world_geometry[addresses.z].xyz));
+    uint program=world_model.info.x;
+    if(!model_triangle_visible(world_model.clip,tri.x,tri.y,tri.w,program==6u || program==9u,odd)) return false;
+    uvec2 xy=uvec2(model_fixed(tri.x[corner],4u),model_fixed(tri.y[corner],4u))&uvec2(65535u);
+    precise vec2 logical=(vec2(xy)-world_view.xy_kind.xy)/16.0;
+    value.position=world_aperture(logical);
+    precise vec3 depth=tri.z;
+    value.codes=(uvec3(model_fixed(max(depth.x,0.0),4u),model_fixed(max(depth.y,0.0),4u),
+        model_fixed(max(depth.z,0.0),4u))>>4u)&16777215u;
+    value.delta=float(int(value.codes[corner])-int(value.codes.x));
+    uvec3 colors=addresses+2u*stride;
+    bool gain=program==9u || program==10u;
+    precise vec4 color=uintBitsToFloat(world_geometry[interpolate_color ? colors[corner] : colors.z]);
+    if(gain) color=color*world_model.color;
+    value.color=(model_color(color)*255.0)*world_view.tint;
+    value.truncate_alpha=false;
+    if(test_alpha) {
+        precise float a=unlit_alpha(colors.x,gain);
+        precise float b=unlit_alpha(colors.y,gain);
+        precise float c=unlit_alpha(colors.z,gain);
+        value.truncate_alpha=a!=b || a!=c;
+    }
+    precise vec3 stq=uintBitsToFloat(world_geometry[addresses[corner]+3u*stride].xyz);
+    if(program==7u || program==10u) stq.xy+=world_model_uv_offset();
+    stq=stq*tri.inverse[corner];
+    value.st=vec3(stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*stq.z,stq.z);
+    return true;
+}
+
 ModelResult world_model_vertex(uint index, uint color_index) {
     uint count=world_view.source_count;
     uint stride=count*4u;
@@ -169,7 +217,7 @@ ModelResult world_model_vertex(uint index, uint color_index) {
         world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+color_index*4u));
     ModelParameters model=world_model;
     model.eye.xy=world_model_uv_offset();
-    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
+    if(!AT1_RIGID_MODEL_TRIANGLES && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
         uint first=world_view.floor_info.z;
         precise float residual=uintBitsToFloat(world_auxiliary[first+index/4u][index%4u]);
         precise vec4 prefix=uintBitsToFloat(world_auxiliary[first+(count+3u)/4u+index]);
