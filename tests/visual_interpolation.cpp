@@ -35,10 +35,17 @@ static void rewind_held_key() {
 }
 
 static void attribute_rounding() {
+    // At this phase the rounded product gives 240.5. A fused operation
+    // returns the preceding float, which rounds to the wrong tint byte.
+    constexpr float phase=0x1.f72c1ap-1f;
+    check(mix_component(212,241,phase)==240.5f);
+    check(mix_tint(212,241,phase)==241);
+    check(std::signbit(mix_components({-0.f,0,0,0},{0.f,0,0,0},0.f)[0]));
+    check(!std::signbit(mix_components({-0.f,0,0,0},{0.f,0,0,0},1.f)[0]));
     const auto check_vector=[](const Vector &a,const Vector &b,float t) {
         const auto mixed=mix_components(a,b,t);
         for(unsigned i=0;i<4;++i) {
-            const auto expected=std::lerp(a[i],b[i],t);
+            const auto expected=mix_component(a[i],b[i],t);
             check(std::bit_cast<std::uint32_t>(mixed[i])==std::bit_cast<std::uint32_t>(expected));
         }
     };
@@ -60,7 +67,7 @@ static void attribute_rounding() {
         const auto ca=next(),cb=next();
         std::uint32_t expected=0;
         for(unsigned shift=0;shift<32;shift+=8) {
-            const auto value=std::lerp(float((ca>>shift)&255),float((cb>>shift)&255),t);
+            const auto value=mix_component(float((ca>>shift)&255),float((cb>>shift)&255),t);
             expected|=std::uint32_t(std::lround(value))<<shift;
         }
         check(mix_tint(ca,cb,t)==expected);

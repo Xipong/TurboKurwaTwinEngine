@@ -23,13 +23,25 @@ using scene_source::Matrix;
 using scene_source::Vector;
 inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 
-// The camera shader uses the same noncontracted std::lerp sequence.
+// Match effect_camera.vert. A library lerp can fuse the multiply-add and
+// change a rounded colour channel by one even for finite byte inputs.
 // Attributes are independent lanes. In particular -0 to +0 can have a
 // different sign from the first endpoint even when all lanes compare equal.
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
 #pragma GCC optimize ("fp-contract=off")
 #endif
+inline float mix_component(float a,float b,float t) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    if(t==0)return a;
+    if(t==1)return b;
+    if(!(t>0 && t<1) || !std::isfinite(a) || !std::isfinite(b))return std::lerp(a,b,t);
+    if((a<=0 && b>=0) || (a>=0 && b<=0))return t*b+(1-t)*a;
+    const auto value=a+t*(b-a);
+    return b>a ? std::min(b,value) : std::max(b,value);
+}
 inline Vector mix_components(const Vector &a,const Vector &b,float t) noexcept {
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -57,7 +69,7 @@ inline Vector mix_components(const Vector &a,const Vector &b,float t) noexcept {
     }
 #endif
     Vector out;
-    for(unsigned i=0;i<4;++i)out[i]=std::lerp(a[i],b[i],t);
+    for(unsigned i=0;i<4;++i)out[i]=mix_component(a[i],b[i],t);
     return out;
 }
 #if defined(__GNUC__) && !defined(__clang__)
