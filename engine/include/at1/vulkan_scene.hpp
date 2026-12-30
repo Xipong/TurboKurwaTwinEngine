@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1/material_pipeline.hpp"
+#include "at1/model_vertex.hpp"
 #include "at1/vulkan_draw_calls.hpp"
 #include "at1/texture_resource_manager.hpp"
 
@@ -48,13 +49,6 @@ struct ParameterBinding {
 };
 
 using SpriteParameters=ParameterBinding;
-// A resident mesh retains object space XYZ, unscaled UV and byte colors.
-// A material change does not require baking and uploading new vertices.
-struct ModelVertex {
-    float x,y,z,u,v;
-    std::uint8_t r,g,b,a;
-};
-static_assert(sizeof(ModelVertex)==24 && offsetof(ModelVertex,r)==20);
 
 // Shader inputs at each draw. RGB can exceed one before texture modulation.
 // Coverage saturates at one. Use zero scale and a bias for constant channels.

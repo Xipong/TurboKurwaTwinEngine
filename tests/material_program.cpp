@@ -9,6 +9,83 @@ struct Context {
     std::uint64_t tex0{},tex1{},clamp{},scissor{},alpha{},test{},fba{},frame{},zbuf{};
 };
 
+namespace hw=ps2::renderer::gpu::hw;
+using ps2::renderer::material_program::base_program;
+static_assert(hw::scene_x_projection(1.f)==0u && hw::scene_x_projection(.75f)==1u &&
+              hw::scene_x_projection(.5f)==0x3f000000u);
+static_assert(hw::kSceneRasterWords==25 && hw::raster_word::count==44);
+
+// Start with raw TEST, FRAME and ZBUF. The extended draw has deliberately
+// nonzero parameters after the 25-word source program.
+static bool attachment_writes() {
+    constexpr unsigned z=1u<<16,always=z|(1u<<17),gequal=z|(2u<<17),date=1u<<14;
+    struct Case { unsigned test,format,mask;bool zmask,color,depth,needs_depth; };
+    constexpr Case cases[]{
+        {0,0,0,false,true,false,false},
+        {z,0,0,false,false,false,false},
+        {always,0,~0u,false,false,true,true},
+        {always,0,~0u,true,false,false,false},
+        {gequal,0,0,true,true,false,true},
+        {gequal,0,~0u,true,false,false,false},
+        {gequal|date,1,0,false,false,false,false},
+        {always,1,0xffffffu,true,false,false,false},
+        {always,0,0xffffffu,true,true,false,false},
+        {gequal|1u,0,0,false,false,false,false}, // KEEP
+        {gequal|0x1001u,0,0,false,true,false,true}, // FB_ONLY
+        {gequal|0x2001u,0,0,false,false,true,true}, // ZB_ONLY
+        {gequal|0x2001u,0,0,true,false,false,false},
+        {gequal|0x3001u,0,0xffffffu,false,false,false,false}, // RGB_ONLY
+        {gequal|0x3001u,0,0xfffffeu,false,true,false,true},
+        {gequal|0x3003u,0,0xffffffu,false,true,true,true}, // ATST ALWAYS
+        {z,2,~0u,false,true,true,true}, // packed formats remain conservative
+    };
+    for(const auto &c:cases) {
+        Context context;
+        context.test=c.test;
+        context.frame=(std::uint64_t(c.format)<<24)|(std::uint64_t(c.mask)<<32);
+        context.zbuf=std::uint64_t(c.zmask)<<32;
+        const auto program=base_program(State{},0,context,640);
+        std::array<std::uint32_t,44> draw;
+        draw.fill(~0u);
+        std::copy(program.setup.begin(),program.setup.end(),draw.begin());
+        const std::uint32_t *inputs[]{program.setup.data(),draw.data()};
+        for(const auto *s:inputs) {
+            const auto writes=hw::scene_attachment_writes(s);
+            if(writes.color!=c.color || writes.depth!=c.depth || writes.needs_depth!=c.needs_depth ||
+               writes.any()!=(c.color||c.depth))return false;
+        }
+    }
+    return true;
+}
+
+// Shader ABI for a 32 x 8 image. Check exact packed words independently
+// of the C++ field offsets, including invalid regions and both repeat axes.
+static bool triangle_address() {
+    struct Case { unsigned modes,u0,u1,v0,v1;std::array<std::uint32_t,6> chart; };
+    constexpr Case cases[]{
+        {4,2,9,1,5,{31,~0u,0xffff0000u,7u<<16,0,1}},
+        {1,2,9,1,5,{~0u,7,31u<<16,0xffff0000u,0,1}},
+        {10,2,9,1,5,{~0u,~0u,0x90002,0x50001,0,7}},
+        {15,3,8,2,4,{3,2,0xffff0000u,0xffff0000u,0x40008,0}},
+        {2,9,2,1,5,{~0u,7,0x20009,0xffff0000u,0,2}},
+        {8,2,9,1,8,{31,~0u,0xffff0000u,0x80001,0,4}},
+    };
+    for(const auto &c:cases) {
+        Context context;
+        context.tex0=(5ull<<26)|(3ull<<30);
+        context.clamp=c.modes|(c.u0<<4)|(c.u1<<14)|(std::uint64_t(c.v0)<<24)|(std::uint64_t(c.v1)<<34);
+        const auto program=base_program(State{},16,context,640);
+        std::array<std::uint32_t,44> draw;
+        draw.fill(0xa5a5a5a5u);
+        std::copy(program.setup.begin(),program.setup.end(),draw.begin());
+        auto expected=draw;
+        std::copy(c.chart.begin(),c.chart.end(),expected.begin()+26);
+        hw::compile_triangle_address(draw);
+        if(draw!=expected)return false;
+    }
+    return true;
+}
+
 int main() {
     using Raster=ps2::renderer::gpu::hw::SceneRasterState;
     ps2::renderer::material_program::Compiler compiler;
@@ -40,5 +117,7 @@ int main() {
     if(magnify.selects_mip() || magnify.mip_top)return 4;
     const auto &plain=compiler.acquire(state,0,context,1280);
     if(plain.mip_policy || plain.mip_top || (plain.setup[Raster::draw_flags]&Raster::texturing))return 5;
+    if(!attachment_writes())return 6;
+    if(!triangle_address())return 7;
     return 0;
 }

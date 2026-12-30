@@ -4,6 +4,7 @@
 #include "ee/vu1.hpp"
 #include "vif.hpp"
 #include "ee/hw.hpp"
+#include "ps2/gif_tag.hpp"
 #include "ps2/system.hpp"
 #include "ps2/state.hpp"
 #include "ps2/vu_executor.hpp"
@@ -80,24 +81,6 @@ __attribute__((noinline)) void xgkick_wrapped(std::uint32_t first, std::uint32_t
     output::transfer(buffer, count);
 }
 
-// The packet walk and the diagnostic dump must agree on NREG=0 (16 lanes)
-// and on the padding qword of an odd REGLIST payload.
-struct KickTag {
-    std::uint32_t nloop;
-    bool eop;
-    std::uint32_t flg, nreg, body;
-};
-constexpr KickTag decode_tag(std::uint64_t tag) {
-    const auto loops = static_cast<std::uint32_t>(tag) & 0x7fffu;
-    const auto mode = static_cast<std::uint32_t>(tag >> 58) & 3u;
-    const auto lanes = static_cast<std::uint32_t>(tag >> 60);
-    const auto regs = lanes ? lanes : 16u;
-    const auto words = mode == 0 ? loops * regs : mode == 1 ? (loops * regs + 1) / 2 : loops;
-    return {loops, bool(tag & 0x8000u), mode, regs, words};
-}
-static_assert(decode_tag(2).body == 32);
-static_assert(decode_tag((1ull << 60) | (1ull << 58) | 3).body == 2);
-
 // The packet is only measured here (one 8-byte read per GIF tag); the bytes are handed over where they lie in the data memory,
 // which the output sink copies before it returns, so nothing is copied twice and no 16 KiB buffer is set up for each kick.
 void xgkick(std::uint32_t address) {
@@ -105,12 +88,10 @@ void xgkick(std::uint32_t address) {
     std::uint32_t q = first, count = 0;
     bool done = false, cut = false;
     while (!done && count < qwords) {
-        std::uint64_t tag;
-        std::memcpy(&tag, g_vu1_mem + (q & 1023u)*16, 8);
+        const auto tag = gif::Tag::read(g_vu1_mem + (q & 1023u)*16);
         ++q;
         ++count;
-        const auto decoded = decode_tag(tag);
-        const auto body = decoded.body;
+        const auto body = tag.body_qwords();
         if (body > qwords - count) {
             // The data of this tag is more than the whole memory holds, so it is no tag but vertex data or other noise: the tag and what
             // follows it are not sent; what came before it is a whole number of tags.
@@ -120,7 +101,7 @@ void xgkick(std::uint32_t address) {
         }
         q += body;
         count += body;
-        done = decoded.eop;
+        done = tag.eop();
     }
     g_kicks[g_kick_count++ & 7u] = KickNote{first, count, g_vu1_entry & 16383u, cut || !done};
     if (count) {
@@ -194,10 +175,10 @@ std::string describe_packet(std::uint32_t address) {
     std::string out;
     std::uint32_t q = address & (qwords - 1), count = 0;
     for (int i = 0; i < 10 && count < qwords; ++i) {
-        std::uint64_t lo, hi;
-        std::memcpy(&lo, g_vu1_mem + q * 16, 8);
+        const auto tag = gif::Tag::read(g_vu1_mem + q * 16);
+        std::uint64_t hi;
         std::memcpy(&hi, g_vu1_mem + q * 16 + 8, 8);
-        const auto [nloop, eop, flg, nreg, body] = decode_tag(lo);
+        const auto body = tag.body_qwords();
         const std::uint32_t at = q;
         ++count;
         const std::uint32_t take = std::min(body, qwords - count);
@@ -205,9 +186,10 @@ std::string describe_packet(std::uint32_t address) {
         q = (q + 1 + take) & (qwords - 1);
         char line[220];
         std::snprintf(line, sizeof line, "[vu1]   tag at 0x%03X: %016llX %016llX  NLOOP %u EOP %u FLG %u NREG %u, %u data qwords, next tag at 0x%03X%s\n", at,
-                      static_cast<unsigned long long>(hi), static_cast<unsigned long long>(lo), nloop, eop ? 1u : 0u, flg, nreg, body, q, take < body ? " (past the end of the memory)" : "");
+                      static_cast<unsigned long long>(hi), static_cast<unsigned long long>(tag.bits), tag.loops(), unsigned(tag.eop()),
+                      tag.mode(), tag.nreg(), body, q, take < body ? " (past the end of the memory)" : "");
         out += line;
-        if (eop) return out;
+        if (tag.eop()) return out;
     }
     out += "[vu1]   (no tag with EOP 1 in the first ten)\n";
     return out;

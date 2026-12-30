@@ -62,7 +62,16 @@ It checks cutout RGB rounding, alpha thresholds and canvas scale on the device.
 
 Run `ps2_model_vertex` with a software Vulkan device or add `--gpu` for a
 hardware device. It checks actual pixels after sparse packing, interpolation,
-material changes and page eviction.
+material changes and page eviction. Run `ps2_recording_upload` with the same
+device selection to check buffer leases across recorded, cancelled and
+completed draws.
+
+The CPU suite checks geometry before recording. `model_projection` and
+`raster_projection` cover clipping, visibility, winding and transforms.
+`gs_local_memory` and `local_texture` exercise circular GS storage, CLUT
+selection, mip chains and exact comparison of dirty regions. `atlas_tiles`
+checks indexed color, border coverage, subpixel alignment and cache reuse
+across alternating palettes. These tests run without Vulkan or game data.
 
 ## Integration
 

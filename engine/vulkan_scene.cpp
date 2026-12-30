@@ -1,4 +1,5 @@
 #include "at1/vulkan_scene.hpp"
+#include "at1/vulkan_attachment_copy.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -13,13 +14,8 @@ bool can_transfer_snapshot(const Pass &pass) {
 
 void copy_snapshot(At1VkEncoder encoder,const Pass &pass) {
     const auto [x,y,width,height]=pass.scissor;
-    auto from=At1VkImageSlice{};
-    from.texture=pass.snapshot_source;
-    from.origin={x,y};
-    auto to=from;
-    to.texture=pass.color;
-    const At1VkImageSize size{width,height,1};
-    at1VkEncoderCopyTextureToTexture(encoder,&from,&to,&size);
+    const At1VkImageOffset origin{x,y};
+    copy_attachments(encoder,{width,height,1},std::array{std::pair{pass.snapshot_source,pass.color}},origin,origin);
 }
 
 } // namespace

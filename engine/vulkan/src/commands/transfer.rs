@@ -567,9 +567,9 @@ pub unsafe extern "C" fn at1VkEncoderReserveUpload(
         fail(&encoder.device, "Upload reservation requires a native host-upload buffer");
         return ptr::null_mut();
     }
-    if buffer.upload_reserved.swap(true, Ordering::AcqRel) { return ptr::null_mut(); }
-    let pointer = buffer.mapped_ptr().unwrap().as_ptr();
-    state.native.as_mut().unwrap().uploads.push(UploadLease { buffer, capacity, bytes: None });
+    let Some(page) = RecordedBuffer::try_upload(buffer) else { return ptr::null_mut(); };
+    let pointer = page.0.mapped_ptr().unwrap().as_ptr();
+    state.native.as_mut().unwrap().uploads.push(UploadLease { page, capacity, bytes: None });
     pointer.cast()
 }
 #[no_mangle]
@@ -581,14 +581,14 @@ pub unsafe extern "C" fn at1VkEncoderSealUpload(
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.upload_state() else { return 0; };
     let Some(upload) = state.native.as_mut().unwrap().uploads.iter_mut()
-        .find(|p| Arc::as_ptr(&p.buffer) == b.cast()) else {
+        .find(|p| Arc::as_ptr(&p.page.0) == b.cast()) else {
         fail(&encoder.device, "Upload page has no recording owner"); return 0;
     };
     if upload.bytes.is_some() || bytes > upload.capacity {
         state.failed = true;
         fail(&encoder.device, "Invalid upload publication"); return 0;
     }
-    if let Err(error) = upload.buffer.flush(0, bytes) {
+    if let Err(error) = upload.page.0.flush(0, bytes) {
         driver_error(&encoder.device, error); state.failed = true; return 0;
     }
     upload.bytes = Some(bytes);
@@ -934,6 +934,49 @@ mod tests {
         pitch.imageHeight = 0;
         assert_eq!(buffer_layout(&mut region, format, &pitch, 72), Ok(64));
         assert_eq!((region.buffer_row_length, region.buffer_image_height), (0, 0));
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn small_sampled_images_bound_allocator_growth() {
+        unsafe {
+            let handle = test_api::device(ptr::null());
+            let device = ref_handle::<Device, _>(handle);
+            let desc = At1VkTextureDescriptor {
+                size: At1VkImageSize { width: 512, height: 512, layers: 1 },
+                mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
+                usage: At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst,
+                ..Default::default()
+            };
+            // Keep enough images live to cross the first 32 MiB pool. Live
+            // image bytes alone cannot reveal an oversized backing block.
+            let mut held = Vec::new();
+            let mut previous = device.image_allocator.lock().capacity();
+            let mut growth = Vec::new();
+            let mut dedicated = 0;
+            for n in 1..=40 {
+                let texture = at1VkDeviceCreateTexture(handle, &desc);
+                assert!(!texture.is_null(), "failed to create image {n}");
+                held.push(texture);
+                let image = ref_handle::<Texture, _>(texture);
+                let req = device.raw.get_image_memory_requirements(image.raw);
+                if let TextureStorage::Owned(Some(allocation)) = &image.storage {
+                    dedicated += u32::from(allocation.is_dedicated());
+                }
+                let capacity = device.image_allocator.lock().capacity();
+                if capacity > previous {
+                    growth.push((n, capacity - previous, req.size.next_multiple_of(req.alignment)));
+                }
+                previous = capacity;
+            }
+            for texture in held { at1VkTextureRelease(texture); }
+            at1VkDeviceRelease(handle);
+
+            eprintln!("dedicated images {dedicated}/40, pool growth (image, bytes, aligned requirement): {growth:?}");
+            assert!(!growth.is_empty(), "expected at least one backing allocation");
+            assert!(growth.iter().all(|&(_, bytes, required)| bytes <= required.max(16 * 1024 * 1024)),
+                    "oversized image allocation: {growth:?}");
+        }
     }
 
     #[test]

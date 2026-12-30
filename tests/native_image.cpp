@@ -67,7 +67,72 @@ static void palette_publication() {
     assert(key!=replacement::lookup_name(*digest,tex0,texa,{},2,palette));
 }
 
+static void palette_layouts() {
+    namespace gs=ps2::gs;
+    using ps2::scene_source::PaletteSource;
+    assert(!PaletteSource::for_texture({2},0));
+    PaletteSource tail{{2},508,8};
+    assert(tail.valid_extent());
+    tail.first=512;
+    assert(!tail.valid_extent());
+    tail.first=0;tail.count=513;
+    assert(!tail.valid_extent());
+    tail.count=0;
+    assert(!tail.valid_extent());
+    for(unsigned psm=0;psm<64;++psm) {
+        const auto expected=psm==19 || psm==27 ? 256u : psm==20 || psm==36 || psm==44 ? 16u : 0u;
+        assert(gs::palette_entries(psm)==expected);
+        assert(gs::is_indexed(psm)==(expected!=0));
+        assert(gs::is_four(psm)==(expected==16));
+        assert(gs::is_eight(psm)==(expected==256));
+    }
+    // Each two-row block stores four groups of eight. Check the physical
+    // address and the actual published palette against the same fixed map.
+    constexpr unsigned offsets[]{0,16,8,24};
+    image::Registry registry;
+    auto physical=image::capture_level({16,16,0},[](unsigned x,unsigned y){return 16*y+x;});
+    const auto palette=registry.load_palette(physical,{{2},0,256,0,0,image::PaletteOrder::index8});
+    assert(palette && palette->covers(256));
+    for(unsigned i=0;i<256;++i) {
+        const unsigned expected=i/32*32+offsets[i/8%4]+i%8;
+        const auto [x,y]=gs::csm1_position(i,true);
+        assert(x==expected%16 && y==expected/16);
+        assert(palette->entries[i]==expected);
+    }
+    const auto small=registry.load_palette(physical,{{2},240,16,0,0,image::PaletteOrder::index4});
+    assert(small && small->covers(16));
+    for(unsigned i=0;i<16;++i) {
+        const auto [x,y]=gs::csm1_position(i,false);
+        assert(x==i%8 && y==i/8);
+        assert(small->entries[i]==i%8+16*(i/8));
+    }
+    for(unsigned csa=0;csa<32;++csa) {
+        for(const auto cpsm:{gs::PSMCT16,gs::PSMCT16S,gs::PSMCT32}) {
+            const auto bank=cpsm==gs::PSMCT32 ? csa%16 : csa;
+            const auto binding=(std::uint64_t(cpsm)<<51)|(std::uint64_t(csa)<<56);
+            const auto smallRange=gs::clut_range(binding|(std::uint64_t(gs::PSMT4)<<20));
+            const auto largeRange=gs::clut_range(binding|(std::uint64_t(gs::PSMT8)<<20));
+            const auto smallSource=PaletteSource::for_texture({2},binding|(std::uint64_t(gs::PSMT4)<<20));
+            const auto largeSource=PaletteSource::for_texture({2},binding|(std::uint64_t(gs::PSMT8)<<20));
+            assert(smallSource.valid_extent() && smallSource.first==16*bank && smallSource.count==16);
+            assert(largeSource.valid_extent() && largeSource.first==16*bank && largeSource.count==256);
+            assert(smallSource.order==image::PaletteOrder::index4 && largeSource.order==image::PaletteOrder::index8);
+            assert(registry.load_palette(physical,largeSource)==palette);
+            assert(smallRange.first==16*bank && smallRange.count==16);
+            assert(largeRange.first==16*bank && largeRange.count==(cpsm==gs::PSMCT32 ? 256-16*bank : 256));
+        }
+        for(const unsigned n:{16u,256u}) {
+            const auto psm=n==16 ? gs::PSMT4 : gs::PSMT8;
+            const auto linear=gs::clut_range((std::uint64_t(psm)<<20)|(1ull<<55)|(std::uint64_t(csa)<<56));
+            const auto source=PaletteSource::for_texture({2},(std::uint64_t(psm)<<20)|(1ull<<55)|(std::uint64_t(csa)<<56));
+            assert(source.valid_extent() && source.first==16*csa && source.count==n && source.order==image::PaletteOrder::linear);
+            assert(linear.first==16*csa && linear.count==n);
+        }
+    }
+}
+
 int main() {
+    palette_layouts();
     capture_and_upload();
     palette_publication();
     namespace tiles=ps2::capture_tiles;

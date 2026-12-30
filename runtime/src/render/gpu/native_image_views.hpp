@@ -92,7 +92,7 @@ public:
 
     std::shared_ptr<const Palette> palette(const std::shared_ptr<const Image> &image,
                                           const scene_source::PaletteSource &selection) {
-        if(!image || selection.first>=512)return {};
+        if(!image || !selection.valid_extent())return {};
         const PaletteKey key{image->revision,selection.count,
                              selection.row,selection.column,std::uint32_t(selection.order)};
         if(const auto found=palettes_.find(key);found!=palettes_.end())return found->second.palette;
@@ -113,14 +113,12 @@ public:
         if(!selection.image.object || !selection.width || !selection.height ||
            !selection.levels || selection.levels>7)return {};
         const auto format=selection.format;
-        const bool four=format==0x14 || format==0x24 || format==0x2c;
-        const bool indexed=four || format==0x13 || format==0x1b;
-        const unsigned colors=four ? 16 : 256;
+        const unsigned colors=gs::palette_entries(format);
         Texture texture;
         texture.width=selection.width;texture.height=selection.height;
         texture.levels=selection.levels;texture.texa=selection.texa;texture.aem=selection.aem;
         Dependencies dependencies;
-        if(indexed) {
+        if(colors) {
             const auto &source=selection.palette;
             if(!source.image.object || source.count<colors)return {};
             auto image=observe(source.image,dependencies);

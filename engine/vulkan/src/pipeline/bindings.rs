@@ -98,6 +98,7 @@ impl BindingPlan {
         -> Result<Arc<DescriptorSet>, String> {
         let device = &layout.device;
         let mut resources = Vec::with_capacity(source.len());
+        let mut upload_end = 0;
         let mut dynamic = Vec::new();
         let mut values: SmallVec<[DescriptorValue; 16]> = SmallVec::with_capacity(source.len());
         for (&rule, input) in self.rules.iter().zip(source) {
@@ -117,6 +118,7 @@ impl BindingPlan {
                     }
                     if is_dynamic { dynamic.push((input.offset, size, buffer.size, alignment)); }
                     let info = vk::DescriptorBufferInfo::default().buffer(buffer.raw).offset(input.offset).range(size);
+                    if buffer.memory == At1VkMemory_Upload { upload_end = resources.len() + 1; }
                     resources.push(BindingResource::Buffer(buffer));
                     DescriptorValue { buffer: info }
                 }
@@ -147,7 +149,7 @@ impl BindingPlan {
             device.raw.update_descriptor_set_with_template(raw, update, values.as_ptr().cast());
         }
         device.counters.descriptor_sets.fetch_add(1, Ordering::Relaxed);
-        Ok(Arc::new(DescriptorSet { device: device.clone(), raw, layout: layout.clone(), resources, dynamic }))
+        Ok(Arc::new(DescriptorSet { device: device.clone(), raw, layout: layout.clone(), resources, upload_end, dynamic }))
     }
 }
 

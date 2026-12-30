@@ -1002,16 +1002,17 @@ unsafe fn open_device(
     const MIB: u64 = 1024 * 1024;
     // No implicit 256 MiB first block on the first frame (#244). Separate host
     // and device ranges grow only when needed; oversized resources dedicate.
-    let allocator = match Allocator::new(&AllocatorCreateDesc {
+    let create_pool = |device_initial, device_limit| Allocator::new(&AllocatorCreateDesc {
         instance: adapter.instance.raw.clone(),
         device: raw.clone(),
         physical_device: adapter.raw,
         debug_settings: Default::default(),
         buffer_device_address: false,
-        allocation_sizes: AllocationSizes::new(16 * MIB, 4 * MIB)
-            .with_max_device_memblock_size(64 * MIB)
+        allocation_sizes: AllocationSizes::new(device_initial, 4 * MIB)
+            .with_max_device_memblock_size(device_limit)
             .with_max_host_memblock_size(16 * MIB),
-    }) {
+    });
+    let allocator = match create_pool(16 * MIB, 64 * MIB) {
         Ok(allocator) => allocator,
         Err(e) => {
             raw.destroy_semaphore(timeline, None);
@@ -1022,18 +1023,9 @@ unsafe fn open_device(
     // Linear buffers and optimal images have independent suballocation pools.
     // Keeping their VkDeviceMemory objects separate avoids mixed-granularity
     // fragmentation and makes transfer source/destination ownership explicit.
-    // Image blocks are still pooled and grow lazily; they are not per-image
-    // dedicated allocations or an unconditional large startup reservation.
-    let image_allocator = match Allocator::new(&AllocatorCreateDesc {
-        instance: adapter.instance.raw.clone(),
-        device: raw.clone(),
-        physical_device: adapter.raw,
-        debug_settings: Default::default(),
-        buffer_device_address: false,
-        allocation_sizes: AllocationSizes::new(32 * MIB, 4 * MIB)
-            .with_max_device_memblock_size(64 * MIB)
-            .with_max_host_memblock_size(16 * MIB),
-    }) {
+    // A newly visible tile can grow the pool during command recording.
+    // Cap pooled growth at 16 MiB. Larger images receive individual blocks.
+    let image_allocator = match create_pool(8 * MIB, 16 * MIB) {
         Ok(allocator) => allocator,
         Err(e) => {
             drop(allocator);

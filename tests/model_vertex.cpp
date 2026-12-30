@@ -17,7 +17,8 @@ namespace {
 namespace scene = at1::vulkan_scene;
 using Color = std::array<std::uint8_t,4>;
 constexpr unsigned width=64, height=8;
-static_assert(sizeof(scene::ModelVertex)==24);
+using ps2::mesh::ModelVertex;
+static_assert(sizeof(ModelVertex)==24);
 
 void check(bool ok, const char *why) {
     if (!ok) throw std::runtime_error(why);
@@ -67,7 +68,7 @@ void exercise(At1VkDevice device,bool adjusted) {
     // The outer strips use ordinary clip vertices. The inner strips sample
     // the same two texels from identical input UVs using distinct UV scales.
     std::array<scene::Vertex,12> clip{};
-    std::array<scene::ModelVertex,64> local{};
+    std::array<ModelVertex,64> local{};
     unsigned i=0;
     for (auto index:{0,1,2,1,3,2}) {
         const float x=(index&1) ? .25f : -.25f, y=(index&2) ? -1.f : 1.f;
@@ -80,17 +81,19 @@ void exercise(At1VkDevice device,bool adjusted) {
     const auto streamed=buffer(device,sizeof clip,At1VkBufferUsage_Vertex,clip.data());
     // Two sparse quads, with a restart and bit 63 set. Keep their published
     // slice through two page rollovers, then verify its actual rendered pixels.
-    ps2::renderer::gpu::hw::NativeModelStrips<scene::ModelVertex> strips;
-    constexpr auto faces=(std::uint64_t{3}<<62)|12;
+    ps2::renderer::gpu::hw::NativeModelStrips strips;
+    ps2::mesh::StripFaces topology;
+    check(topology.append(4) && topology.append(56) && topology.append(4),"strip restart");
+    const auto faces=topology.faces & ((std::uint64_t{3}<<62)|12);
     const auto range=strips.acquire(device,local,faces,false);
     const auto &models=range.page;
     const auto first=range.first;
     strips.flush();
-    check(range.bytes==8*sizeof(scene::ModelVertex)+12*sizeof(std::uint32_t),"sparse model size");
+    check(range.bytes==8*sizeof(ModelVertex)+12*sizeof(std::uint32_t),"sparse model size");
     const auto reused=strips.acquire(device,local,faces,false);
     check(reused.page==models && reused.first==first && strips.hits==1,"reuse published strip");
     const auto gap=strips.acquire(device,local,0b10100,false);
-    check(gap.first>=first+12 && gap.bytes==5*sizeof(scene::ModelVertex)+6*sizeof(std::uint32_t),
+    check(gap.first>=first+12 && gap.bytes==5*sizeof(ModelVertex)+6*sizeof(std::uint32_t),
           "single shared corner");
     for (auto mask:{0u,1u,2u,8u}) {
         bool rejected=false;
@@ -159,7 +162,7 @@ void exercise(At1VkDevice device,bool adjusted) {
     draws.push_back({image.group(),6,6});
     // A clip draw followed by a new index page. Selectively discard a
     // nearer, contrasting overlay using the indexed draw's firstInstance.
-    std::array<scene::ModelVertex,4> overlay{};
+    std::array<ModelVertex,4> overlay{};
     for (unsigned j=0;j<4;++j) {
         const auto &p=local[j+60];
         overlay[j]={p.z,p.y,.25f,p.u,p.v,0,255,255,1};
@@ -187,6 +190,12 @@ void exercise(At1VkDevice device,bool adjusted) {
     check(encoded,"mixed clip and model draws");
     check(calls==5,"merge adjacent triangles only within a pose");
 
+    // The model uniform is read only through its dynamic descriptor. Each
+    // recording protects its bytes independently of the cached group.
+    const auto writer=own(at1VkBeginEncoding(device),at1VkEncoderRelease);
+    const auto reserve=[&] { return at1VkEncoderReserveUpload(writer.get(),uniform.get(),page.size()); };
+    check(!reserve(),"uniform writable during descriptor read");
+
     constexpr auto bytes=width*height*sizeof(Color);
     const auto output=buffer(device,bytes,At1VkBufferUsage_TransferDst);
     At1VkImageSlice src{};
@@ -197,9 +206,15 @@ void exercise(At1VkDevice device,bool adjusted) {
     constexpr At1VkImageSize extent{width,height,1};
     at1VkEncoderCopyTextureToBuffer(encoder.get(),&src,&dst,&extent);
     const auto command=own(at1VkEncoderFinish(encoder.get()),at1VkCommandBufferRelease);
+    {
+        const auto replay=own(at1VkBeginDeferredEncoding(device),at1VkEncoderRelease);
+        check(painter.encode(replay.get(),pass,streamed.get(),clip.size(),draws),"deferred descriptor read");
+    }
+    check(!reserve(),"cancelling replay exposed a recorded uniform");
     const auto recorded=command.get();
     const auto ticket=at1VkSubmit(device,1,&recorded);
     check(ticket && at1VkDevicePoll(device,true,&ticket),"render completion");
+    check(reserve(),"cached descriptor blocked reuse after render completion");
     check(at1VkBufferInvalidate(output.get(),0,bytes),"readback visibility");
     const auto *pixels=static_cast<const Color *>(at1VkBufferHostPointer(output.get()));
     check(pixels,"readback mapping");

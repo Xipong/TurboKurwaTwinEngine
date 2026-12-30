@@ -111,11 +111,13 @@ constexpr SamplingPhase sampling_phase(float projected_delta,float scale) noexce
 }
 // Shared raster envelope for a moved canvas or destination snapshot. Inputs
 // are projected logical endpoints; padding belongs to the consumer's coverage
-// rule, and clipping happens only at the final physical surface.
+// rule, and clipping happens only at the final physical surface. A padded
+// triangle can have a zero-width projection on one axis. Source rectangles
+// and UI images enforce positive logical coverage before requesting a span.
 inline std::optional<PixelSpan> projected_span(double lo,double hi,unsigned logical,unsigned physical,
                                               unsigned clip_left,unsigned clip_right,unsigned padding=0) noexcept {
     if(!logical || !physical || physical>32768 || clip_left>=clip_right || clip_right>physical ||
-       !std::isfinite(lo) || !std::isfinite(hi) || !(hi>lo) || padding>1)return {};
+       !std::isfinite(lo) || !std::isfinite(hi) || hi<lo || (!padding && hi==lo) || padding>1)return {};
     const auto left=std::max(double(clip_left),std::floor(lo*physical/logical)-padding);
     const auto right=std::min(double(clip_right),std::ceil(hi*physical/logical)+padding);
     if(!(right>left))return {};
@@ -143,8 +145,9 @@ struct HorizontalPlacement {
         return span ? std::optional<CanvasSpan>{{span->left,span->width,std::uint32_t(moved)}} : std::nullopt;
     }
     std::optional<PixelSpan> snapshot(double lo,double hi,unsigned padding=1) const noexcept {
-        if(!valid())return {};
-        return projected_span(lo+projected_delta(),hi+projected_delta(),width,physical,0,physical,padding);
+        lo+=projected_delta();hi+=projected_delta();
+        if(!valid() || !(hi>lo))return {};
+        return projected_span(lo,hi,width,physical,0,physical,padding);
     }
 };
 // Inputs are half-open GS 12.4, relative to XYOFFSET: the union of a complete

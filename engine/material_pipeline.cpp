@@ -66,6 +66,7 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
         {At1VkTextureFormat_R32Float,offsetof(Vertex,w),3},
     };
     const At1VkVertexBufferLayout vertices{At1VkVertexStepMode_Vertex,sizeof(Vertex),std::size(attributes),attributes};
+    using ps2::mesh::ModelVertex;
     constexpr At1VkVertexAttribute local_attributes[]{
         {At1VkTextureFormat_RGB32Float,offsetof(ModelVertex,x),0},
         {At1VkTextureFormat_RG32Float,offsetof(ModelVertex,u),1},

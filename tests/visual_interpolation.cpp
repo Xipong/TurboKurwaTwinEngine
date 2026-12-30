@@ -34,7 +34,48 @@ static void rewind_held_key() {
     check(publish(5,2)->last_segment()->end.time_ns==5);
 }
 
+static void attribute_rounding() {
+    // At this phase the rounded product gives 240.5. A fused operation
+    // returns the preceding float, which rounds to the wrong tint byte.
+    constexpr float phase=0x1.f72c1ap-1f;
+    check(mix_component(212,241,phase)==240.5f);
+    check(mix_tint(212,241,phase)==241);
+    check(std::signbit(mix_components({-0.f,0,0,0},{0.f,0,0,0},0.f)[0]));
+    check(!std::signbit(mix_components({-0.f,0,0,0},{0.f,0,0,0},1.f)[0]));
+    const auto check_vector=[](const Vector &a,const Vector &b,float t) {
+        const auto mixed=mix_components(a,b,t);
+        for(unsigned i=0;i<4;++i) {
+            const auto expected=mix_component(a[i],b[i],t);
+            check(std::bit_cast<std::uint32_t>(mixed[i])==std::bit_cast<std::uint32_t>(expected));
+        }
+    };
+    constexpr auto max=std::numeric_limits<float>::max();
+    constexpr auto tiny=std::numeric_limits<float>::denorm_min();
+    for(float t:{0.f,tiny,.25f,.5f,.75f,std::nextafter(1.f,0.f),1.f}) {
+        check_vector({-max,max,tiny,1.f},{max,-max,2*tiny,tiny},t);
+        check_vector({-0.f,0.f,-0.f,0.f},{0.f,-0.f,-0.f,0.f},t);
+    }
+    // Held positions preserve the authored endpoint, including its sign.
+    check(std::signbit(mix({-0.f,0,1,1},{0.f,0,1,1},.5f)[0]));
+    std::uint32_t random=0xf14a96b3u;
+    const auto next=[&] {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
+    for(unsigned i=0;i<100000;++i) {
+        const auto a=std::ldexp(float(int(next()%65536)-32768),int(next()%40)-20);
+        const auto b=std::ldexp(float(int(next()%65536)-32768),int(next()%40)-20);
+        const auto t=float(next())/float(UINT32_MAX);
+        check_vector({a,-a,b,-b},{b,b,a,a},t);
+        const auto ca=next(),cb=next();
+        std::uint32_t expected=0;
+        for(unsigned shift=0;shift<32;shift+=8) {
+            const auto value=mix_component(float((ca>>shift)&255),float((cb>>shift)&255),t);
+            expected|=std::uint32_t(std::lround(value))<<shift;
+        }
+        check(mix_tint(ca,cb,t)==expected);
+    }
+}
+
 int main() {
+    attribute_rounding();
     rewind_held_key();
     check(phase({1,10},{1,20},15)==.5f);
     check(phase({1,0},{1,40'000'000},39'999'999)<1.f);
@@ -44,7 +85,8 @@ int main() {
     check(ps2::scene_source::source_time_ns(3,2)==1'500'000'000);
     const auto max=std::numeric_limits<float>::max();
     Vector x{-max,5,0,-1},y{max,1,-2,3};
-    for(float t:{0.f,.25f,.5f,.75f,1.f})check(mix(x,y,t)==mix_components(x,y,t));
+    for(float t:{0.f,.25f,.5f,.75f,1.f})
+        for(unsigned i=0;i<4;++i)check(mix(x,y,t)[i]==std::lerp(x[i],y[i],t));
     check(mix_tint(0,0xff00ff00,.5f)==0x80008000);
     Matrix a{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     Matrix b{{{0,1,0,0},{-1,0,0,0},{0,0,1,0},{8,0,0,1}}};

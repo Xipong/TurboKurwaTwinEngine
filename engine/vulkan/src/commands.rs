@@ -155,7 +155,7 @@ pub(crate) type EncoderPool = Arc<Mutex<Vec<Box<PooledEncoder>>>>;
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
-    buffers: FastMap<usize, Arc<Buffer>>,
+    buffers: FastMap<usize, RecordedBuffer>,
     textures: FastMap<usize, Arc<Texture>>,
     acquired_images: Vec<usize>,
     display_writes: Vec<usize>,
@@ -184,16 +184,35 @@ pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     }
 }
 
-/// A mapped upload page has one recording/submission owner until retirement.
+// Uploads and later replays have independent lifetimes. An Arc keeps the
+// allocation alive, but the memory must also stay immutable until the last
+// recorded use retires. Count once per encoder, not once per draw.
+struct RecordedBuffer(Arc<Buffer>);
+impl RecordedBuffer {
+    unsafe fn input(buffer: &Buffer) -> Self {
+        if buffer.memory == At1VkMemory_Upload {
+            buffer.upload_users.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(retain(buffer))
+    }
+    fn try_upload(buffer: Arc<Buffer>) -> Option<Self> {
+        debug_assert_eq!(buffer.memory, At1VkMemory_Upload);
+        buffer.upload_users.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok()?;
+        Some(Self(buffer))
+    }
+}
+impl Drop for RecordedBuffer {
+    fn drop(&mut self) {
+        if self.0.memory == At1VkMemory_Upload {
+            self.0.upload_users.fetch_sub(1, Ordering::Release);
+        }
+    }
+}
+
 struct UploadLease {
-    buffer: Arc<Buffer>,
+    page: RecordedBuffer,
     capacity: u64,
     bytes: Option<u64>,
-}
-impl Drop for UploadLease {
-    fn drop(&mut self) {
-        self.buffer.upload_reserved.store(false, Ordering::Release);
-    }
 }
 struct Recorded {
     native: Option<Box<PooledEncoder>>,

@@ -555,10 +555,10 @@ At1VkRenderPass at1VkEncoderBeginColorInputsPass(At1VkEncoder commandEncoder, At
 At1VkBool at1VkEncoderClearRenderRectangles(At1VkEncoder encoder, At1VkRenderPassDescriptor const *descriptor, size_t count, At1VkRect2D const *rects);
 At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
 void at1VkEncoderClearBuffer(At1VkEncoder commandEncoder, At1VkBuffer buffer, uint64_t offset, uint64_t size);
-/* A native Upload page has one recording/submission owner. Reservation returns
- * its permanent mapped pointer, or null until a previous owner retires. Publish
- * the initialized bytes before Finish. Cancellation releases the page directly;
- * submission releases it at its exact timeline value. No staging copy occurs.
+/* Reserve exclusive CPU access to a mapped Upload page. Returns null while
+ * the original upload or any subsequent reader is recorded or in flight.
+ * Publish the initialized bytes before Finish. Cancellation releases that
+ * recording's claim immediately. Submitted readers release theirs on completion.
  */
 void *at1VkEncoderReserveUpload(At1VkEncoder encoder, At1VkBuffer buffer, uint64_t capacity);
 At1VkBool at1VkEncoderSealUpload(At1VkEncoder encoder, At1VkBuffer buffer, uint64_t bytes);
