@@ -91,8 +91,8 @@ struct Session {
     std::_Exit(result);
 }
 
-// The queue owner drains capture work after EE completion. A profiler can
-// stop at its final requested marker without consuming newer source frames.
+// For profile_pending, render_pending must yield after consuming each report
+// marker, before newer work. Without it, drain through idle for captures.
 struct Headless {
     void (*start_workers)() = nullptr;
     void (*publish)() = nullptr;
@@ -118,10 +118,10 @@ inline int run_headless(const std::function<int()> &emulate, const Headless &ren
     for (;;) {
         const auto ticket = ps2::render_wake_ticket();
         const bool finished = done.load();
-        const bool finishing_profile = finished && render.profile_pending;
-        if (finishing_profile && !render.profile_pending()) break;
-        // A zero budget consumes one ordered unit and returns before later work.
-        const auto state = ps2::render_pending(false, finishing_profile ? 0.0 : 8.0);
+        if (finished && render.profile_pending && !render.profile_pending()) break;
+        // The budget also bounds work inside a single message. Preserve the
+        // live recording slice; the FIFO marker itself delimits the drain.
+        const auto state = ps2::render_pending(false, 8.0);
         if (state == ps2::Rendered::idle) {
             if (finished) break;
             ps2::wait_render_work(4, ticket);
