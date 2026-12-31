@@ -2,6 +2,11 @@
 
 #include <cstdint>
 
+namespace ps2 {
+inline constexpr std::uint32_t kScratchpadBase = 0x70000000u;
+inline constexpr std::uint32_t kScratchpadSize = 16u << 10;
+}
+
 namespace ps2::ram_address {
 
 inline constexpr std::uint32_t kSize = 32u << 20;

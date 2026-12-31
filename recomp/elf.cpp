@@ -35,6 +35,7 @@ Image Image::load(std::span<const std::uint8_t> data) {
         throw std::runtime_error("not a little endian ELF32 file");
 
     Image image;
+    image.source_size_ = data.size();
     image.entry_ = read<std::uint32_t>(data, 24);
     const auto phoff = read<std::uint32_t>(data, 28);
     const auto shoff = read<std::uint32_t>(data, 32);
@@ -59,13 +60,14 @@ Image Image::load(std::span<const std::uint8_t> data) {
         const auto offset = read<std::uint32_t>(data, ph + 4), vaddr = read<std::uint32_t>(data, ph + 8);
         const auto filesz = read<std::uint32_t>(data, ph + 16), memsz = read<std::uint32_t>(data, ph + 20);
         const auto flags = read<std::uint32_t>(data, ph + 24);
-        if (std::uint64_t(offset) + filesz > data.size()) throw std::runtime_error("segment outside the file");
-        // Static analysis can only consume file-backed EE words. Runtime
-        // allocation and zeroing of BSS belong to the game loader.
-        if (vaddr >= 0x02000000u) continue;
-        if (filesz > memsz || memsz > 0x02000000u - vaddr)
-            throw std::runtime_error("segment exceeds main-memory extent");
-        if (!filesz) continue;
+        const auto placement = ps2::ee::Placement::map(offset, filesz, vaddr, memsz);
+        if (placement.ignored()) continue;
+        if (filesz > memsz || !placement.fits(data.size()))
+            throw std::runtime_error("invalid ELF load segment extent");
+        image.placements_.push_back(placement);
+        // Keep BSS, scratch and aliased initializers for boot without turning
+        // them into new translation roots or expanding the code search space.
+        if (vaddr >= ps2::ram_address::kSize || !filesz) continue;
         const auto bytes = data.subspan(offset, filesz);
         image.segments_.push_back({vaddr, {bytes.begin(), bytes.end()}, (flags & 1u) != 0});
     }

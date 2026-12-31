@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/native_image.hpp"
+
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -23,6 +25,8 @@ public:
     static Image load(std::span<const std::uint8_t> data);
 
     std::uint32_t entry() const { return entry_; }
+    ps2::ee::ImageLayout layout() const & { return {entry_, source_size_, placements_}; }
+    ps2::ee::ImageLayout layout() const && = delete;
     const std::vector<Segment> &segments() const { return segments_; }
     const std::map<std::uint32_t, std::string> &symbols() const { return symbols_; }
     std::pair<std::uint32_t, std::uint32_t> text() const { return text_; }
@@ -40,6 +44,8 @@ public:
 
 private:
     std::uint32_t entry_{};
+    std::size_t source_size_{};
+    std::vector<ps2::ee::Placement> placements_;
     std::vector<Segment> segments_;
     std::map<std::uint32_t, std::string> symbols_;
     std::pair<std::uint32_t, std::uint32_t> text_{};

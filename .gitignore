@@ -1,3 +1,4 @@
 /build*/
 /target/
 /engine/vulkan/target/
+__pycache__/

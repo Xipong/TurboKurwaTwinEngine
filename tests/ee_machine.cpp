@@ -159,7 +159,7 @@ static int test_image() {
     bool prepared=false;
     ram.fill(0x55);
     auto load = [&] {
-        return ee::load_image(elf,entry,0x70000000,scratch,
+        return ee::load_image(elf,entry,scratch,
             [&](auto segments) { prepared=segments.size()==3; },
             [&](auto at,auto bytes) { std::memset(ram.data()+at,0,bytes); },
             [&](auto at,auto data,auto bytes) { std::memcpy(ram.data()+at,data,bytes); });

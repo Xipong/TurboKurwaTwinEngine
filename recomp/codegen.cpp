@@ -13,6 +13,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <array>
 #include <set>
 #include <sstream>
@@ -138,7 +139,15 @@ public:
 private:
     std::string unit_name(std::uint32_t u) const { return std::format("unit_{:04X}", u); }
     std::string table_name(std::uint32_t u) const { return std::format("entries_{:04X}", u); }
-    std::string address(const Insn &i) const { return "(" + w(i.rs()) + offset(i.simm()) + ")"; }
+    std::string address(const Insn &i) const {
+        // Keep the normal inline memory operation (including observation and
+        // publication). A literal RAM address lets it drop device dispatch.
+        if (upper_base_ && upper_base_->rt() == i.rs()) {
+            const auto address = (upper_base_->uimm() << 16) + static_cast<std::uint32_t>(i.simm());
+            if (address < ps2::ram_address::kSize) return hex(address);
+        }
+        return "(" + w(i.rs()) + offset(i.simm()) + ")";
+    }
 
     std::string uimm(const Insn &i) const {
         return std::format("{}ull", i.uimm());
@@ -301,7 +310,10 @@ private:
 
         pending_ = 0;
         bool falls = false, skip = false;
+        std::optional<Insn> previous_lui;
         for (std::uint32_t a = base_; a < end; a += 4) {
+            const auto upper = previous_lui;
+            previous_lui.reset();
             if (!p_.is_code(a)) {
                 if (falls) exit_to(a);
                 falls = skip = false;
@@ -346,7 +358,13 @@ private:
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
                 flags_dead_ = !options_.native_plan.calls.count(a) && vu0_flags_unseen(i);
+                // Only consecutive straight-line instructions. A label, hook,
+                // probe or delay-slot path may have a different register file.
+                const bool plain = !options_.native_plan.calls.count(a) && !options_.probes.count(a);
+                if (plain && !labelled && falls) upper_base_ = upper;
                 simple(i);
+                upper_base_.reset();
+                if (plain && i.op == Lui && i.rt()) previous_lui = i;
                 ++pending_;
                 native_events(a, NativeEvent::After);
                 flags_dead_ = false;
@@ -1199,6 +1217,7 @@ private:
     std::uint32_t base_{};
     std::set<std::string> native_headers_;
     bool native_traps_{};
+    std::optional<Insn> upper_base_;
     bool flags_dead_{};  // the instruction simple() is writing sets vector-unit flags that nothing can see (vu0_flags_unseen)
     const bool countdown_off_ = [] { const char *e = std::getenv("PS2_EE_COUNTDOWN"); return e && std::string_view(e) == "0"; }();
     std::size_t unserved_{};  // branch targets without a label that left through the dispatcher (see unserved())
@@ -1372,6 +1391,14 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
     }
     header << "}\n";
     table << "};\n\n}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, std::size(gen::kUnits)); }\n";
+    const auto layout = image.layout();
+    table << "\n#include \"ps2/native_image.hpp\"\n\n"
+             "ps2::ee::ImageLayout ps2::ee::compiled_image() {\n"
+             "    static constexpr Placement segments[] = {\n";
+    for (const auto &s : layout.segments)
+        table << std::format("        {{{}, {}, {}, {}, {}}},\n", hex(s.offset), hex(s.filesz),
+                             hex(s.at), hex(s.memsz), s.scratch);
+    table << "    };\n    return {" << hex(layout.entry) << ", " << layout.source_size << "ull, segments};\n}\n";
     write_generated(ps2::os::path(options.output) / "units.hpp", header.str());
     write_generated(ps2::os::path(options.output) / "table.cpp", table.str());
     // Remove stale generated units before the build enumerates this directory.

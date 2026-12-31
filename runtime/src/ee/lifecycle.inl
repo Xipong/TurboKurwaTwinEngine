@@ -10,6 +10,10 @@ bool preempt(Cpu &c) {
     return halted() || g_state_request || kernel::must_unwind();
 }
 
+bool load_program(ee::Program program, std::uint32_t &entry) {
+    return !program.regions.empty() && install_program(program, entry, Boot{});
+}
+
 bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     return install_program(data, entry, Boot{});
 }

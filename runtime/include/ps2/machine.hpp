@@ -85,6 +85,8 @@ bool has_code(std::uint32_t pc);
 void request_iop_sync();
 void sync_iop();
 
+namespace ee { struct Program; }
+bool load_program(ee::Program program, std::uint32_t &entry);
 bool load_elf(const std::string &path, std::uint32_t &entry);
 bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry);
 void boot(std::uint32_t entry, const std::vector<std::string> &args);
