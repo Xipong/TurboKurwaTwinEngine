@@ -20,7 +20,7 @@ if(BUILD_TESTING)
     endif()
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline visual_interpolation presentation controller frame_log native_snapshot audio_output
                           ee_machine compiled_image program_banks ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint vif_unit
-                          audio_clock stretch_test vu0_inline host_options headless replay_queue quick_report quick_capture
+                          audio_clock stretch_test vu0_inline host_options headless replay_queue quick_report quick_capture quick_files
                           native_image video_geometry replacement_name ee_memory dma_bus surface_worker_cpu fpu_half_scale
                           material_program readback_pool rgba_mips texture_cache
                           ${native_cpu_tests})
@@ -65,6 +65,8 @@ if(BUILD_TESTING)
     target_sources(ps2_host_options PRIVATE runtime/src/os.cpp)
     target_include_directories(ps2_quick_report PRIVATE runtime/src)
     target_include_directories(ps2_quick_capture PRIVATE runtime/src)
+    target_include_directories(ps2_quick_files PRIVATE runtime/src)
+    target_sources(ps2_quick_files PRIVATE runtime/src/os.cpp)
     target_include_directories(ps2_replay_queue PRIVATE runtime/src)
     find_package(Threads REQUIRED)
     target_include_directories(ps2_headless PRIVATE host tests/headless)

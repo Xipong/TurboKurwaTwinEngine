@@ -9,6 +9,7 @@ struct Recorder {
     std::unique_ptr<AsyncReplayRecord> sink;
     fs::path path;
     fs::path state;  // the quick save it began from, empty for the power-on
+    CardAt card = CardAt::none; // the dependency advertised in the recording header
     PadSample last[2];
     bool first = true;
     std::string pad_lines;
@@ -100,10 +101,6 @@ void record_stop() {
     close_recording();
 }
 
-// A save owns a card image. Power-on and quick load need their own copy
-// because loading a state leaves the current card in place.
-enum class CardAt { own, state };
-
 void record_start(const fs::path &file, const fs::path &state, CardAt card_at, std::string_view boot_mode = {}) {
     record_stop();
     std::error_code error;
@@ -139,22 +136,22 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at, s
     } else header += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
     header += "recorded " + os::local_file_stamp() + "\n";
     if (g_options.rtc_epoch) header += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
-    const char *card_line = "card none\n";
+    g_rec.card = CardAt::none;
     if (!g_options.memcard_path.empty()) {
         if (card_at == CardAt::state) {
-            card_line = "card state\n";
+            g_rec.card = CardAt::state;
         } else {
             std::vector<std::uint8_t> card;
             if (memory_card_image(card, true)) {
                 if (worker().post([copy = with_suffix(file, ".ps2"), card = std::move(card)]() {
                     std::string why;
                     if (!write_whole(copy, card.data(), card.size(), why)) std::fprintf(stderr, "[replay] the card copy of the recording was not written: %s\n", why.c_str());
-                })) card_line = "card file\n";
+                })) g_rec.card = CardAt::own;
                 else std::fprintf(stderr,"[replay] file writer busy; recording has no card copy\n");
             }
         }
     }
-    header += card_line;
+    header += g_rec.card == CardAt::state ? "card state\n" : g_rec.card == CardAt::own ? "card file\n" : "card none\n";
     if (!rec_flush(false, std::move(header))) {
         close_recording();
         return;

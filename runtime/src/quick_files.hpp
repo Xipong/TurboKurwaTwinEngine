@@ -1,5 +1,7 @@
 #pragma once
 #include "ps2/os.hpp"
+#include <charconv>
+#include <compare>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -11,6 +13,8 @@
 namespace ps2::quick {
 
 enum class SaveResult { saved, failed, busy };
+// F5 uses the state card. Power-on and F8 record their own current card.
+enum class CardAt { own, state, none };
 
 // Optional localized player messages supplied by the host. Notices can
 // survive the frame that issued them, so use static strings.
@@ -57,11 +61,59 @@ inline std::string megabytes(std::size_t bytes) {
     return text;
 }
 
+// Coarse filesystems can give several saves exactly the same write time.
+// Order collisions by publication number, not by the spelling of "_10" or
+// by a frame counter that can go backwards after F8. Legacy unsuffixed files
+// within a second still sort by frame.
+struct QuickName {
+    std::string group;
+    std::uint64_t sequence = 1, frame = 0;
+    auto operator<=>(const QuickName &) const = default;
+};
+
+inline QuickName quick_name(std::string_view stem) {
+    const auto number = [](std::string_view digits, std::uint64_t &value) {
+        const auto end = digits.data() + digits.size();
+        const auto result = std::from_chars(digits.data(), end, value);
+        return result.ec == std::errc{} && result.ptr == end;
+    };
+    QuickName key;
+    std::uint64_t n{};
+    const auto suffix = stem.rfind('_');
+    if (suffix != stem.npos && number(stem.substr(suffix + 1), n) && n >= 2) {
+        key.sequence = n;
+        stem = stem.substr(0, suffix);
+    }
+    const auto frame = stem.rfind("_f");
+    if (frame != stem.npos && number(stem.substr(frame + 2), n)) {
+        key.frame = n;
+        stem = stem.substr(0, frame);
+    }
+    key.group = stem;
+    return key;
+}
+
 inline std::string unique_name(const std::filesystem::path &dir, const std::string &name) {
+    namespace fs = std::filesystem;
+    const auto wanted = quick_name(name);
+    std::uint64_t last = 0;
     std::error_code error;
-    std::string candidate = name;
-    for (int n = 2; std::filesystem::exists(dir / (candidate + ".state"), error) && n < 100; ++n) candidate = name + "_" + std::to_string(n);
-    return candidate;
+    // Never fill holes left by pruning: a recycled base name sorts first.
+    // Reserve names even for directories and orphaned recording/card copies.
+    for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+        const auto file = os::utf8(it->path().filename());
+        if (!file.starts_with(wanted.group)) continue;
+        const auto ext = file.find(".state");
+        if (ext == file.npos || (ext + 6 < file.size() && file[ext + 6] != '.')) continue;
+        const auto key = quick_name(std::string_view(file).substr(0, ext));
+        if (key.group == wanted.group && key.sequence > last) last = key.sequence;
+    }
+    if (error || last == UINT64_MAX) return {};
+    const auto candidate = last ? name + "_" + std::to_string(last + 1) : name;
+    // The host may also match a differently cased path. Fail closed if its
+    // absence cannot be established, including a dangling link.
+    const auto status = fs::symlink_status(dir / (candidate + ".state"), error);
+    return status.type() == fs::file_type::not_found ? candidate : std::string{};
 }
 
 } // namespace ps2::quick
