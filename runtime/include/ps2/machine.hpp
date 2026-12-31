@@ -76,6 +76,8 @@ void load_context(Cpu &c, const ThreadContext &t);
 
 std::uint64_t rtc_seconds();  // the clock the game reads, in seconds since 1970 (UTC), see Options::rtc_epoch
 void set_budget(Cpu &c, std::int64_t cycles);
+// Advance to the next device or slice boundary. The caller services events.
+void advance_parked(Cpu &c);
 void schedule(int event, std::uint64_t at, std::function<void()> action);
 void cancel_event(int event);
 std::uint64_t scheduled_at(int event);

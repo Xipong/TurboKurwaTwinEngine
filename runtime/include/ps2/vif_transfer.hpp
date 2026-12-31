@@ -323,18 +323,43 @@ inline void unpack(std::uint32_t cmd, const std::uint32_t *data, UnpackState &u,
     u.num = 0;
 }
 
-inline std::uint32_t data_words(std::uint32_t cmd, const UnpackState &u) {
-    const std::uint32_t op = (cmd >> 24) & 0x7Fu;
-    const std::uint32_t num = (cmd >> 16) & 0xFFu;
-    switch (op) {
-    case 0x20: return 1;
-    case 0x30: case 0x31: return 4;
-    case 0x4A: return (num ? num : 256u) * 2u;
-    case 0x50: case 0x51: return ((cmd & 0xFFFFu) ? (cmd & 0xFFFFu) : 0x10000u) * 4u;
-    default:
-        if ((op & 0x60u) == 0x60u) return unpack_words(cmd, u, num ? num : 256u);
-        return 0;
+// Inspection, FIFO sizing and execution all see the same header. The I bit
+// is independent of the operation, and DIRECT counts quadwords, not NUM.
+struct Command {
+    std::uint32_t word;
+    enum class Kind { other, start, upload, unpack, direct };
+
+    constexpr std::uint32_t opcode() const { return (word >> 24) & 0x7Fu; }
+    constexpr std::uint32_t immediate() const { return word & 0xFFFFu; }
+    constexpr std::uint32_t num() const { return (word >> 16) & 0xFFu; }
+    constexpr Kind kind() const {
+        switch (opcode()) {
+        case 0x14: case 0x15: case 0x17: return Kind::start;
+        case 0x4A: return Kind::upload;
+        case 0x50: case 0x51: return Kind::direct;
+        default: return opcode() >= 0x60 ? Kind::unpack : Kind::other;
+        }
     }
-}
+    constexpr bool uses_vu() const {
+        const auto k = kind();
+        return k == Kind::start || k == Kind::upload || k == Kind::unpack;
+    }
+    constexpr std::uint32_t direct_qwc() const {
+        if (kind() != Kind::direct) return 0;
+        return immediate() ? immediate() : 65536u;
+    }
+    std::uint32_t data_words(const UnpackState &u) const {
+        const auto count = num() ? num() : 256u;
+        switch (kind()) {
+        case Kind::upload: return count * 2u;
+        case Kind::direct: return direct_qwc() * 4u;
+        case Kind::unpack: return unpack_words(word, u, count);
+        default:
+            if (opcode() == 0x20) return 1;
+            if (opcode() == 0x30 || opcode() == 0x31) return 4;
+            return 0;
+        }
+    }
+};
 
 } // namespace ps2::vif

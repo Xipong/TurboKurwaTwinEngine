@@ -3,14 +3,52 @@
 
 using namespace ps2::vif;
 
+static int test_commands() {
+    for (auto op : {0x50u, 0x51u}) for (auto irq : {0u, 0x80000000u}) {
+        for (auto imm : {0u, 1u, 65535u}) {
+            Unit port;
+            const auto header = irq | (op << 24) | 0xAB0000u | imm;
+            const auto count = imm ? imm : 65536u;
+            // Both the rejecting port and the GIF consumer must see the same
+            // length, even when the first transfer ends at the command word.
+            std::uint32_t inspected = 0, delivered = 0;
+            auto run = [&](auto p, auto n, auto) {
+                return decode(port, 1, p, n, [&](Command command) {
+                    inspected = command.direct_qwc();
+                }, [&](Command command, auto payload, auto words, auto) {
+                    if (command.word == header && command.opcode() == op && !command.uses_vu() &&
+                        words == count * 4u && payload[words - 1] == 42) delivered += command.direct_qwc();
+                });
+            };
+            feed(port, &header, 1, run);
+            if (inspected != count || delivered || port.pending.size() != 1) return 11;
+            std::vector<std::uint32_t> payload(count * 4u);
+            payload.back() = 42;
+            feed(port, payload.data(), count * 4u - 1, run);
+            if (delivered || port.pending.size() != count * 4u) return 12;
+            feed(port, &payload.back(), 1, run);
+            if (delivered != count || !port.pending.empty()) return 13;
+        }
+    }
+    for (auto op : {0x14u, 0x15u, 0x17u, 0x4Au, 0x60u, 0x7Fu}) {
+        Command command{(op << 24) | 0x80000001u};
+        if (!command.uses_vu() || command.direct_qwc()) return 14;
+    }
+    for (auto op : {0x06u, 0x13u, 0x16u, 0x4Bu, 0x52u, 0x5Fu}) {
+        Command command{op << 24};
+        if (command.uses_vu() || command.direct_qwc()) return 15;
+    }
+    return 0;
+}
+
 int main() {
+    if (const auto result = test_commands()) return result;
     Unit u;
     std::size_t decoded = 0;
     auto run = [&](const std::uint32_t *p, std::size_t count) {
         return decode(u, 1, p, count, [](auto) {}, [&](auto cmd, auto payload, auto, auto) {
-            const auto op = (cmd >> 24) & 127;
-            control(u, op, cmd & 0xffff, payload);
-            if (cmd >> 31) interrupt(u, op);
+            control(u, cmd.opcode(), cmd.immediate(), payload);
+            if (cmd.word >> 31) interrupt(u, cmd.opcode());
             ++decoded;
         });
     };

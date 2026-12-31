@@ -54,15 +54,13 @@ inline std::size_t decode(Unit &u, int unit, const std::uint32_t *words, std::si
                           auto inspect, auto execute) {
     std::size_t pos = 0;
     while (pos < count && !u.stalled) {
-        const auto cmd = words[pos];
+        const Command cmd{words[pos]};
         inspect(cmd);
-        const auto need = data_words(cmd, u);
+        const auto need = cmd.data_words(u);
         if (need > count - pos - 1) {
-            u.code = cmd;
-            if ((cmd & 0x60000000u) == 0x60000000u) {
-                const auto num = (cmd >> 16) & 255u;
-                u.num = unit == 1 && !num ? 256u : num;
-            }
+            u.code = cmd.word;
+            if (cmd.kind() == Command::Kind::unpack)
+                u.num = unit == 1 && !cmd.num() ? 256u : cmd.num();
             break;
         }
         execute(cmd, words + pos + 1, need, pos);
@@ -83,7 +81,7 @@ inline void feed(Unit &u, const std::uint32_t *words, std::uint32_t count, auto 
         // An unstalled run keeps only its final, incomplete command.
         // Finish that command in owned storage, not the rest of this DMA feed.
         const std::size_t old = u.pending.size();
-        const std::size_t command_words = 1 + data_words(u.pending.front(), u);
+        const std::size_t command_words = 1 + Command{u.pending.front()}.data_words(u);
         if (old >= command_words) {
             // A restored FIFO need not have been left by this parser.
             if (count) u.pending.insert(u.pending.end(), words, words + count);

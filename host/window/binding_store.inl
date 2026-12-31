@@ -43,7 +43,7 @@ static bool load_bindings(bool create_if_missing) {
         if (!have) {
             if (!create_if_missing) return false;
             const auto defaults=keymap::default_file_text();
-            keymap_file::commit(path,snapshot,defaults);
+            keymap_file::commit(path,snapshot,defaults,key_file_write);
             snapshot={true,defaults};
             std::fprintf(stderr,"[keys] created %s with the default keys\n",g_keys_path.c_str());
         }
@@ -97,7 +97,7 @@ bool rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
         keymap_file::require(g_keys_disk_known,"reload keys.ini before saving");
         const auto path=std::filesystem::absolute(ps2::os::path(g_keys_path));
         const auto bytes=change(g_keys_disk.exists?g_keys_disk.bytes:keymap::default_file_text());
-        keymap_file::commit(path,g_keys_disk,bytes);
+        keymap_file::commit(path,g_keys_disk,bytes,key_file_write);
         g_keys_disk={true,bytes};
         remember_keys_time();
         return true;

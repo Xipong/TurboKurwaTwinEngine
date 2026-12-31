@@ -116,7 +116,12 @@ to trace it across the adapter boundary.
 | `ps2/utf8.hpp`, `ps2/named_text.hpp`, `ps2/localization.hpp`: strict decoding, bounded named substitutions and editable catalogs. Duplicate keys select no override; values are never reparsed. | Header, size limit, key and field schema, font coverage and fallback text. |
 | `ps2/text_flow.hpp`: measured line breaking and fitting; `ps2/text_flow_ru.hpp` supplies optional Russian typography. | Text tokens, control codes, limits, allowed scales and measurements. |
 | `ps2/font_raster.hpp`, `ps2/font_gdi.hpp`: face metrics, glyph masks, outlines and packed coverage. | Font identity, face provider, glyph repertoire, baseline and atlas geometry. |
-| `ps2/audio_codec.hpp`, `ps2/audio_mix.hpp`: ADX block history and mono-to-stereo mixing. | Container reads, scale convention, playback position, looping and gain. |
+| `ps2/audio_codec.hpp`, `ps2/adx_cursor.hpp`, `ps2/wave_pcm.hpp`, `ps2/audio_mix.hpp`: ADX history and partial-block playback, bounded RIFF PCM reads, sample conversion and mixing. | Source reads, scale convention, accepted rates, looping and gain. |
+| `tools/tkte_media.py`: ISO9660 records and layered volumes, checked range copies with optional hashing. | Image identity, allowed layout, destination paths and publication. |
+| `tools/tkte_dispatch.py`: check generated entry, ordered placements including zero-fill, unit inventory and boot dispatch against ELF32. | Admission of the executable and stage/cache ownership. Run on the final generated files, including reused results. |
+| `ps2/atomic_file.hpp`, `host/input/key_snapshot.hpp` and `host/window/display_transaction.hpp`: checked replacement, input snapshots and rollback of rejected window changes. | Settings schema, conflict handling, retry policy and display validation. |
+| `render/gpu/texture_region.hpp` and `render/gpu/replacement_residency.hpp`: region decoding, exact crop and LRU admission. | Texture identity, memory cost, pinning and eviction policy. |
+| `ps2/vif_transfer.hpp` and `runtime/src/ee`: VIF command and DIRECT lengths, parked-thread device clock. | Packet routing, wait conditions and checkpoint priority. |
 | `host/pad_port.hpp`: input edges, device handoff and neutral gating. | Device observations, bindings and game actions. |
 | `runtime/src/render/ordered_pages.hpp`, `runtime/src/async_raster_spool.hpp` and `render/gpu/replacement_worker.hpp`: ordered storage, raster retention and budgeted FIFO publication. | Payloads, cache cost and visibility policy. |
 | `tools/tkte_optimization.py`: ThinLTO options and content-bound PGO snapshots. | Workspace layout and build receipts. |

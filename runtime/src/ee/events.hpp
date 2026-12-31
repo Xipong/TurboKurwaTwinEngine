@@ -92,4 +92,12 @@ inline constexpr std::int64_t slice_cycles(std::uint64_t now, std::uint64_t next
     return static_cast<std::int64_t>(std::min<std::uint64_t>(next - now, kMaxSlice));
 }
 
+// A parked thread still owns its runnable slot. Unlike a dispatch refill,
+// it owes no instruction cycle when an event is already due.
+inline constexpr std::uint64_t parked_until(std::uint64_t now, std::uint64_t next, std::int32_t budget) {
+    if (next <= now) return now;
+    const auto slice = budget > 0 ? std::min<std::int64_t>(budget, kMaxSlice) : kMaxSlice;
+    return now + std::min<std::uint64_t>(next - now, slice);
+}
+
 } // namespace ps2::ee

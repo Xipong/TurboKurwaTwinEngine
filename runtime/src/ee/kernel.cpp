@@ -315,7 +315,8 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     c.pc = address;
     g_guest_calls.push_back(address);
     dispatch_handler(c, [&] {
-        if (!adapter::advance_wait(c)) return true;
+        if (!adapter::parked(c)) return true;
+        advance_parked(c);
         preempt(c);
         return false;
     });

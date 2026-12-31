@@ -1,25 +1,14 @@
 // The parts of ps2/os.hpp that need the system's own headers, kept out of the header so that every file that includes it does
 // not get windows.h too.
 #include "ps2/os.hpp"
+#include "ps2/atomic_file.hpp"
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
+#ifndef _WIN32
 #include <sys/file.h>
 #include <sys/stat.h>
-#include <unistd.h>
 #endif
 
 #include <cstdio>
-#include <limits>
 
 #ifdef _WIN32
 std::uint64_t ps2::os::qpc() noexcept {
@@ -52,28 +41,14 @@ std::string system_message(DWORD code) {
 }
 
 bool move_replacing(const std::string &from, const std::string &to, std::string *why) {
+    const auto error = file_detail::move_replacing(path(from), path(to));
+    if (!error) return true;
 #ifdef _WIN32
-    // MOVEFILE_WRITE_THROUGH: the call returns once the move is on the disk, not just in the system's cache
-    if (MoveFileExW(path(from).c_str(), path(to).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-    if (why) *why = system_message(GetLastError());
-    return false;
+    if (why) *why = system_message(static_cast<DWORD>(error.value()));
 #else
-    std::error_code error;
-    std::filesystem::rename(path(from), path(to), error);
-    if (error) {
-        if (why) *why = error.message();
-        return false;
-    }
-    // the new name is part of the folder, so the folder is synced too (a file's own fsync does not cover its name)
-    std::filesystem::path folder = path(to).parent_path();
-    if (folder.empty()) folder = ".";
-    const int fd = ::open(folder.c_str(), O_RDONLY);
-    if (fd >= 0) {
-        fsync(fd);
-        ::close(fd);
-    }
-    return true;
+    if (why) *why = error.message();
 #endif
+    return false;
 }
 
 bool replace_file(const std::string &target, const void *data, std::size_t size, std::string *why) {
@@ -123,90 +98,38 @@ bool replace_file_from(const std::string &target, FileWriter writer, const void 
 bool path_without_links(const std::filesystem::path &target) {
     namespace fs = std::filesystem;
     std::error_code error;
-    fs::path at = fs::absolute(target, error).lexically_normal();
-    if (error) return false;
-    fs::path root = at.root_path();
-#ifdef _WIN32
-    // The first component below a UNC server is the share (volume) root.
-    if (at.root_name().native().starts_with(L"\\\\")) {
-        const fs::path tail = at.relative_path();
-        if (tail.empty()) return false;
-        root /= *tail.begin();
-    }
-#endif
-    for (; !at.empty() && at != root; at = at.parent_path()) {
-#ifdef _WIN32
-        const DWORD attrs = GetFileAttributesW(at.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES) {
-            if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) return false;
-        } else {
-            const DWORD code = GetLastError();
-            if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) return false;
-        }
-#else
-        const auto status = fs::symlink_status(at, error);
-        if (fs::is_symlink(status) || (error && error != std::errc::no_such_file_or_directory)) return false;
-#endif
-    }
-    return true;
+    const auto absolute = fs::absolute(target, error);
+    return !error && file_detail::unlinked_path(absolute.lexically_normal());
 }
 
 bool create_file_once(const std::filesystem::path &target, const void *data, std::size_t size, std::string &why) {
-    namespace fs = std::filesystem;
-    // Never reuse the ordinary save .tmp file. Only this invocation owns its staging file.
-    fs::path temp = target;
-    temp += ".pc-init-";
-#ifdef _WIN32
-    if (size > std::numeric_limits<DWORD>::max()) { why = "image too large"; return false; }
-    temp += std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
-    const HANDLE h = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { why = system_message(GetLastError()); return false; }
-    DWORD written = 0;
-    const bool written_all = WriteFile(h, data, static_cast<DWORD>(size), &written, nullptr) && written == size && FlushFileBuffers(h);
-    const bool ok = CloseHandle(h) && written_all;
-#else
-    temp += "XXXXXX";
-    std::string temp_name = temp.native();
-    const int fd = mkstemp(temp_name.data());
-    if (fd < 0) { why = std::strerror(errno); return false; }
-    temp = temp_name;
-    const auto *next = static_cast<const std::uint8_t *>(data);
-    while (size) {
-        const ssize_t n = ::write(fd, next, size);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        next += n;
-        size -= static_cast<std::size_t>(n);
+    file_detail::StagedFile temp(target, ".pc-init-");
+    try {
+        temp.write(data, size);
+    } catch (const std::exception &error) {
+        why = error.what();
+        return false;
     }
-    const bool synced = !size && fsync(fd) == 0;
-    const bool ok = ::close(fd) == 0 && synced;
-#endif
-    bool published = false;
-    if (!ok) why = "cannot write and sync the new card image";
-    else {
 #ifdef PS2_SAVE_FILES_TEST
-        cut_before_publish_for_test();
+    cut_before_publish_for_test();
 #endif
 #ifdef _WIN32
-        // Deliberately omit REPLACE_EXISTING and COPY_ALLOWED.
-        if (MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+    // Deliberately omit REPLACE_EXISTING and COPY_ALLOWED.
+    if (!MoveFileExW(temp.name().c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) {
         why = system_message(GetLastError());
+        return false;
+    }
+    temp.moved();
 #else
-        // link() installs the already synced image, atomically failing if any entry won the name.
-        published = ::link(temp.c_str(), target.c_str()) == 0;
-        if (!published) why = std::strerror(errno);
-#endif
+    // link() fails if any entry won the name, including a dangling link.
+    if (::link(temp.name().c_str(), target.c_str()) != 0) {
+        why = std::strerror(errno);
+        return false;
     }
-    std::error_code error;
-    fs::remove(temp, error);
-#ifndef _WIN32
-    if (published) {
-        const fs::path folder = target.parent_path();
-        const int dir = ::open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dir >= 0) { fsync(dir); ::close(dir); }
-    }
+    temp.discard();
+    file_detail::sync_folder(target.parent_path());
 #endif
-    return published;
+    return true;
 }
 
 bool FileLock::take(const std::string &file, bool &busy, std::string &why, bool no_links) {
