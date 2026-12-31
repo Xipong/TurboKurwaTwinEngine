@@ -109,6 +109,18 @@ across alternating palettes. These tests run without Vulkan or game data.
 When a game exposes a defect, use the [ownership and regression guide](AGENTS.md)
 to trace it across the adapter boundary.
 
+### Reusable adapter services
+
+| Engine operation | What the adapter supplies |
+| --- | --- |
+| `ps2/utf8.hpp`, `ps2/named_text.hpp`, `ps2/localization.hpp`: strict decoding, bounded named substitutions and editable catalogs. Duplicate keys select no override; values are never reparsed. | Header, size limit, key and field schema, font coverage and fallback text. |
+| `ps2/text_flow.hpp`: measured line breaking and fitting; `ps2/text_flow_ru.hpp` supplies optional Russian typography. | Text tokens, control codes, limits, allowed scales and measurements. |
+| `ps2/font_raster.hpp`, `ps2/font_gdi.hpp`: face metrics, glyph masks, outlines and packed coverage. | Font identity, face provider, glyph repertoire, baseline and atlas geometry. |
+| `ps2/audio_codec.hpp`, `ps2/audio_mix.hpp`: ADX block history and mono-to-stereo mixing. | Container reads, scale convention, playback position, looping and gain. |
+| `host/pad_port.hpp`: input edges, device handoff and neutral gating. | Device observations, bindings and game actions. |
+| `runtime/src/render/ordered_pages.hpp`, `runtime/src/async_raster_spool.hpp` and `render/gpu/replacement_worker.hpp`: ordered storage, raster retention and budgeted FIFO publication. | Payloads, cache cost and visibility policy. |
+| `tools/tkte_optimization.py`: ThinLTO options and content-bound PGO snapshots. | Workspace layout and build receipts. |
+
 ### Check a consumer
 
 Pin `Xipong/TurboKurwaTwinEngine/.github/actions/checkout-runtime` by full commit SHA
