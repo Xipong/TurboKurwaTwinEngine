@@ -1,0 +1,89 @@
+#include "pad_port.hpp"
+
+int main() {
+    host_input::PortGate ports[2], devices[2];
+    host_input::ControllerButtons edges[2];
+    const host_input::PadPort first(0, ports, devices, edges), second(1, ports, devices, edges);
+    const ps2::PadSample idle{.connected = true};
+    constexpr std::uint16_t key = 1u << 3, tap = 1u << 13, pedal = 1u << 14;
+    int desktop_reads = 0;
+    bool driving = true;
+    const auto keyboard = [&](std::uint16_t &mask, std::uint8_t &lx, std::uint8_t &ly,
+                              std::uint8_t &rx, std::uint8_t &ry) {
+        ++desktop_reads;
+        if (driving) { mask = key; lx = 15; ly = 25; rx = 35; ry = 45; }
+    };
+    struct Device { bool ready{}; std::uint16_t buttons{}; };
+    const auto absent = [](auto &, auto &, bool, ps2::PadSample &) { return Device{}; };
+    auto result = first.poll(false, true, keyboard, absent);
+    if (!result.delivered || !result.sample.connected || result.controller_ready || result.sample.buttons != key ||
+        result.sample.axes != std::array<std::uint8_t, 4>{35, 45, 15, 25}) return 1;
+    if (second.poll(false, true, keyboard, absent).sample != ps2::PadSample{} || desktop_reads != 1) return 2;
+
+    // Replace a device after a short press. Suppress its pulse, not the keyboard
+    // or a pending press on the other port. A blocked DOWN still has an UP.
+    first.button(tap, true, true);
+    first.button(tap, false, true);
+    second.button(key, true, true);
+    first.device_changed();
+    if (first.accepts_events(true) || !second.accepts_events(true) || edges[1].held() != key) return 3;
+    first.button(tap, true, true);
+    if (edges[0].held() != tap) return 4;
+    first.button(tap, false, true);
+    if (edges[0].held() || edges[0].sample(0, 9, true)) return 5;
+    const auto release = [](auto &device, auto &, bool, ps2::PadSample &) {
+        device.deliver(true, true);
+        return Device{};
+    };
+    result = first.poll(true, true, keyboard, release);
+    if (!first.accepts_events(true) || result.controller_ready || result.sample.buttons != key) return 6;
+
+    std::uint64_t frame = 10;
+    std::uint16_t physical = pedal;
+    bool pulses_allowed = false;
+    const auto controller = [&](auto &, auto &buttons, bool allowed, ps2::PadSample &sample) {
+        pulses_allowed = allowed;
+        sample.buttons |= physical | buttons.sample(0, frame, allowed);
+        if (physical & pedal) sample.cross = 23;
+        return Device{true, physical};
+    };
+    first.button(tap, true, true);
+    first.button(tap, false, true);
+    for (int i = 0; i < 2; ++i) {
+        result = first.poll(true, true, keyboard, controller);
+        if (!result.delivered || !result.controller_ready || !pulses_allowed || result.physical != pedal ||
+            result.sample.buttons != (key | tap | pedal) || result.sample.pressure(6) != 23) return 7;
+    }
+    ++frame;
+    if (first.poll(true, true, keyboard, controller).sample.buttons != (key | pedal)) return 8;
+
+    // Capture disallows delivery but still polls hardware. Held pedals and a
+    // non-neutral keyboard axis must each prevent a premature focus recovery.
+    result = first.poll(true, false, keyboard, controller);
+    if (result.delivered || result.rearmed || result.sample != idle || pulses_allowed || result.physical != pedal) return 9;
+    driving = false;
+    result = first.poll(true, true, keyboard, controller);
+    if (result.delivered || result.rearmed || result.sample != idle || pulses_allowed) return 10;
+    physical = 0;
+    std::uint8_t x = 96;
+    const auto steer = [&](auto &, auto &lx, auto &, auto &, auto &) { lx = x; };
+    result = first.poll(true, true, steer, controller);
+    if (result.delivered || result.rearmed || result.sample != idle || first.accepts_events(true)) return 11;
+    x = 97;
+    result = first.poll(true, true, steer, controller);
+    if (result.delivered || !result.rearmed || result.sample != idle || pulses_allowed || !first.accepts_events(true)) return 12;
+    result = first.poll(true, true, steer, controller);
+    if (!result.delivered || result.rearmed || result.sample.axes[2] != 97 || !pulses_allowed) return 13;
+    if (second.poll(true, false, keyboard, controller).sample != idle) return 14;
+    if (second.poll(false, false, keyboard, absent).sample.connected || !first.accepts_events(true)) return 15;
+
+    // Loss and regain in the same event drain must cancel an unpolled tap.
+    second.poll(true, true, keyboard, controller);
+    first.button(tap, true, true);
+    first.button(tap, false, true);
+    second.button(key, true, true);
+    host_input::PadPort::suspend_all(ports, edges);
+    if (first.accepts_events(true) || second.accepts_events(true) || devices[0].blocked() || devices[1].blocked()) return 16;
+    if (edges[0].sample(0, frame, true) || edges[1].held() != key || edges[1].sample(key, frame, true)) return 17;
+    return 0;
+}

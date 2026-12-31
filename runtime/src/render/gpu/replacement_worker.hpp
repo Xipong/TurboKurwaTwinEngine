@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -25,13 +26,13 @@ namespace ps2::renderer::gpu::replacement {
 // Intake::read reserves the actual payload cost before allocating the image.
 template<class Source, class Intake>
 class Worker {
-public:
     struct Job {
         const Source *source;
         Intake intake{};
         bool ready = false;
     };
 
+public:
     explicit Worker(std::size_t cache_budget)
         : cache_budget_(cache_budget), thread_([this] { run(); }) {}
     ~Worker() {
@@ -53,14 +54,30 @@ public:
         return true;
     }
 
-    std::optional<Job> take(std::size_t remaining, bool first) {
+    // One publication interval. An oversized first image can progress alone;
+    // failed jobs consume no bytes, even after the budget has been exhausted.
+    // The render owner installs each result outside the worker lock. Return
+    // whether another interval could make progress behind a charged image.
+    template<class Publish>
+    bool drain_ready(Publish publish) {
+        std::size_t remaining = frame_budget;
+        while (auto job = take(remaining))
+            publish(*job->source, std::move(job->intake));
+        return remaining != frame_budget;
+    }
+
+private:
+    static constexpr std::size_t frame_budget = 4u << 20;
+
+    std::optional<Job> take(std::size_t &remaining) {
         std::optional<Job> job;
         {
             std::lock_guard lock(mutex_);
             if (jobs_.empty() || !jobs_.front().ready) return {};
             const auto &intake = jobs_.front().intake;
             const auto payload = intake.image ? intake.bytes : 0;
-            if (!first && payload > remaining) return {};
+            if (remaining != frame_budget && payload > remaining) return {};
+            remaining -= std::min(remaining, payload);
             job = std::move(jobs_.front());
             jobs_.pop_front();
             --started_;
@@ -70,7 +87,6 @@ public:
         return job;
     }
 
-private:
     static constexpr std::size_t job_limit = 16;
     static constexpr std::size_t staging_budget = 16u << 20;
     const std::size_t cache_budget_;
