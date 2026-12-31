@@ -270,6 +270,28 @@ private:
         return !range || range->trap || range->owner || event_at(options_.native_plan, pc, NativeEvent::Replace);
     }
 
+    // Collect one ascending, contiguous run. Never hide a dispatch target,
+    // load filter, probe or control edge inside the generated operation.
+    unsigned register_run(const Insn &first) {
+        if ((first.op != Ld && first.op != Sd) || !first.rs()) return 0;
+        std::uint32_t seen = 1u | (1u << first.rs());
+        std::string regs;
+        unsigned count = 0;
+        for (auto pc = first.pc; in_unit(pc) && p_.is_code(pc); pc += 4) {
+            if ((count && lookup(pc).label) || native_range(pc) || options_.probes.count(pc) ||
+                options_.native_plan.calls.count(pc)) break;
+            const auto i = at(pc);
+            if (i.op != first.op || i.rs() != first.rs() || i.simm() != first.simm() + 8 * int(count) ||
+                (seen & (1u << i.rt()))) break;
+            seen |= 1u << i.rt();
+            if (count++) regs += ", ";
+            regs += std::to_string(i.rt());
+        }
+        if (count < 2) return 0;
+        line(std::format("{}_gprs64<{}>(c, {}, {});", first.op == Ld ? "load" : "store", regs, first.rs(), first.simm()));
+        return count;
+    }
+
     void write_unit(std::uint32_t u) {
         base_ = origin_ + u * kUnitSize;
         const std::uint32_t end = base_ + kUnitSize;
@@ -357,6 +379,13 @@ private:
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
+                const bool fixed_base = upper && upper->rt() == i.rs() && !labelled && falls;
+                if (const auto count = fixed_base ? 0u : register_run(i)) {
+                    pending_ += count;
+                    a += (count - 1) * 4;
+                    falls = true;
+                    continue;
+                }
                 flags_dead_ = !options_.native_plan.calls.count(a) && vu0_flags_unseen(i);
                 // Only consecutive straight-line instructions. A label, hook,
                 // probe or delay-slot path may have a different register file.

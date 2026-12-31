@@ -206,6 +206,35 @@ inline void st128(std::uint32_t a, const Reg128 &v) {
     slow_st128(a, v);
 }
 
+// Consecutive LD/SD on a stable base, often a function's save area. Borrow
+// only an unobserved, fully mapped span. On the scalar path a device access
+// can change the next address or source, so read the registers in EE order.
+template<unsigned... R>
+inline void load_gprs64(Cpu &c, unsigned base, std::int32_t displacement) {
+    constexpr auto bytes = sizeof...(R) * 8u;
+    auto offset = static_cast<std::uint32_t>(displacement);
+    const auto at = c.r[base].w[0] + offset;
+    if (const auto span = ram_uncontended_span(at, bytes); span.size() == bytes) [[likely]] {
+        const auto *p = span.data();
+        ((c.r[R].d[0] = ram_detail::load_unchecked<std::uint64_t>(p), p += 8), ...);
+    } else {
+        ((c.r[R].d[0] = ld64(c.r[base].w[0] + offset), offset += 8), ...);
+    }
+}
+
+template<unsigned... R>
+inline void store_gprs64(Cpu &c, unsigned base, std::int32_t displacement) {
+    constexpr auto bytes = sizeof...(R) * 8u;
+    auto offset = static_cast<std::uint32_t>(displacement);
+    const auto at = c.r[base].w[0] + offset;
+    if (at <= kRamSize - bytes && ram_policy::group_ram_writes(at, bytes)) [[likely]] {
+        auto *p = g_ram + at;
+        ((ram_detail::store_unchecked(p, c.r[R].d[0]), p += 8), ...);
+    } else {
+        ((st64(c.r[base].w[0] + offset, c.r[R].d[0]), offset += 8), ...);
+    }
+}
+
 }
 
 #include "ps2/unaligned.hpp"

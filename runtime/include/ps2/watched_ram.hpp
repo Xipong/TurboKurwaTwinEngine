@@ -15,7 +15,7 @@ inline void written(std::uint32_t, unsigned) {}
 inline void published(std::uint32_t at, unsigned bytes, const char *via) {
     if (g_watch_on) [[unlikely]] watch_span(at, bytes, via);
 }
-inline bool group_spr_writes(std::uint32_t, std::uint32_t) { return !g_watch_on; }
+inline bool group_ram_writes(std::uint32_t, std::uint32_t) { return !g_watch_on; }
 inline bool group_ipu_writes() { return !g_watch_on; }
 } // namespace ram_policy
 

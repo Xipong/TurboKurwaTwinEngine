@@ -63,7 +63,7 @@ bool transfer_ram_spr(Channel &c, std::uint32_t address, std::uint32_t qwc) {
     const auto bytes = qwc * 16;
     const std::uint8_t *input = nullptr;
     if constexpr (ToSpr) input = bus::source(at, bytes);
-    else if (!ram_policy::group_spr_writes(at, bytes)) return false;
+    else if (!ram_policy::group_ram_writes(at, bytes)) return false;
     auto offset = c.sadr & (kScratchpadSize - 1);
     for (auto left = bytes; left;) {
         const auto n = std::min(left, kScratchpadSize - offset);

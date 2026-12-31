@@ -10,11 +10,16 @@ alignas(64) std::uint8_t g_ram[kRamSize + 64], g_spr[kScratchpadSize];
 std::uint8_t g_vu0_code[4096], g_vu0_mem[4096];
 bool g_watch_on = true;
 unsigned spans{}, stores{}, invalidations{};
+void slow_st64(std::uint32_t, std::uint64_t) { throw std::logic_error("unexpected slow store"); }
 void watch_span(std::uint32_t at, std::uint32_t n, const char *) {
     if (at != 16 || n != 16 || g_ram[at] != 8) throw std::logic_error("wrong DMA watch range");
     ++spans;
 }
 void watch_store(std::uint32_t at, const void *, std::uint32_t n, const char *) {
+    if (n == 8 && at == 192 + (stores - 1) * 8 && !g_ram[at] && (at == 192 || g_ram[192] == 1)) {
+        ++stores;
+        return;
+    }
     if (at != 24 || n != 4 || g_ram[at] != 8) throw std::logic_error("wrong store watch order");
     ++stores;
 }
@@ -84,6 +89,14 @@ int main() {
     write_qword(spr_end, q.data(), "test");
     const auto *wrapped = payload(1, spr_end, 2);
     if (std::memcmp(wrapped, q.data(), q.size()) || wrapped[16] != 8 || spans != 2) return 14;
+    Cpu c{};
+    c.r[29].w[0] = 192;
+    c.r[16].d[0] = 1;
+    c.r[17].d[0] = 2;
+    store_gprs64<16, 17>(c, 29, 0);
+    if (stores != 3 || g_ram[200] != 2) return 15;
     g_watch_on = false;
+    store_gprs64<17, 16>(c, 29, 0);
+    if (stores != 3 || g_ram[192] != 2 || g_ram[200] != 1) return 16;
     return check_ram_transfers();
 }
