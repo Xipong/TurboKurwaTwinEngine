@@ -24,6 +24,7 @@ FILES = {
     'recomp/main.cpp': 'int main() { return 0; }\n',
     'host/crash.hpp': '#pragma once\nvoid report_crash();\n',
     'tests/example.cpp': 'void test_core() {}\n',
+    'tools/tkte_banks.py': '# imported by bank_import\n',
     'LICENSE': 'Fixture license\n',
     'licenses/NOTICE': 'Fixture notice\n',
     'PROVENANCE.md': 'Fixture provenance\n',
@@ -86,6 +87,10 @@ class CoreBoundaryTest(unittest.TestCase):
         self.commit_file('source/host/main.cpp', 'int main() { return run_game(); }\n')
         self.commit_file('source/runtime/src/iop/cpu_policy.hpp', 'struct CpuPolicy {};\n')
         self.check('--stage', self.stage, valid=True)
+        tool = 'tools/tkte_banks.py'
+        (self.stage / tool).unlink()
+        self.check('--stage', self.stage, reason=tool + ': missing from Core stage')
+        write(self.stage, tool, FILES[tool])
         write(self.stage, SOURCE, CODE + '// changed\n')
         self.check('--stage', self.stage, reason=SOURCE)
         (self.stage / SOURCE).unlink()

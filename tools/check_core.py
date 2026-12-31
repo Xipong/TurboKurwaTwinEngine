@@ -10,7 +10,7 @@ import sys
 
 ORIGIN = "https://github.com/Xipong/TurboKurwaTwinEngine"
 BUILD_DIRS = {"engine", "runtime", "recomp", "host", "cmake"}
-STAGE = BUILD_DIRS | {"tests", "licenses", "LICENSE", "PROVENANCE.md", "CMakeLists.txt"}
+STAGE = BUILD_DIRS | {"tests", "tools", "licenses", "LICENSE", "PROVENANCE.md", "CMakeLists.txt"}
 HEADERS = {".h", ".hpp", ".hh", ".hxx", ".inc", ".inl", ".tpp"}
 SOURCE = HEADERS | {".cpp", ".c", ".cc", ".cxx", ".rs", ".glsl", ".vert", ".frag", ".comp", ".geom"}
 SCRIPTS = {".sh", ".py", ".cmake", ".ps1", ".bat", ".cmd", ".yml", ".yaml", ".bash"}
