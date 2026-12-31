@@ -340,7 +340,7 @@ template<class Boot>
 bool install_program(const auto &data, std::uint32_t &entry, Boot boot) {
     if constexpr (requires { boot.admit_image(); })
         if (!boot.admit_image()) return false;
-    return ee::load_image(data, entry, kScratchpadBase, {g_spr, kScratchpadSize},
+    return ee::load_image(data, entry, {g_spr, kScratchpadSize},
         [&](std::span<const ee::Region> segments) {
             if constexpr (requires { boot.prepare_image(segments); }) boot.prepare_image(segments);
         },

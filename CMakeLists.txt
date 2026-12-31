@@ -19,7 +19,7 @@ if(BUILD_TESTING)
         target_compile_options(ps2_stretch_fixture PRIVATE "$<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-O2>")
     endif()
     foreach(test IN ITEMS state timeline simulation_clock visual_timeline visual_interpolation presentation controller frame_log native_snapshot audio_output
-                          ee_machine ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint vif_unit
+                          ee_machine compiled_image program_banks ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint vif_unit
                           audio_clock stretch_test vu0_inline host_options headless replay_queue quick_report quick_capture
                           native_image video_geometry replacement_name ee_memory dma_bus surface_worker_cpu fpu_half_scale
                           material_program readback_pool rgba_mips texture_cache
@@ -34,6 +34,12 @@ if(BUILD_TESTING)
     foreach(test IN ITEMS ee_machine ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint)
         target_include_directories(ps2_${test} PRIVATE runtime/src)
     endforeach()
+    target_sources(ps2_compiled_image PRIVATE recomp/elf.cpp)
+    target_include_directories(ps2_compiled_image PRIVATE recomp runtime/src)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME bank_import COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_program_banks.py)
+    endif()
     target_sources(ps2_card_filesystem PRIVATE runtime/src/iop/card_filesystem.cpp)
     target_include_directories(ps2_dma_bus PRIVATE runtime/src)
     add_executable(ps2idctexacttest tests/idct_exact.cpp runtime/src/ipu/idct.cpp)

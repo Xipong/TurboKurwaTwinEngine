@@ -22,6 +22,30 @@ other programs.
     cmake --build build --parallel
     ctest --test-dir build --output-on-failure
 
+### Compile a boot image
+
+`eerecomp <elf> --out <dir>` writes the fixed-address ELF32 load map and
+entry point into `table.cpp` together with the dispatch table. No extra
+translator invocation or generated source inventory is needed. The map
+retains PT_LOAD order, file extents, zero tails, physical aliases and
+scratchpad destinations. Only initialized executable words participate in
+code discovery. This is not a dynamic linker for relocatable objects.
+
+During import, `tools/tkte_banks.py` partitions logical source bytes into
+adapter-named banks and a complement. The game selects the disc program,
+unpacks any game-specific container, and defines the extents and identity.
+`ps2/program_banks.hpp` validates the partition before opening extra banks.
+Authenticate the reconstructed bytes, then call `ps2::ee::compiled_image().bind(bytes)`
+from `ps2/native_image.hpp`. Keep the bytes and the returned `BoundImage`
+alive while using `ps2::load_program(bound->program(), entry)` or restarting.
+Binding reads no ELF headers. Dynamic guest file loads still use the ELF
+loader; both paths validate destinations before changing live state.
+
+For adjacent LUI-based RAM accesses the generator can resolve the effective
+address without replacing the live memory read or store. It stops at another
+entry, control transfer, probe or native hook. Device visibility and write
+tracking still use the adapter's normal memory operations.
+
 ## Build the Vulkan renderer
 
 The C++ interface in `engine/vulkan/include/at1/vulkan.h` shares Vulkan blend,

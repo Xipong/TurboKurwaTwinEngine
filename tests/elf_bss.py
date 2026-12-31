@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
-from ee_generated_fixture import execute, ROOT
+from ee_generated_fixture import execute, elf, ROOT
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recompiler', type=Path, default=ROOT / 'build/tools/eerecomp')
@@ -27,11 +27,35 @@ with tempfile.TemporaryDirectory(prefix='ps2-bss-test-') as temp:
                              '--entries', str(work / 'entries.txt'), '--out', str(work / 'generated')],
                             check=True, capture_output=True, text=True)
     execute(work/'generated', r'''
+#include "ps2/native_image.hpp"
 namespace ps2 {bool preempt(Cpu &){return false;}}
 int main(){
+ std::uint8_t input[0x108]{}; input[0x100]=8;
+ const auto bound=ps2::ee::compiled_image().bind(input);
+ assert(bound && bound->entry==0x100000 && bound->regions.size()==1);
+ const auto &region=bound->regions[0];
+ assert(region.at==0x100000 && region.initial.data()==input+0x100 && region.initial.size()==8);
+ assert(!region.scratch && region.memsz==0x1000);
  register_generated_code();ps2::Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
  assert(fixture::invoke(c,0x100000)&&c.pc==0x200000);
  for(unsigned pc=0x100008;pc<0x101000;pc+=4)assert(!fixture::find(pc));
 }
 ''')
-print('Executable BSS regression passed')
+    # A direct LUI/LW pair can resolve to RAM at translation time. The same
+    # LW with its own dispatcher entry must still use the caller's register.
+    (work / 'input.elf').write_bytes(elf([0x3c080011, 0x8d09fffc, 0x3c080011, 0x8d0afffc, 0x03e00008, 0]))
+    (work / 'entries.txt').write_text('10000c\n')
+    out = work/'address'
+    subprocess.run([args.recompiler.resolve(), work/'input.elf', '--entries', work/'entries.txt', '--out', out], check=True)
+    assert (out/'unit_0000.cpp').read_text().count('ld32(0x0010FFFCu)') == 1
+    execute(out, r'''
+namespace ps2 {bool preempt(Cpu &){return false;}}
+int main(){
+ register_generated_code();ps2::Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
+ ps2::g_ram[0x10fffc]=12;ps2::g_ram[0x1ffc]=34;
+ assert(fixture::invoke(c,0x100000) && c.r[9].w[0]==12 && c.r[10].w[0]==12);
+ c.r[8].w[0]=0x2000;
+ assert(fixture::invoke(c,0x10000c) && c.r[10].w[0]==34);
+}
+''', 'address_check')
+print('Executable BSS and RAM addressing regressions passed')

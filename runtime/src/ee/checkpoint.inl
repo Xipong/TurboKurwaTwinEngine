@@ -22,13 +22,20 @@ void prepare_file_load() {
 }
 
 template<class Layout>
+state::MemorySeed checkpoint_seed(const Layout &layout) {
+    if constexpr (requires { layout.memory_seed(); }) return layout.memory_seed();
+    return {};
+}
+
+template<class Layout>
 void machine_state(state::Stream &s, Layout layout) {
     checkpoint_prefix(s, layout, true);
     layout.before_memory(s.loading());
     s.pod(g_cpu);
-    if (s.loading()) replace_ram_image([&](auto *ram, auto bytes) { s.bytes(ram, bytes); });
-    else s.bytes(ram_access_all(), kRamSize);
-    s.bytes(g_spr, kScratchpadSize);
+    const auto seed = checkpoint_seed(layout);
+    if (s.loading()) replace_ram_image([&](auto *ram, auto bytes) { s.memory({ram, bytes}, seed); });
+    else s.memory({ram_access_all(), kRamSize}, seed);
+    s.memory({g_spr, kScratchpadSize});
     scheduling_state(s);
     if (s.loading()) {
         if constexpr (requires { layout.restored_clock(); }) layout.restored_clock();
@@ -61,7 +68,10 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size, MachineChe
     // flushing a card or mutating the CPU. The full reader validates the tail.
     state::Reader prefix(data, size);
     checkpoint_prefix(prefix, layout, false);
-    prefix.require_remaining(sizeof(Cpu) + kRamSize + kScratchpadSize + sizeof end_tag);
+    prefix.skip(sizeof(Cpu));
+    prefix.skip_memory(kRamSize, checkpoint_seed(layout));
+    prefix.skip_memory(kScratchpadSize);
+    prefix.require_remaining(sizeof end_tag);
 }
 
 // All saves run on the EE owner. Reserve once even for --save-state.

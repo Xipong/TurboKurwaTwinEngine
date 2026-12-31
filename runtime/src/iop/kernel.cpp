@@ -944,7 +944,7 @@ namespace ps2::iop {
 void state(ps2::state::Stream &s) {
     s.tag("iop");
     s.pod(g_cpu);
-    s.bytes(g_ram, kRamSize);
+    s.memory({g_ram, kRamSize});
     kernel::state(s);
     kernel::libs_state(s);
     kernel::cdvd_state(s);
