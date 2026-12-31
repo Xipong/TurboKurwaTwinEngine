@@ -337,11 +337,11 @@ void scheduling_state(state::Stream &s) {
 }
 
 template<class Boot>
-bool install_elf_image(std::span<const std::uint8_t> data, std::uint32_t &entry, Boot boot) {
+bool install_program(const auto &data, std::uint32_t &entry, Boot boot) {
     if constexpr (requires { boot.admit_image(); })
         if (!boot.admit_image()) return false;
     return ee::load_image(data, entry, kScratchpadBase, {g_spr, kScratchpadSize},
-        [&](std::span<const ee::Segment> segments) {
+        [&](std::span<const ee::Region> segments) {
             if constexpr (requires { boot.prepare_image(segments); }) boot.prepare_image(segments);
         },
         [](auto at, auto bytes) { fill_ram(at, 0, bytes); },
@@ -381,12 +381,12 @@ void start_process(std::uint32_t entry, const std::vector<std::string> &args, Bo
 // Replace guest time and RAM, retaining the outer host frame stream and
 // attached recorder, input and window. The adapter authenticates the image.
 template<class Boot>
-void replace_process(std::span<const std::uint8_t> image, const std::vector<std::string> &args, Boot boot) {
+void replace_process(ee::Program image, const std::vector<std::string> &args, Boot boot) {
     if (!flush_memory_card())
         throw std::runtime_error("installed restart could not persist the memory card");
     std::uint32_t entry = 0;
-    if (!install_elf_image(image, entry, boot))
-        throw std::runtime_error("installed restart rejected its boot ELF");
+    if (!install_program(image, entry, boot))
+        throw std::runtime_error("installed restart rejected its program regions");
     boot.retire_heap();
     g_events.clear();
     g_base = g_iop_synced = 0;

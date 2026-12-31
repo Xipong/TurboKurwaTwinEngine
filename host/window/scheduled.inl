@@ -119,8 +119,9 @@ struct ScheduledDisplay {
             poll();
             service_gpu_presentation(g_render_window_visible.load(std::memory_order_acquire));
             const bool capture_held=ps2::renderer::gpu::capture_source_pending();
-            const auto state=capture_held ? ps2::Rendered::waiting :
-                ps2::render_pending(true,drain_diagnostic_sources ? 1.0 : 0.0);
+            // The renderer yields at report markers. A zero work slice would
+            // also expire the recording deadline inside each source.
+            const auto state=capture_held ? ps2::Rendered::waiting : ps2::render_pending(true,1.0);
             if (state==ps2::Rendered::idle) break;
             if (ps2::render_waiting(state)) wait_for_render_event(ticket,true,state==ps2::Rendered::waiting_gpu);
         }
