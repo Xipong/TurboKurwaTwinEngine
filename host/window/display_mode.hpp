@@ -1,4 +1,5 @@
 #pragma once
+#include "display_transaction.hpp"
 #include "presentation.hpp"
 #include <SDL.h>
 #include <algorithm>
@@ -34,17 +35,13 @@ inline DisplayModes display_modes(SDL_Window *window) {
 
 // The requested client size may differ from both the render target and the
 // desktop. Set it outside fullscreen so SDL remembers the right restore size.
-struct WindowMode {
-    int width{}, height{};
-    bool fullscreen{};
-};
 inline WindowMode observed_mode(SDL_Window *window, WindowMode windowed) {
     windowed.fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
     if (!windowed.fullscreen) SDL_GetWindowSize(window, &windowed.width, &windowed.height);
     return windowed;
 }
-inline bool set_window_mode(SDL_Window *window, WindowMode target, bool update_restore,
-                            std::string &error, int center_display = -1) {
+inline bool set_window_mode(SDL_Window *window, WindowChange change, std::string &error) {
+    const auto [target, update_restore, center_display] = change;
     const auto current = observed_mode(window, target);
     const bool resize = current.fullscreen ? update_restore :
         current.width != target.width || current.height != target.height;
@@ -76,6 +73,14 @@ inline bool set_window_mode(SDL_Window *window, WindowMode target, bool update_r
         return false;
     }
     return true;
+}
+
+template<class Commit>
+DisplayResult change_window_mode(SDL_Window *window, WindowMode before, WindowChange change,
+                                 Commit commit, std::string &error) {
+    return display_transaction(before, change, [window](WindowChange request, std::string &why) {
+        return set_window_mode(window, request, why);
+    }, commit, error);
 }
 
 } // namespace host_window

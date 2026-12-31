@@ -1,6 +1,6 @@
 #pragma once
 
-// The adapter validates platform paths and supplies the same-directory replacement.
+#include "ps2/atomic_file.hpp"
 #include <cstdio>
 #include <filesystem>
 #include <functional>
@@ -10,13 +10,15 @@
 #include <utility>
 
 namespace keymap_file {
+namespace fs = std::filesystem;
+inline void require(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
 struct Snapshot {
     bool exists=false;
     std::string bytes;
     bool operator==(const Snapshot&) const = default;
 };
 inline Snapshot read(const fs::path &path) {
-    validate_path(path);
+    ps2::os::require_unlinked_path(path);
     std::error_code error;
     const bool exists=fs::exists(path,error);
     require(!error,"cannot inspect keys.ini");
@@ -47,11 +49,12 @@ struct ExternalEdit : std::runtime_error {
 
 // Never truncate the original. Re-check the snapshot before replacing the
 // file. Simultaneous writes by another process can still race the final move.
-inline void commit(const fs::path &path,const Snapshot &expected,const std::string &bytes) {
+inline void commit(const fs::path &path,const Snapshot &expected,const std::string &bytes,
+                   ps2::os::SettingsWrite options = {}) {
     auto verify = [&] { if (read(path) != expected) throw ExternalEdit(); };
     verify();
     if (expected.exists && bytes == expected.bytes) return;
-    replace_settings_file(path, bytes, verify);
+    ps2::os::replace_settings_file(path, bytes, verify, options);
 }
 inline void rewrite(const fs::path &path,const std::string &defaults,
                     const std::function<std::string(const std::string&)> &transform) {

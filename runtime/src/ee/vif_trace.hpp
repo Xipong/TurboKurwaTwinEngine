@@ -30,8 +30,8 @@ struct History {
 constexpr const char *kLabel[3] = {"vif0", "vif1", "vif1/vu"};
 
 inline const char *command_name(std::uint32_t cmd) {
-    const std::uint32_t op = (cmd >> 24) & 0x7Fu;
-    switch (op) {
+    const Command command{cmd};
+    switch (command.opcode()) {
     case 0x00: return "NOP";
     case 0x01: return "STCYCL";
     case 0x02: return "OFFSET";
@@ -52,7 +52,7 @@ inline const char *command_name(std::uint32_t cmd) {
     case 0x4A: return "MPG";
     case 0x50: return "DIRECT";
     case 0x51: return "DIRECTHL";
-    default: return (op & 0x60u) == 0x60u ? "UNPACK" : "unknown";
+    default: return command.kind() == Command::Kind::unpack ? "UNPACK" : "unknown";
     }
 }
 

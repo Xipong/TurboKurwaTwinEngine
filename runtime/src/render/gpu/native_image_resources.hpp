@@ -5,6 +5,7 @@
 // their identity nor their samples depend on an address in graphics memory.
 #include "ps2/image_source.hpp"
 #include "ps2/gs_types.hpp"
+#include "texture_region.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -553,16 +554,17 @@ inline std::uint32_t expand24(std::uint32_t value,unsigned alpha0,bool aem) noex
     return rgb|((aem && !rgb ? 0u : alpha0)<<24);
 }
 
-// Return the exact, fully covered top-left image extent. Texture wrapping,
+// Return the exact, fully covered image rectangle. Texture wrapping,
 // mip selection, aliases and placement have already been resolved by the
 // material owner. TEXA uses its original register layout, not packed TA0/TA1.
 inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, const Palette *palette,
-        std::uint64_t texa, bool aem, std::uint32_t width, std::uint32_t height,
+        std::uint64_t texa, bool aem, TextureRect rect,
         std::uint32_t palette_storage_format = 0) {
-    if (!image.pixels || !width || !height || width > image.width || height > image.height || !bits_per_sample(image.format) ||
-        !image.complete()) return {};
+    if (!TextureRect{0,0,image.width,image.height}.contains(rect) || !image.complete()) return {};
+    const auto width=rect.width,height=rect.height;
+    const auto first=std::size_t(rect.y)*image.width+rect.x;
     if (image.word_backed()) {
-        const auto samples=std::span(image.pixels->samples);
+        const auto samples=std::span(image.pixels->samples).subspan(first);
         const auto count=std::size_t(width)*height;
         if (width==image.width) return std::vector<std::uint32_t>(samples.begin(),samples.begin()+count);
         std::vector<std::uint32_t> cropped;
@@ -596,7 +598,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
                 lookup = rgba.data();
             }
             for (unsigned y = 0; y < height; ++y) {
-                const auto row = std::size_t(y)*image.width;
+                const auto row = first+std::size_t(y)*image.width;
                 auto out = result.data()+std::size_t(y)*width;
                 if (!four) {
                     const auto *indices=image.pixels->packed.data()+row;
@@ -618,7 +620,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
     }
     if (indexed) {
         for (unsigned y=0; y<height; ++y) for (unsigned x=0; x<width; ++x) {
-            const auto index=image.sample(std::size_t(y)*image.width+x);
+            const auto index=image.sample(first+std::size_t(y)*image.width+x);
             if (!palette->valid[index]) return {};
             const auto color=palette->entries[index];
             result[std::size_t(y)*width+x]=(palette_storage_format==2 || palette_storage_format==0x0a) ? expand(color) : color;
@@ -627,7 +629,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
     }
     const auto convert=[&]<unsigned Bytes>(auto unpack) {
         for (unsigned y=0;y<height;++y) {
-            const auto *src=image.pixels->packed.data()+std::size_t(y)*image.width*Bytes;
+            const auto *src=image.pixels->packed.data()+(first+std::size_t(y)*image.width)*Bytes;
             auto *dst=result.data()+std::size_t(y)*width;
             for (unsigned x=0;x<width;++x) dst[x]=unpack(read_texel<Bytes>(src+x*Bytes));
         }
@@ -640,6 +642,12 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
     case 32: convert.template operator()<4>(std::identity{}); break;
     }
     return result;
+}
+
+inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, const Palette *palette,
+        std::uint64_t texa, bool aem, std::uint32_t width, std::uint32_t height,
+        std::uint32_t palette_storage_format = 0) {
+    return decode(image,palette,texa,aem,TextureRect{0,0,width,height},palette_storage_format);
 }
 
 } // namespace ps2::renderer::gpu::hw::native_image

@@ -283,6 +283,12 @@ void set_budget(Cpu &c, std::int64_t cycles) {
     c.budget = static_cast<std::int32_t>(cycles);
 }
 
+void advance_parked(Cpu &c) {
+    g_base = ee::parked_until(now(), g_events.next(), c.budget);
+    g_given = 0;
+    c.budget = 0;
+}
+
 void schedule(int event, std::uint64_t at, std::function<void()> action) {
     g_events.schedule(event, at, std::move(action));
 }
@@ -430,8 +436,13 @@ int run_ee() {
         run_due_events();
         kernel::service(c);
         if (halted()) break;
-        if constexpr (requires { Hooks::parked(c); }) {
-            if (Hooks::parked(c)) continue;
+        if constexpr (requires { Hooks::parked(c, g_state_request); }) {
+            if (Hooks::parked(c, g_state_request)) {
+                // A just-requested checkpoint owns this boundary, even if
+                // the event that requested it also released the wait.
+                if (!g_state_request) advance_parked(c);
+                continue;
+            }
         }
         if (c.pc == kIdle) {
             idle(c);

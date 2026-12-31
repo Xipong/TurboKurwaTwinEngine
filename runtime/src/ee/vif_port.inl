@@ -74,11 +74,12 @@ struct Port {
 
     // A dependent UNPACK may fill the other buffer before MSCAL runs.
     // Any other operation must observe the old buffer already consumed.
-    bool keeps_pending(std::uint32_t op, std::uint32_t cmd) const {
+    bool keeps_pending(Command cmd) const {
+        const auto op = cmd.opcode();
         if (op == 0x00 || op == 0x01) return true;
         if (!u.cycle.skipping()) return false;
         if (op == 0x05 || op == 0x20 || op == 0x30 || op == 0x31) return true;
-        return (op & 0x60u) == 0x60u && (cmd & 0x8000u) && u.ofst;
+        return cmd.kind() == Command::Kind::unpack && (cmd.immediate() & 0x8000u) && u.ofst;
     }
 
     void start(std::uint32_t op, std::uint32_t imm) {
@@ -121,30 +122,30 @@ struct Port {
         unpack(cmd, data, u, g_vu0_mem, sizeof g_vu0_mem / 16);
     }
 
-    void execute(std::uint32_t cmd, const std::uint32_t *data) {
-        const auto op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu;
+    void execute(Command cmd, const std::uint32_t *data) {
+        const auto op = cmd.opcode(), imm = cmd.immediate();
         if constexpr (has_vu1) {
-            if (u.vu_pending && !keeps_pending(op, cmd)) flush();
+            if (u.vu_pending && !keeps_pending(cmd)) flush();
             if (!worker) ++trace.commands[unit][op];
         }
-        u.code = cmd;
+        u.code = cmd.word;
         if (control(u, op, imm, data)) {
             if (op == 0x01 && !u.cycle.skipping()) flush();
-        } else switch (op) {
-        case 0x06: Sink::mask_path3(imm & 0x8000u); break;
-        case 0x14: case 0x15: case 0x17: start(op, imm); break;
-        case 0x4A: upload(cmd, data); break;
-        case 0x50: case 0x51:
+        } else switch (cmd.kind()) {
+        case Command::Kind::start: start(op, imm); break;
+        case Command::Kind::upload: upload(cmd.word, data); break;
+        case Command::Kind::unpack: unpack_data(cmd.word, data); break;
+        case Command::Kind::direct:
             if constexpr (has_vu1)
-                Sink::direct(reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 65536u, shadow);
+                Sink::direct(reinterpret_cast<const std::uint8_t *>(data), cmd.direct_qwc(), shadow);
             break;
-        default:
-            if ((op & 0x60u) == 0x60u) unpack_data(cmd, data);
-            else if constexpr (has_vu1) note_unknown(index, trace.history[index], cmd);
+        case Command::Kind::other:
+            if (op == 0x06) Sink::mask_path3(imm & 0x8000u);
+            else if constexpr (has_vu1) note_unknown(index, trace.history[index], cmd.word);
             else if (!trace.history[index].unknown++)
-                std::fprintf(stderr, "[vif%d] unknown command 0x%08X ignored (shown once)\n", unit, cmd);
+                std::fprintf(stderr, "[vif%d] unknown command 0x%08X ignored (shown once)\n", unit, cmd.word);
         }
-        if ((cmd & 0x80000000u) && !(u.err & 1u)) {
+        if ((cmd.word & 0x80000000u) && !(u.err & 1u)) {
             flush();
             interrupt(u, op);
             if (!worker) hw::intc_raise(4u + static_cast<unsigned>(unit));
@@ -152,12 +153,12 @@ struct Port {
     }
 
     std::size_t run(const std::uint32_t *words, std::size_t count, std::size_t remaining) {
-        return decode(u, unit, words, count, [&](std::uint32_t cmd) {
+        return decode(u, unit, words, count, [&](Command cmd) {
             if constexpr (!has_vu1) Sink::inspect(unit, cmd);
         }, [&](auto cmd, auto data, auto need, auto pos) {
             if constexpr (has_vu1) {
                 auto &h = trace.history[index];
-                h.last[h.head++ & 7u] = {cmd, need, h.received - remaining + pos};
+                h.last[h.head++ & 7u] = {cmd.word, need, h.received - remaining + pos};
             }
             execute(cmd, data);
         });

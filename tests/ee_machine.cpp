@@ -97,6 +97,18 @@ static int test_events() {
     if (ee::slice_cycles(11,10) != 1 || ee::slice_cycles(10,10) != 1 ||
         ee::slice_cycles(10,25) != 15 || ee::slice_cycles(0,UINT64_MAX-1) != ee::kMaxSlice ||
         ee::slice_cycles(10,UINT64_MAX) != ee::kMaxSlice) return 3;
+    // A parked thread retains its slot. It must not cross a device deadline
+    // or spend the minimum dispatch cycle when the device is already due.
+    queue.schedule(6, 25, [&] { calls += 'p'; });
+    if (ee::parked_until(10, queue.next(), 8) != 18 ||
+        ee::parked_until(18, queue.next(), 9) != 25 ||
+        ee::parked_until(25, queue.next(), 9) != 25 ||
+        ee::parked_until(26, queue.next(), 9) != 26 || calls != "acb54") return 27;
+    queue.run_due([] { return 25u; });
+    if (calls != "acb54p" || ee::parked_until(25, queue.next(), 5) != 30) return 28;
+    for (int budget : {-1, 0, 100000})
+        if (ee::parked_until(25, queue.next(), budget) != 25 + ee::kMaxSlice ||
+            ee::parked_until(25, 30, budget) != 30) return 29;
     return 0;
 }
 
