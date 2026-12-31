@@ -58,4 +58,35 @@ int main(){
  assert(fixture::invoke(c,0x10000c) && c.r[10].w[0]==34);
 }
 ''', 'address_check')
+    # Save/restore three nonconsecutive GPRs. The second restore is also an
+    # entry. An LD into its own base must affect the address of the next LD.
+    (work / 'input.elf').write_bytes(elf([
+        0xffb0fff8, 0xffb10000, 0xffbf0008,  # sd s0/s1/ra,-8/0/8(sp)
+        0xdfb2fff8, 0xdfb30000, 0xdfb40008,  # ld s2/s3/s4,-8/0/8(sp)
+        0xdd080000, 0xdd090008, 0x03e00008, 0]))
+    (work / 'entries.txt').write_text('100010\n')
+    out = work/'registers'
+    subprocess.run([args.recompiler.resolve(), work/'input.elf', '--entries', work/'entries.txt', '--out', out], check=True)
+    unit = (out/'unit_0000.cpp').read_text()
+    assert 'store_gprs64<16, 17, 31>(c, 29, -8);' in unit
+    assert 'load_gprs64<19, 20>(c, 29, 0);' in unit
+    execute(out, r'''
+namespace ps2 {
+bool preempt(Cpu &){return false;}
+std::uint64_t slow_ld64(std::uint32_t) { throw std::logic_error("unexpected load"); }
+void slow_st64(std::uint32_t,std::uint64_t) { throw std::logic_error("unexpected store"); }
+}
+int main(){
+ using namespace ps2;
+ register_generated_code();Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
+ c.r[16].d[0]=0x1122334455667788ull;c.r[17].d[0]=77;c.r[19].d[1]=123;
+ c.r[29].w[0]=kRamSize-16;c.r[8].w[0]=64;st64(64,96);st64(104,88);
+ assert(fixture::invoke(c,0x100000) && c.budget==90 && c.pc==0x200000);
+ assert(c.r[18].d[0]==c.r[16].d[0] && c.r[19].d[0]==77 && c.r[20].d[0]==0x200000);
+ assert(c.r[19].d[1]==123 && c.r[9].d[0]==88);
+ c.r[29].w[0]=kScratchpadBase;c.r[8].w[0]=64;st64(kScratchpadBase,99);st64(kScratchpadBase+8,55);
+ assert(fixture::invoke(c,0x100010) && c.budget==84 && c.r[19].d[0]==99 && c.r[20].d[0]==55);
+ assert(c.r[18].d[0]==c.r[16].d[0]);
+}
+''', 'register_check')
 print('Executable BSS and RAM addressing regressions passed')

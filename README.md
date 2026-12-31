@@ -46,6 +46,13 @@ address without replacing the live memory read or store. It stops at another
 entry, control transfer, probe or native hook. Device visibility and write
 tracking still use the adapter's normal memory operations.
 
+Consecutive LD or SD instructions with a stable base and consecutive memory
+slots can share one range check, including stack saves and restores. The
+generated operation accesses host bytes only for an uncontended RAM range.
+`ram_policy::group_ram_writes` must reject any range with pending writes or
+individual observers. In all other mappings each instruction retains its
+original access order, including device side effects and watch callbacks.
+
 ## Build the Vulkan renderer
 
 The C++ interface in `engine/vulkan/include/at1/vulkan.h` shares Vulkan blend,
