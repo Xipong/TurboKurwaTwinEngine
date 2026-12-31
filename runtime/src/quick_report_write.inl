@@ -31,12 +31,14 @@ void write_report(const std::shared_ptr<ReportShot> &shot, bool emergency,
     // report can be replayed (docs/replay.md)
     std::string inputs;
     fs::path inputs_state, inputs_card;
+    CardAt card_at = CardAt::none;
     std::string inputs_error;
     if (!emergency && rec_flush()) {
         if (read_whole(g_rec.path, inputs, 32)) {
             inputs += "e " + std::to_string(g_rec.last_frame) + "\n";
             inputs_state = g_rec.state;
-            inputs_card = with_suffix(g_rec.path, ".ps2");  // the recording's own card copy, if it has one (header line "card file")
+            card_at = g_rec.card;
+            if (card_at == CardAt::own) inputs_card = with_suffix(g_rec.path, ".ps2");
         } else {
             inputs.clear();
             inputs_error = "cannot read recording " + os::utf8(g_rec.path);
@@ -48,11 +50,11 @@ void write_report(const std::shared_ptr<ReportShot> &shot, bool emergency,
     std::string info = report_info(g_report_frames, g_options, label, source,
                                    report_frame, emergency, dir, has_card, has_picture,
                                    {state.size(), description, state_error});
-    if (!inputs_error.empty()) info += "\nInput recording: " + inputs_error + "\n";
     if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h,
                         log = std::move(log), info = std::move(info), has_state, has_card, has_picture,
-                        inputs = std::move(inputs), inputs_state, inputs_card, inputs_error]() {
+                        inputs = std::move(inputs), inputs_state, inputs_card, card_at, inputs_error]() mutable {
         std::string why;
+        // Keep the small manifest even if a large payload fills the disk.
         bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
         ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
         if (has_picture) {
@@ -62,19 +64,29 @@ void write_report(const std::shared_ptr<ReportShot> &shot, bool emergency,
         if (has_card) ok = write_whole(dir / "report.state.ps2", card.data(), card.size(), why) && ok;
         if (has_state) ok = write_whole(dir / "report.state", state.data(), state.size(), why) && ok;
         if (!inputs.empty()) {
-            // recording.state.inputs goes with recording.state (the quick save it began from); a recording from the power-on has no state
-            std::error_code copy_error;
-            const bool with_state = !inputs_state.empty() && fs::exists(inputs_state, copy_error);
+            // The recording, not current file availability, determines its origin.
+            // Copy after earlier queued saves and retain the other diagnostics on failure.
+            const auto copy = [&](const fs::path &from, const std::string &name, bool required = true) {
+                std::error_code error;
+                if (fs::copy_file(from, dir / name, error)) return;
+                if (!required && error == std::errc::no_such_file_or_directory) return;
+                if (inputs_error.empty()) inputs_error = "cannot copy " + name + ": " + error.message();
+            };
+            const bool with_state = !inputs_state.empty();
             if (with_state) {
-                fs::copy_file(inputs_state, dir / "recording.state", fs::copy_options::overwrite_existing, copy_error);
-                if (copy_error) std::fprintf(stderr, "[keys] the state of the recording was not copied: %s\n", copy_error.message().c_str());
-                fs::copy_file(with_suffix(inputs_state, ".ps2"), dir / "recording.state.ps2", fs::copy_options::overwrite_existing, copy_error);
+                copy(inputs_state, "recording.state");
+                // Preserve the original state companion when present. Only
+                // a recording declaring `card state` depends on that copy.
+                copy(with_suffix(inputs_state, ".ps2"), "recording.state.ps2", card_at == CardAt::state);
             }
             const std::string recording_name = with_state ? "recording.state.inputs" : "recording.inputs";
             ok = write_whole(dir / recording_name, inputs.data(), inputs.size(), why) && ok;
-            if (!inputs_card.empty() && fs::exists(inputs_card, copy_error)) fs::copy_file(inputs_card, dir / (recording_name + ".ps2"), fs::copy_options::overwrite_existing, copy_error);
+            if (card_at == CardAt::own) copy(inputs_card, recording_name + ".ps2");
         }
         if (!inputs_error.empty()) {
+            info += "\nInput recording: " + inputs_error + "\n";
+            std::string ignored;
+            write_whole(dir / "info.txt", info.data(), info.size(), ignored);
             if (ok) why = inputs_error;
             ok = false;
         }

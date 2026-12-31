@@ -96,9 +96,14 @@ void load(const QuickSlot &slot) {
         notice(QuickKey::load, 4, "Could not load (F8): a save is still being written", messages.load_pending);
         return;
     }
-    const auto all = quick_states(slot.directory());
+    std::error_code scan_error;
+    const auto all = quick_states(slot.directory(), &scan_error);
     if (all.empty()) {
         g_load.reset();
+        if (scan_error && scan_error != std::errc::no_such_file_or_directory) {
+            notice(QuickKey::load, 4, "Cannot list quick saves (F8): " + scan_error.message(), messages.read_failed);
+            return;
+        }
         notice(QuickKey::load, 4, "No quick save yet. Press F5 to make one.", messages.no_save);
         return;
     }

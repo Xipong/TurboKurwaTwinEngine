@@ -2,8 +2,14 @@ constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the stat
 
 // quick_<date>_<time>_f<frame>.state, oldest first. By the time the file was written, not by its name: the clock of the PC goes back
 // an hour once a year, and the names of that hour would sort before the ones of the hour before.
-std::vector<fs::path> quick_states(const fs::path &dir) {
-    std::vector<std::pair<fs::file_time_type, fs::path>> found;
+std::vector<fs::path> quick_states(const fs::path &dir, std::error_code *scan_error = nullptr) {
+    struct Entry {
+        fs::file_time_type written;
+        QuickName name;
+        fs::path path;
+        auto operator<=>(const Entry &) const = default;
+    };
+    std::vector<Entry> found;
     std::error_code error;
     for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
@@ -13,11 +19,13 @@ std::vector<fs::path> quick_states(const fs::path &dir) {
         std::error_code file_error;
         if (!fs::is_regular_file(it->symlink_status(file_error))) continue;
         const auto written = it->last_write_time(file_error);
-        if (!file_error) found.emplace_back(written, it->path());
+        if (!file_error) found.push_back({written, quick_name(std::string_view(name).substr(0, name.size() - 6)), it->path()});
     }
+    if (scan_error) *scan_error = error;
+    if (error) return {}; // never load or prune from a partial enumeration
     std::sort(found.begin(), found.end());
     std::vector<fs::path> paths;
-    for (auto &entry : found) paths.push_back(std::move(entry.second));
+    for (auto &entry : found) paths.push_back(std::move(entry.path));
     return paths;
 }
 
@@ -28,16 +36,15 @@ void prune(const fs::path &dir) {
     std::error_code error;
     for (std::size_t i = 0; i + kKeepQuick < all.size(); ++i) {
         if (!fs::remove(all[i], error)) continue;
-        fs::remove(with_suffix(all[i], ".ps2"), error);
-        fs::remove(with_suffix(all[i], ".inputs"), error);
-        fs::remove(with_suffix(all[i], ".prev.inputs"), error);
-        fs::remove(with_suffix(all[i], ".inputs.ps2"), error);
-        fs::remove(with_suffix(all[i], ".prev.inputs.ps2"), error);
+        for (const auto *suffix : {".ps2", ".inputs", ".prev.inputs", ".inputs.ps2", ".prev.inputs.ps2"}) {
+            const auto copy = with_suffix(all[i], suffix);
+            if (fs::is_regular_file(fs::symlink_status(copy, error))) fs::remove(copy, error);
+        }
     }
     for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
         std::error_code remove_error;
-        if (name.starts_with("quick_") && name.ends_with(".tmp") && it->is_regular_file(remove_error))
+        if (name.starts_with("quick_") && name.ends_with(".tmp") && fs::is_regular_file(it->symlink_status(remove_error)))
             fs::remove(it->path(), remove_error);
     }
 }
@@ -58,6 +65,7 @@ std::string card_note(const fs::path &state_file) {
 
 void write_quick_save(const fs::path &dir, std::vector<std::uint8_t> bytes) {
     const std::string name = unique_name(dir, "quick_" + os::local_file_stamp() + "_" + frame_text(g_frames));
+    if (name.empty()) return save_notice(SaveResult::failed, "cannot choose a free quick save name");
     std::vector<std::uint8_t> card;
     const bool has_card = memory_card_image(card, true);
     const fs::path file = dir / (name + ".state");
