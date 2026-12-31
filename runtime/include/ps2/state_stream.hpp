@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2/state_pages.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +23,17 @@ public:
     bool saving() const { return saving_; }
     bool loading() const { return !saving_; }
     virtual void bytes(void *data, std::size_t size) = 0;
+
+    // Chosen by the versioned machine layout, not the incoming bytes.
+    void use_memory_pages() { paged_ = true; }
+    void memory(std::span<std::uint8_t> data, MemorySeed seed = {}) {
+        if (!paged_) return bytes(data.data(), data.size());
+        detail::MemoryPages pages(data.size(), seed);
+        if (saving()) pages.measure(data);
+        const auto literals = pages.directory(*this, data.size());
+        if (loading()) require_bytes(literals);
+        pages.transfer(*this, data);
+    }
 
     template <typename T>
     void pod(T &v) {
@@ -188,6 +200,8 @@ private:
         require_bytes(static_cast<std::size_t>(n) * sizeof(T));
     }
     bool saving_;
+protected:
+    bool paged_ = false;
 };
 
 class Writer : public Stream {
@@ -214,6 +228,15 @@ public:
         remaining_ -= size;
     }
 
+    void skip(std::size_t size) {
+        require_bytes(size);
+        if (size) at_ += size;
+        remaining_ -= size;
+    }
+    void skip_memory(std::size_t size, MemorySeed seed = {}) {
+        if (!paged_) return skip(size);
+        skip(detail::MemoryPages(size, seed).directory(*this, size));
+    }
     void require_remaining(std::size_t bytes) const { require_bytes(bytes); }
     void require_end() const {
         if (remaining_) throw std::runtime_error("state file has trailing data");

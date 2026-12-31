@@ -1,8 +1,56 @@
 #include "ps2/state_stream.hpp"
+#include <algorithm>
 
 using namespace ps2::state;
 
+static int memory_roundtrip() {
+    constexpr unsigned page = 4096;
+    std::vector<std::uint8_t> program(page + 19, 0x56), data(5 * page, 0);
+    std::copy(program.begin(), program.end(), data.begin() + page);
+    data[4 * page - 1] = 9;
+    Writer plain;
+    plain.memory(data);
+    if (plain.out != data) return 5;
+    Writer saved;
+    saved.use_memory_pages();
+    saved.memory(data, {page, program});
+    if (saved.out.size() < page || saved.out.size() >= page + 64) return 6;
+    const auto original = data;
+    auto decode = [&](std::size_t n) {
+        Reader input(saved.out.data(), n);
+        input.use_memory_pages();
+        auto prefix = input;
+        prefix.skip_memory(data.size(), {page, program});
+        prefix.require_end();
+        input.memory(data, {page, program});
+        input.require_end();
+    };
+    std::fill(data.begin(), data.end(), 0xab);
+    try { decode(saved.out.size() - 1); return 7; } catch (const std::runtime_error &) {}
+    if (data.front() != 0xab) return 8;
+    decode(saved.out.size());
+    if (data != original) return 9;
+    // A changed program byte (even zero) overrides the seed. No previous
+    // snapshot or stale post-checkpoint bytes may be required to restore it.
+    data[page] = 0;
+    saved.out.clear();
+    saved.memory(data, {page, program});
+    data[page] = 7;
+    decode(saved.out.size());
+    if (data[page] || data.back() || data[4 * page - 1] != 9) return 10;
+    try {
+        Reader wrong(saved.out.data(), saved.out.size());
+        wrong.use_memory_pages();
+        wrong.memory(data);
+        return 11;
+    } catch (const std::runtime_error &) {}
+    saved.out[16] ^= 0x80; // nonexistent page, not another literal
+    try { decode(saved.out.size()); return 12; } catch (const std::runtime_error &) {}
+    return 0;
+}
+
 int main() {
+    if (int result = memory_roundtrip()) return result;
     std::map<int, std::string> records{{3, "left"}, {5, "right"}};
     Writer writer;
     writer.tag("device");
