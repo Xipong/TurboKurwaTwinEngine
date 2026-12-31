@@ -10,7 +10,48 @@
 
 namespace ps2::ee {
 
-struct Segment { std::uint32_t at, offset, filesz, memsz; bool scratch; };
+// Borrowed, immutable initializers must remain valid through publication and
+// must not alias their destinations. Offsets are relative to the supplied
+// arenas, not virtual addresses. No contiguous source or ELF is required.
+struct Region {
+    std::uint32_t at;
+    std::span<const std::uint8_t> initial;
+    std::uint32_t memsz;
+    bool scratch;
+    std::size_t extent() const { return std::max<std::size_t>(initial.size(), memsz); }
+};
+struct Program {
+    std::uint32_t entry;
+    std::span<const Region> regions;
+};
+
+inline bool install_regions(Program program, std::uint32_t &entry, std::size_t capacity,
+                            std::span<std::uint8_t> scratchpad, auto prepare, auto clear, auto copy) {
+    for (const auto &region : program.regions) {
+        const auto limit = region.scratch ? scratchpad.size() : capacity;
+        if (region.at > limit || region.extent() > limit - region.at) return false;
+    }
+    prepare(program.regions);
+    // Zero tails first: an overlapping BSS may span earlier initializers.
+    for (const auto &[at, initial, memsz, local] : program.regions) {
+        if (memsz <= initial.size()) continue;
+        const auto start = at + initial.size(), count = memsz - initial.size();
+        if (local) std::memset(scratchpad.data() + start, 0, count);
+        else clear(start, count);
+    }
+    for (const auto &[at, initial, memsz, local] : program.regions) {
+        if (initial.empty()) continue;
+        if (local) std::memcpy(scratchpad.data() + at, initial.data(), initial.size());
+        else copy(at, initial.data(), initial.size());
+    }
+    entry = program.entry;
+    return true;
+}
+
+inline bool load_image(Program program, std::uint32_t &entry, std::uint32_t,
+                       std::span<std::uint8_t> scratchpad, auto prepare, auto clear, auto copy) {
+    return install_regions(program, entry, ram_address::kSize, scratchpad, prepare, clear, copy);
+}
 
 // The adapter may retire deferred writers only after every segment passed
 // validation. Main RAM writes go through its publication API.
@@ -23,7 +64,7 @@ inline bool load_image(std::span<const std::uint8_t> data, std::uint32_t &entry,
     const auto scratch_size = static_cast<std::uint32_t>(scratchpad.size());
     const auto start = u32(24);
     const std::uint32_t phoff = u32(28);
-    std::vector<Segment> segments;
+    std::vector<Region> regions;
     // Admit the complete image before retiring live owners or changing entry.
     // A bad later header must not leave an earlier segment partly installed.
     const auto stride = u16(42), count = u16(44);
@@ -39,33 +80,17 @@ inline bool load_image(std::span<const std::uint8_t> data, std::uint32_t &entry,
         const std::uint32_t filesz = u32(ph + 16), memsz = u32(ph + 20);
         const bool scratch = (address >> 14) == (scratch_base >> 14);
         const std::uint32_t at = scratch ? address & (scratch_size - 1) : ram_address::physical(address);
-        const std::uint32_t limit = scratch ? scratch_size : ram_address::kSize;
+
         // Some boot ELFs end with an empty segment wholly outside main RAM.
         // Preserve that admission rule; a segment with contents stays refused.
         if (!scratch && filesz == 0 && at >= ram_address::kSize) {
             std::fprintf(stderr, "[elf] segment %u (empty, %u bytes at 0x%08X) lies outside main memory: ignored\n", i, memsz, at);
             continue;
         }
-        if (std::uint64_t{at} + std::max(memsz, filesz) > limit || std::uint64_t{offset} + filesz > data.size()) {
-            std::fprintf(stderr, "[elf] damaged ELF: segment %u does not fit in the file or in %s\n", i, scratch ? "the scratchpad" : "memory");
-            return false;
-        }
-        segments.push_back({at, offset, filesz, memsz, scratch});
+        if (std::uint64_t{offset} + filesz > data.size()) return false;
+        regions.push_back({at, data.subspan(offset, filesz), memsz, scratch});
     }
-    prepare(std::span<const Segment>(segments));
-    // Clear BSS first: a later overlapping BSS may span earlier code.
-    for (const auto &[at, offset, filesz, memsz, local] : segments) {
-        if (memsz <= filesz) continue;
-        if (local) std::memset(scratchpad.data() + at + filesz, 0, memsz - filesz);
-        else clear(at + filesz, memsz - filesz);
-    }
-    for (const auto &[at, offset, filesz, memsz, local] : segments) {
-        if (!filesz) continue;
-        if (local) std::memcpy(scratchpad.data() + at, data.data() + offset, filesz);
-        else copy(at, data.data() + offset, filesz);
-    }
-    entry = start;
-    return true;
+    return load_image(Program{start, regions}, entry, scratch_base, scratchpad, prepare, clear, copy);
 }
 
 } // namespace ps2::ee

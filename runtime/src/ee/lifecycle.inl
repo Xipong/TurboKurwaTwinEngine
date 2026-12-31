@@ -11,7 +11,7 @@ bool preempt(Cpu &c) {
 }
 
 bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-    return install_elf_image(data, entry, Boot{});
+    return install_program(data, entry, Boot{});
 }
 
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {

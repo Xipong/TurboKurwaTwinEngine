@@ -175,6 +175,32 @@ static int test_image() {
     return 0;
 }
 
+static int test_native_image() {
+    std::array<std::uint8_t, 24> heap{};
+    std::array<std::uint8_t, 4> local{};
+    const std::uint8_t code[]{42, 43}, data[]{7, 8, 9};
+    // Independent host allocations, no ELF and no console address space.
+    ee::Region regions[]{{6, code, 3, false}, {4, {}, 7, false}, {2, data, 3, true}};
+    std::uint32_t entry=98;
+    int prepares=0;
+    auto apply=[&] {
+        return ee::install_regions({6,regions},entry,heap.size(),local,
+            [&](auto) { ++prepares; },
+            [&](auto at,auto bytes) { std::memset(heap.data()+at,0,bytes); },
+            [&](auto at,auto src,auto bytes) { std::memcpy(heap.data()+at,src,bytes); });
+    };
+    heap.fill(99);
+    if (apply() || prepares || entry!=98 || heap[6]!=99 || local[2]) return 20;
+    regions[2].at=1;
+    regions[1].at=0xfffffffeu;
+    if (apply() || prepares || heap[6]!=99 || entry!=98) return 21;
+    regions[1].at=4;
+    if (!apply() || prepares!=1 || entry!=6 || heap[3]!=99 || heap[4] || heap[6]!=42 ||
+        heap[7]!=43 || heap[8] || heap[10] || heap[11]!=99 || local[0] || local[3]!=9) return 22;
+    heap[7]=3;
+    return apply() && prepares==2 && heap[7]==43 ? 0 : 23;
+}
+
 static int test_scripted_input() {
     Press press{};
     if (!parse_press("12:start+cross+lup:4", press) || press.frame != 12 || press.frames != 4 ||
@@ -194,5 +220,6 @@ int main() {
     if (const auto result=test_final_picture()) return result;
     if (const auto result=test_scripted_input()) return result;
     if (const auto result=test_events()) return result;
+    if (const auto result=test_native_image()) return result;
     return test_image();
 }

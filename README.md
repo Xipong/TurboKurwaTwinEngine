@@ -130,6 +130,10 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   a rollback snapshot before changing the running machine.
 * `runtime/src/disc/` reads installed files, optical images and volume ranges.
   Adapters select the medium and provide the title's boot layout.
+  A prelinked title can supply `ee::Program` regions backed by independent
+  immutable spans. The loader checks all destination ranges before retiring
+  live writers, clears uninitialized tails and publishes bytes in order.
+  ELF consumers use the same installer after address translation.
 * `runtime/src/ee/` owns EE scheduling, interrupt service, timers, register
   access, RAM, VU execution and checked ELF loading.
   `runtime/src/dmac.cpp` owns the DMA channels and bus transfers. The adapter supplies the
