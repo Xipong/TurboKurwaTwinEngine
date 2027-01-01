@@ -40,6 +40,33 @@ void check(const Mat &a, const Mat &b) {
     }
 }
 
+void restricted_columns() {
+    constexpr std::array<std::uint32_t,16> edge{0,fp::kSign,1,0x80000001u,
+        0x007fffffu,0x807fffffu,0x00800000u,0x80800000u,fp::kOne,fp::kOne|fp::kSign,
+        0x3f800001u,0x7f7fffffu,0x7f800000u,0xff800000u,0x7fffffffu,0xffffffffu};
+    std::mt19937 rng(107);
+    // All four ways of obtaining a zero (selected zero, denormal, signed
+    // zero factor, product underflow) require the other product signs.
+    for(unsigned n=0;n<8192;++n) {
+        Mat left{},right{};
+        for(auto &column:left)for(auto &lane:column)
+            lane=n&1 ? edge[rng()%edge.size()] : rng();
+        for(unsigned j=0;j<4;++j)right[j][j]=edge[(n+j)%edge.size()];
+        if(n&2)right[3]={std::uint32_t(rng()),std::uint32_t(rng()),std::uint32_t(rng()),fp::kOne};
+        if(n&4)right[1][0]=fp::kSign; // not canonical +0: unchanged general path
+        const auto actual=multiply(left,right);
+        for(unsigned j=0;j<4;++j)assert(actual[j]==reference(left,right[j]));
+    }
+    Mat negative{},identity{};
+    for(auto &column:negative)column.fill(fp::kSign);
+    for(unsigned i=0;i<4;++i)identity[i][i]=fp::kOne;
+    assert(multiply(negative,identity)==negative);
+    // One positive zero in a different column clears the all-negative sign.
+    negative[1][0]=0;
+    const auto product=multiply(negative,identity);
+    for (const auto &column:product)assert(column[0]==0);
+}
+
 void corner_visibility() {
     // (x,y,z,1) becomes (x,y,99,z). At z=2 the open XY window is
     // (-4,6) x (-2,8). Neither the stored W nor the output Z clips a point.
@@ -84,6 +111,7 @@ void lighting(const Mat &matrix, const Vec &point) {
 
 int main() {
     corner_visibility();
+    restricted_columns();
     constexpr auto one = fp::kOne;
     const Mat identity{{{one,0,0,0},{0,one,0,0},{0,0,one,0},{0,0,0,one}}};
     const Mat edges{{{0x00800000u,0x7f800000u,0x7fffffffu,0xff800000u},
