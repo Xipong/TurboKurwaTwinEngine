@@ -50,10 +50,16 @@ struct NativeRecordingUpload {
                 }
                 if(page.use_count()!=1 || size<lower ||
                    (size==lower && after!=cache.size() && i<=after))continue;
+                if(size==lower) {
+                    // Equal-capacity slots are already in tie order. Try
+                    // them directly, keeping the fixed-size slab path linear
+                    // even when several GPU reservations are unavailable.
+                    if(auto *p=at1VkEncoderReserveUpload(encoder,page.get(),capacity))
+                        return {page,static_cast<std::byte *>(p),i,false};
+                    continue;
+                }
                 if(best==cache.size() || size<best_size) {
                     best=i;best_size=size;
-                    // Already the smallest possible remaining capacity.
-                    if(size==lower)break;
                 }
             }
             if(best==cache.size())break;
