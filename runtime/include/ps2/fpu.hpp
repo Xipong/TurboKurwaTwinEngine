@@ -302,17 +302,15 @@ inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
     x = flush(x) & kAbs;
     if (!x) return 0;
     const int e = static_cast<int>(exponent(x)) - 127;
-    const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
-    int re = e >> 1;
-    std::uint64_t r = static_cast<std::uint64_t>(std::sqrt(static_cast<double>(n)));
-    while (r * r > n) --r;
-    while ((r + 1) * (r + 1) <= n) ++r;
-    if (n - r * r > r) ++r;
-    if (r >> 24) {
-        r >>= 1;
-        ++re;
-    }
-    return (static_cast<std::uint32_t>(re + 127) << 23) | (static_cast<std::uint32_t>(r) & 0x7FFFFFu);
+    const std::int64_t n = static_cast<std::int64_t>(mantissa(x)) << (23 + (e & 1));
+    // n < 2^48 is exact in binary64. For every half integer h in the
+    // output range, 4*n and (2*h)^2 differ by at least 1, so
+    // |sqrt(n) - h| >= 1 / (4*(sqrt(n) + h)) > 2^-27. A binary64
+    // sqrt has at most one ulp (2^-29) error even with directed rounding.
+    // The top n is 2^48 - 2^24, just below (2^24 - 0.5)^2: no carry
+    // into the next binade, and adding the exactly aligned 0.5 is exact.
+    const auto r = static_cast<std::uint32_t>(std::sqrt(static_cast<double>(n)) + 0.5);
+    return (static_cast<std::uint32_t>((e >> 1) + 127) << 23) | (r & 0x7FFFFFu);
 }
 
 // fs / sqrt(ft), as fs * (1 / sqrt(ft)) with the root and the reciprocal rounded to nearest and the product truncated
