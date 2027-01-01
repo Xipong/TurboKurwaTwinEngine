@@ -98,7 +98,44 @@ static void tint_thresholds() {
     }
 }
 
+static void held_basis_certificate() {
+    // Translation must return the original basis verbatim, not its normalized
+    // approximation. Compare admission to the original full decomposition,
+    // also checking that a rejected transform holds the original position.
+    const auto probe=[](Basis axes) {
+        const auto expected=ps2::scene_camera::detail::scaled_basis(axes).has_value();
+        auto a=basis_matrix(axes);a[3]={-3,0,9,1};
+        auto b=a;b[3]={5,-4,1,1};
+        TransformMotion motion;
+        for(float t:{.25f,.5f,.75f}) {
+            auto want=a;
+            if(expected)want[3]=mix(a[3],b[3],t);
+            const auto got=motion.at(a,b,t);
+            check(!std::memcmp(&got,&want,sizeof got));
+            check(motion.kind==(expected ? TransformMotion::Kind::translation : TransformMotion::Kind::cut));
+        }
+    };
+    constexpr float sub=std::numeric_limits<float>::denorm_min(),max=std::numeric_limits<float>::max();
+    for(float sx:{sub,-0x1p-100f,.125f,-2.f,max})for(float sy:{-sub,1.f,max})
+        probe({{{0,sx,-0.f,-0.f},{sy,0,0,0},{0,0,-1,0}}});
+    for(float bad:{0.f,std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()})
+        probe({{{1,0,0,0},{0,1,0,0},{0,0,bad,0}}});
+    probe({{{1,0,0,0},{0,1,0,1},{0,0,1,0}}});
+    probe({{{1,2,0,0},{2,4,0,0},{0,0,1,0}}});
+    // The true acceptance boundary depends on rounded normalized f32 entries;
+    // a threshold on the original Gram alone is not an exact decision there.
+    probe({{{-0x1.f09bcap-7f,-0x1.60aaf4p+1f,0x1.38bb26p+1f,0},
+            {-0x1.daa704p-1f,0x1.157182p+0f,0x1.36add8p+0f,0},
+            {0x1.e92fdap+0f,0x1.6ed9f8p-1f,0x1.a3c4b2p-1f,0}}});
+    const auto edge=std::bit_cast<std::uint32_t>(.001f);
+    for(int k=-32;k<=32;++k)for(float sz:{1.f,-1.f})for(float sign:{-1.f,1.f})
+        probe({{{1,0,0,0},{sign*std::bit_cast<float>(std::uint32_t(edge+k)),1,0,0},{0,0,sz,0}}});
+    for(float v:{.999f,1.f,1.001f})for(float h:{-.002f,-.0002f,0.f,.0002f,.002f})
+        probe({{{3*v,4*v,0,0},{-4+3*h,3+4*h,0,0},{0,0,-2,0}}});
+}
+
 int main() {
+    held_basis_certificate();
     attribute_rounding();
     tint_thresholds();
     rewind_held_key();
