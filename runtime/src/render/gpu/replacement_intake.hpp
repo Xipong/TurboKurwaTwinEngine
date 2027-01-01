@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_dds_file.hpp"
 #include "at1_image_data.hpp"
+#include <cstring>
 #include <exception>
 #include <memory>
 
@@ -39,6 +40,20 @@ inline at1::image::BlockPayload read_blocks(at1::dds::File &input) {
     auto words=std::make_shared_for_overwrite<std::uint32_t[]>(count);
     input.read_base({words.get(),count});
     return at1::image::BlockPayload(words,count);
+}
+
+// Match an already resident base without allocating another image. The caller
+// selects eligible storage, not the chunking or the byte equality criterion.
+inline at1::image::BlockPayload match_blocks(at1::dds::File &input,
+        std::vector<at1::image::BlockPayload> candidates) {
+    std::erase_if(candidates,[&](const auto &blocks) { return blocks.size()*4!=input.layout().bytes; });
+    if (candidates.empty() || !input.visit_base([&](std::size_t offset,std::span<const char> chunk) {
+        std::erase_if(candidates,[&](const auto &blocks) {
+            return std::memcmp(chunk.data(),blocks.data()+offset/4,chunk.size())!=0;
+        });
+        return !candidates.empty();
+    })) return {};
+    return std::move(candidates.front());
 }
 
 // CPU consumers need raw GS alpha and RGBA texels, even for BC or BGRA input.

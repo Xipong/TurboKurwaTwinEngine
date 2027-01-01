@@ -185,6 +185,8 @@ class CoreBoundaryTest(unittest.TestCase):
         self.check(reason='source/other.cpp:2: vkCmdDraw belongs in Core engine/vulkan')
         write(self.game, 'source/other.cpp', 'void load(at1::dds::File &file) { file.read_base(words); }\n')
         self.check(reason='replacement_intake.hpp')
+        write(self.game, 'source/other.cpp', 'void match() { dds::File data(path,n); data.visit_base(check); }\n')
+        self.check(reason='replacement_intake.hpp')
         write(self.game, 'source/other.cpp', 'void inspect(dds::File &file) { check(file.layout()); }\n'
               'void load(Archive &file) { file.read_base(words); }\n')
         write(self.game, 'source/recomp/emit.cpp', 'void emit_code() {}\n')

@@ -31,6 +31,11 @@ static void intake_cost() {
         at1::dds::File input(source.path,delivered);
         auto blocks=read_blocks(input);
         assert(delivered==136 && blocks.size()==2 && blocks[0]==0xf800 && !blocks[1]);
+        at1::dds::File again(source.path,delivered);
+        using at1::image::BlockPayload;
+        const auto wrong=BlockPayload(std::vector<std::uint32_t>{0xf800,1});
+        auto match=match_blocks(again,{BlockPayload{},wrong,blocks});
+        assert(match.data()==blocks.data() && delivered==272);
     }
     std::filesystem::remove(source.path);
     auto missing=RgbaIntake::read(source,[](auto) {assert(false);return true;});
