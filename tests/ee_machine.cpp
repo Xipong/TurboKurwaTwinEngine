@@ -112,6 +112,67 @@ static int test_events() {
     return 0;
 }
 
+
+// Independent insertion-order model. Check the chronological legacy wire, not
+// merely a round-trip between two copies of the new queue.
+static int test_event_window() {
+    struct Entry { int id; std::uint64_t at; };
+    std::vector<Entry> live;
+    std::vector<int> actual, expected;
+    ee::Events q;
+    auto action = [&](int id, std::uint64_t) { return [&, id] { actual.push_back(id); }; };
+    auto cancel = [&](int id) { std::erase_if(live, [=](auto e) { return e.id == id; }); };
+    auto post = [&](int id, std::uint64_t at) {
+        cancel(id);
+        live.push_back({id,at});
+        q.schedule(id,at,action(id,at));
+    };
+    auto run = [&](std::uint64_t at) {
+        for (;;) {
+            auto it = std::min_element(live.begin(),live.end(),[](auto a,auto b){return a.at < b.at;});
+            if (it == live.end() || it->at > at) break;
+            expected.push_back(it->id);
+            live.erase(it);
+        }
+        q.run_due([=]{return at;});
+        return actual == expected;
+    };
+    std::uint32_t x = 7321;
+    auto rand = [&] { x = x*1664525u+1013904223u; return x>>8; };
+    for (unsigned step=0; step<4096; ++step) {
+        const int id = int(rand()%73)-1;
+        switch(rand()%8) {
+        case 0: case 1: cancel(id); q.cancel(id); break;
+        case 2: if(!run(rand()%8)) return 41; break;
+        default: post(id,rand()%17); break;
+        }
+        const auto it=std::find_if(live.begin(),live.end(),[=](auto e){return e.id==id;});
+        if(q.scheduled_at(id)!=(it==live.end()?UINT64_MAX:it->at)) return 42;
+        if(step%113==0) {
+            state::Writer wire, saved;
+            auto entries=live;
+            std::stable_sort(entries.begin(),entries.end(),[](auto a,auto b){return a.at<b.at;});
+            wire.vec(entries,[&](Entry &e){wire.fields(e.id,e.at);});
+            q.state(saved,action);
+            if(wire.out!=saved.out) return 43;
+            state::Reader reader(wire.out.data(),wire.out.size());
+            q.state(reader,action);
+            reader.require_end();
+        }
+    }
+    if (!run(UINT64_MAX)) return 44;
+    // The old reader accepted duplicate IDs and sorted noncanonical wires by
+    // tick. Replacement must still remove *all* old copies and join the tie.
+    state::Writer wire;
+    std::vector<Entry> duplicates{{7,5},{8,2},{7,1},{9,4}};
+    wire.vec(duplicates,[&](Entry &e){wire.fields(e.id,e.at);});
+    state::Reader reader(wire.out.data(),wire.out.size());
+    q.state(reader,action);
+    live=duplicates;
+    post(7,4);
+    return run(UINT64_MAX) ? 0 : 45;
+}
+
 static int test_final_picture() {
     // At the last VBlank the worker can still be about to execute VIF1, or
     // have popped it but not flushed its output. Drive both orders without
@@ -232,6 +293,7 @@ int main() {
     if (const auto result=test_final_picture()) return result;
     if (const auto result=test_scripted_input()) return result;
     if (const auto result=test_events()) return result;
+    if (const auto result=test_event_window()) return result;
     if (const auto result=test_native_image()) return result;
     return test_image();
 }
