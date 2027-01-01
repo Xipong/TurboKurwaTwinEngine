@@ -1,5 +1,6 @@
 #include <at1/vulkan_scene.hpp>
 #include "native_model_strips.hpp"
+#include "native_model_projection.hpp"
 
 #include <array>
 #include <atomic>
@@ -54,7 +55,7 @@ scene::ModelTransform pose(float x) {
     return transform;
 }
 
-void exercise(At1VkDevice device,bool adjusted) {
+void exercise(At1VkDevice device,bool adjusted,float scale=1.f) {
     scene::Painter painter;
     check(painter.init(device,scene::NearDepth::small,false,{.object_space_vertices=true}),"Painter init");
     constexpr std::array<Color,4> texels{{
@@ -84,7 +85,22 @@ void exercise(At1VkDevice device,bool adjusted) {
     ps2::renderer::gpu::hw::NativeModelStrips strips;
     ps2::mesh::StripFaces topology;
     check(topology.append(4) && topology.append(56) && topology.append(4),"strip restart");
-    const auto faces=topology.faces & ((std::uint64_t{3}<<62)|12);
+    auto a=pose(-.25f);
+    if(adjusted) {
+        // The same band at W=2 needs a homogeneous post-viewport shift.
+        a=pose(0);
+        for(unsigned i=0;i<4;++i)a.matrix[i][i]=2;
+        a.depth[3]=-.25f;
+    }
+    // A positive homogeneous rescale must preserve CPU strip admission and
+    // the same Vulkan pixels. This includes the formerly underflowing pose.
+    for(auto &column:a.matrix)for(auto &entry:column)entry*=scale;
+    ps2::mesh::StripFaces quad;
+    check(quad.append(4),"projection quad");
+    const ps2::renderer::gpu::hw::NativeModelProjection projection(std::span(local).first<4>(),a);
+    const auto left_faces=projection.visible_faces(quad,-1);
+    check(left_faces==12,"homogeneous CPU face admission");
+    const auto faces=(topology.faces & (std::uint64_t{3}<<62)) | left_faces;
     const auto range=strips.acquire(device,local,faces,false);
     const auto &models=range.page;
     const auto first=range.first;
@@ -108,13 +124,6 @@ void exercise(At1VkDevice device,bool adjusted) {
     strips.flush();
     check(strips.pages==3,"model page rollover");
     // Red may exceed one. Alpha must saturate before modulating RGB.
-    auto a=pose(-.25f);
-    if(adjusted) {
-        // The same band at W=2 needs a homogeneous post-viewport shift.
-        a=pose(0);
-        for(unsigned i=0;i<4;++i)a.matrix[i][i]=2;
-        a.depth[3]=-.25f;
-    }
     const scene::ModelSample left{a,{},0,1,{.5f,1,1.f/128,0,1.f/128,0}};
     // The second pose contributes to position, not to the fixed alpha.
     // The first two columns cancel before adding the quarter-unit X in
@@ -245,6 +254,7 @@ int main(int argc,char **argv) try {
     auto device=own(at1VkCreateDevice(instance.get(),&desc),at1VkDeviceRelease);
     exercise(device.get(),false);
     exercise(device.get(),true);
+    exercise(device.get(),true,0x1p-60f);
     device.reset();
     check(!errors,"Vulkan errors");
     std::puts("PASS model projection, UV, tint, alpha and adjacent pose ranges");
