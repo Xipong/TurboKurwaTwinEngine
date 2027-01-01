@@ -96,8 +96,8 @@ if(BUILD_TESTING)
         target_link_libraries(ps2_replay_queue PRIVATE synchronization)
     endif()
     set_tests_properties(replay_queue replacement_worker PROPERTIES TIMEOUT 15)
-    # A retired process override must not opt an adapter into concurrent reads.
-    set_tests_properties(replacement_worker PROPERTIES ENVIRONMENT "PS2_REPLACEMENT_WORKERS=3")
+    # A stale serial override must not disable the engine's default parallelism.
+    set_tests_properties(replacement_worker PROPERTIES ENVIRONMENT "PS2_REPLACEMENT_WORKERS=1")
     target_link_libraries(ps2_stretch_test PRIVATE ps2_stretch_fixture)
     target_sources(ps2_stretch_test PRIVATE host/stretch.cpp)
     target_include_directories(ps2_stretch_test PRIVATE host)

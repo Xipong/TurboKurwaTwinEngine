@@ -68,7 +68,7 @@ arithmetic. Non-axis-aligned matrices preserve the original transform chain.
 For a diagonal right matrix this removes twelve vector multiplications and
 all twelve vector additions; an affine translation retains its full column.
 
-### Ordered host preparation scheduler (experimental)
+### Ordered host preparation scheduler
 
 The EE/IOP, VU, graphics and WSI retain their existing owners and boundaries.
 An immutable replacement image instead has three stages: read/validate its
@@ -90,10 +90,11 @@ PS2's guest timing. Here each published interval's independent preparation is
 permitted to overlap, while the actual dependency frontier is kept exact. The
 runtime does not run the manuscript's enormous polynomial-time search.
 
-`Worker(cache_budget)` always uses one reader. Only an adapter that owns
-independent, thread-safe immutable sources can request two or three readers
-through the second constructor argument. Compare gameplay and frame times
-before changing that policy; a higher core count alone does not justify it.
+`Worker(cache_budget)` prepares independent immutable sources with three readers
+on hosts reporting at least 16 hardware threads, two on 12–15, and one below
+12 or when the count is unknown. Each read must use local buffers and independent
+file positions. Readers sharing mutable state must use `Worker(cache_budget, 1)`.
+Process settings cannot change either policy.
 The consumer still owns all texture/cache/GPU publication; no work stealing
 from EE, VU, GPU or WSI, and no new guest-time scheduler.
 

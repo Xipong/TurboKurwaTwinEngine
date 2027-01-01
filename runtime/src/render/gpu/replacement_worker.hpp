@@ -22,6 +22,11 @@
 #endif
 
 namespace ps2::renderer::gpu::replacement {
+// Leave room for EE, VU and rendering. An unknown host gets the small-host policy.
+constexpr unsigned reader_count(unsigned hardware_threads) noexcept {
+    return hardware_threads>=16 ? 3 : hardware_threads>=12 ? 2 : 1;
+}
+
 // The worker receives resolved file identities only. The render owner alone
 // touches immutable source evidence, the replacement cache, and frame batch data.
 // Source identities remain valid until the consumer joins this worker.
@@ -39,11 +44,12 @@ class Worker {
     };
 
 public:
-    // Only the owner of the source knows whether its reads may overlap.
-    explicit Worker(std::size_t cache_budget, unsigned lanes=1)
-        : cache_budget_(cache_budget), lanes_(std::clamp(lanes,1u,3u)) {
+    // Independent immutable intake is the default. A stateful reader must pass 1.
+    explicit Worker(std::size_t cache_budget, unsigned lanes=reader_count(std::thread::hardware_concurrency()))
+        : cache_budget_(cache_budget) {
+        lanes=std::clamp(lanes,1u,3u);
         try {
-            for (unsigned i=0;i<lanes_;++i) threads_[i]=std::thread([this] { run(); });
+            for (unsigned i=0;i<lanes;++i) threads_[i]=std::thread([this] { run(); });
         } catch (...) {
             stop_and_join();
             throw;
@@ -60,7 +66,7 @@ public:
             jobs_.push_back(Job{&source, {}, false, next_rank_});
             ++next_rank_;
         }
-        notify_work();
+        changed_.notify_all();
         return true;
     }
 
@@ -93,14 +99,13 @@ private:
             --started_;
             staged_ -= job->reserved;
         }
-        notify_work();
+        if (job->reserved) changed_.notify_all();
         return job;
     }
 
     static constexpr std::size_t job_limit = 16;
     static constexpr std::size_t staging_budget = 16u << 20;
     const std::size_t cache_budget_;
-    const unsigned lanes_;
     std::mutex mutex_;
     std::condition_variable changed_;
     std::deque<Job> jobs_;
@@ -112,11 +117,6 @@ private:
     std::uint64_t next_rank_{}, admission_rank_{};
     bool stop_ = false;
     std::array<std::thread,3> threads_;
-
-    void notify_work() noexcept {
-        if (lanes_==1) changed_.notify_one();
-        else changed_.notify_all();
-    }
 
     void stop_and_join() noexcept {
         {
@@ -138,36 +138,12 @@ private:
         return stop_ ? nullptr : &jobs_[started_++];
     }
 
-    void run_serial() {
-        // Keep the original one-lane synchronization path. A rank reservation
-        // cannot be contested here, so no additional wake/frontier is needed.
-        while(auto *job=claim()) {
-            std::size_t reserved=0;
-            auto intake=Intake::read(*job->source,[&](std::size_t bytes) {
-                if(bytes>cache_budget_) return false;
-                std::unique_lock lock(mutex_);
-                changed_.wait(lock,[&] {return stop_ || staged_==0 ||
-                    (bytes<=staging_budget && staged_<=staging_budget-bytes);});
-                if(stop_) return false;
-                staged_+=bytes;
-                reserved=bytes;
-                return true;
-            });
-            std::lock_guard lock(mutex_);
-            if(!intake.image)staged_-=std::exchange(reserved,0);
-            job->reserved=reserved;
-            job->intake=std::move(intake);
-            job->ready=true;
-        }
-    }
-
     void run() {
 #if defined(_WIN32)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #elif defined(__linux__)
         setpriority(PRIO_PROCESS, 0, 5);
 #endif
-        if(lanes_==1) {run_serial();return;}
         // Deque end operations preserve active job addresses.
         while(auto *job=claim()) {
             // Intake's contract is one admission attempt (or none if header
@@ -192,6 +168,8 @@ private:
                 changed_.notify_all();
                 return bytes<=cache_budget_;
             });
+            // Only a skipped admission or returned credit can unblock a peer.
+            const bool wake = !decided || (!intake.image && reserved);
             {
                 std::unique_lock lock(mutex_);
                 // A failed header never called admit. It still owns a rank.
@@ -201,7 +179,7 @@ private:
                 job->intake=std::move(intake);
                 job->ready=true;
             }
-            changed_.notify_all();
+            if (wake) changed_.notify_all();
         }
     }
 };
