@@ -74,6 +74,47 @@ void visibility() {
     }
 }
 
+void certified_winding() {
+    StripFaces one;
+    check(one.append(3),"winding fixture");
+    const std::array<ModelVertex,3> triangle{{point(-.75f,-.75f,.5f),
+        point(.75f,-.75f,.5f),point(-.75f,.75f,.5f)}};
+    // Homogeneous scaling does not change screen coverage or orientation.
+    // The old f32 determinant disappears at 2^-60 and overflows at 2^60.
+    for(float scale:{1.f,0x1p-60f,0x1p60f}) {
+        auto pose=identity();
+        for(unsigned i=0;i<4;++i)pose.matrix[i][i]=scale;
+        NativeModelProjection projected(triangle,pose);
+        check(projected.visible_faces(one,1)==4,"scaled front face");
+        check(projected.visible_faces(one,-1)==0,"scaled back face");
+        check(projected.visible_faces(one,0)==4,"scaled two-sided face");
+        projected.adjust_x(1,2);
+        check(projected.visible_faces(one,1)==4,"scaled layout preserves winding");
+    }
+    // The exact area is -2^-46; the rounded binary32 products cancel.
+    constexpr float e=0x1p-23f;
+    const std::array<ModelVertex,3> near{{point(0,0,0),point(1,1-e,0),point(1-e,1-2*e,0)}};
+    check(NativeModelProjection(near,identity()).visible_faces(one,-1)==4,"f32 cancellation");
+    check(NativeModelProjection(near,identity()).visible_faces(one,1)==0,"f32 cancellation opposite");
+    // The integer homogeneous determinant is exactly +1. Multiplying
+    // each component by 2^-23 gives +2^-69; an ordinary f64 six-term sum
+    // can report the opposite sign. This exercises the expansion tier.
+    const auto fixed=[](int x,int y,int w){return point(x*0x1p-23f,y*0x1p-23f,w*0x1p-23f);};
+    std::array<ModelVertex,3> exact{{fixed(585139,422326,7308099),
+        fixed(643495,464445,8036939),fixed(596379,430435,7448460)}};
+    auto pose=identity();
+    pose.matrix[2][3]=1;
+    pose.matrix[3][3]=0;
+    pose.depth[0]=0;
+    check(NativeModelProjection(exact,pose).visible_faces(one,1)==4,"f64 cancellation");
+    check(NativeModelProjection(exact,pose).visible_faces(one,-1)==0,"f64 cancellation opposite");
+    std::swap(exact[0],exact[1]);
+    check(NativeModelProjection(exact,pose).visible_faces(one,-1)==4,"exact reversed winding");
+    exact[0]=exact[1];
+    check(NativeModelProjection(exact,pose).visible_faces(one,1)==0 &&
+          NativeModelProjection(exact,pose).visible_faces(one,-1)==0,"exact degenerate");
+}
+
 void strips() {
     StripFaces faces;
     check(faces.append(3) && faces.append(4),"restart");
@@ -125,5 +166,6 @@ void strips() {
 int main() {
     products();
     visibility();
+    certified_winding();
     strips();
 }

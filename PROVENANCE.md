@@ -26,3 +26,29 @@ The original runtime notice is reproduced in licenses/runtime/LICENSE. The
 IPU VLC tables derive from Play! (licenses/runtime/ipu-NOTICE). Retain the
 xxHash notice where applicable. Downstream packaging must also include the
 notices for the actual linked dependencies of each build.
+
+## Numerical certification of native strip winding
+
+The adaptive sign check is an independent implementation inspired by the
+stage-wise numerical certification and unresolved-case fallback in OpenAI,
+*The maximum number of mutually unbiased bases in dimension six* (family 266,
+September 24, 2026), [`VERIFY.md`](https://github.com/openai/math/blob/a2bbc6fd79ca59f967fa6599169d1e688ca75185/preprints/The-maximum-number-of-mutually-unbiased-bases-in-dimension-six-September-24-2026/verification/saved-run/VERIFY.md)
+and its `stageC.cpp` / `ub.cpp` verification sources. No manuscript proof or
+source code is incorporated; the MUB theorem itself makes no claim about
+rendering. The reference checks compiler and arithmetic assumptions before
+using numerical exclusions and retains unresolved records for refinement.
+Here an unproved sign is refined, not treated as a rejected draw.
+
+The winding predicate applies to the already-projected binary32 homogeneous
+coordinates, not an ideal unrounded model or a replacement for GPU clip rules.
+Its six determinant monomials have at most five rounded operations along any
+path. For finite coordinate magnitudes at most M <= 2^24, the SIMD rejection
+threshold is `2^-17 * M^3 + 2^-72`, conservatively covering those operations
+and subnormal flushing (an input perturbation <= 2^-126 is amplified by at
+most M² per term). The fallback computes each pair product exactly in
+binary64 (48 significand bits), filters the six-term sum with a conservative
+binary64 error bound, and resolves remaining finite inputs by exact FMA
+residuals and error-free TwoSum expansions. IEEE binary32/binary64,
+round-to-nearest and non-reassociated operations are assumed. Nonfinite
+winding cannot be certified. Strip parity, author masks and the homogeneous
+clip-plane tests retain their existing contract.
