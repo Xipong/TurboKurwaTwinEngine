@@ -1,4 +1,8 @@
 #include "replay_queue.hpp"
+#include <latch>
+#include <vector>
+#include <thread>
+#include <limits>
 
 using namespace ps2::quick;
 
@@ -23,7 +27,30 @@ struct Writer {
     }
 };
 
+// Block the actual storage consumer, publish a full burst, then close before
+// it can detach the rest. The single wake of the nonempty batch must not lose
+// a job, reorder a close, or leave the empty consumer asleep.
+static bool ordered_burst() {
+    struct Job { Job *next{}; unsigned n{}; };
+    ps2::OrderedJobInbox<Job> inbox;
+    std::latch entering(1), resume(1);
+    std::vector<unsigned> received;
+    std::thread consumer([&] {
+        inbox.consume([&](Job &job) {
+            if(job.n==0) {entering.count_down();resume.wait();}
+            received.push_back(job.n);
+        });
+    });
+    inbox.post(std::make_unique<Job>(Job{nullptr,0}));
+    entering.wait();
+    for(unsigned i=1;i<20000;++i)inbox.post(std::make_unique<Job>(Job{nullptr,i}));
+    inbox.close();resume.count_down();consumer.join();
+    if(received.size()!=20000)return false;
+    for(unsigned i=0;i<received.size();++i)if(received[i]!=i)return false;
+    return true;
+}
 int main() {
+    if(!ordered_burst())return 9;
     std::string events;
     ReplayQueue<Sample,Writer> sink(std::tmpfile(),events);
     try {
