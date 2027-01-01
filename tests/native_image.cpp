@@ -131,7 +131,69 @@ static void palette_layouts() {
     }
 }
 
+// Independent full enumeration of the four-tap footprint. Split by the
+// authored tap row, exactly as the conservative two-region draw consumer does.
+static void periodic_alpha_footprints() {
+    namespace hw=ps2::renderer::gpu::hw;
+    namespace as=hw::alpha_support;
+    constexpr unsigned w=7,h=5;
+    const auto src=image::capture_level({w,h,0x14},[](unsigned x,unsigned y){
+        return (3*x+5*y+x*y)%16;
+    });
+    const auto pixels=std::make_shared<hw::texture_program::Pixels>(src,w,h);
+    image::Palette palette{};
+    palette.valid.set();
+    for(unsigned i:{1u,3u,12u})palette.entries[i]=0x80000000u;
+    const auto map=hw::texture_program::mapping(&palette,0,0,false);
+    hw::AtlasOpacity opacity;
+    opacity.bind(pixels,map,pixels->classify(map).alpha,std::make_shared<hw::TextureSupportCache>());
+    auto compare=[&](const as::Chart &chart) {
+        const auto actual=opacity.support(chart);
+        assert(actual); // large periodic charts are now provable within budget
+        const int x0=int(std::floor(chart.extrema[0]-.5f))-1,x1=int(std::floor(chart.extrema[2]-.5f))+1;
+        const int y0=int(std::floor(chart.extrema[1]-.5f))-1,y1=int(std::floor(chart.extrema[3]-.5f))+1;
+        as::AtlasFootprint want;
+        const int split=y0+(y1-y0+2)/2;
+        for(unsigned half=0;half<2;++half) {
+            as::Bounds b{{1.e9,1.e9},{-1.e9,-1.e9}};
+            for(int y=half ? split : y0;y<=(half ? y1+1 : split-1);++y)
+                for(int x=x0;x<=x1+1;++x) {
+                    const auto sx=chart.axes[0].address(x,w),sy=chart.axes[1].address(y,h);
+                    if(!(palette.entries[src.sample(sy*w+sx)]>>24))continue;
+                    b.low[0]=std::min(b.low[0],double(std::max(x0,x-1)));
+                    b.low[1]=std::min(b.low[1],double(std::max(y0,y-1)));
+                    b.high[0]=std::max(b.high[0],double(std::min(x1,x)+2));
+                    b.high[1]=std::max(b.high[1],double(std::min(y1,y)+2));
+                }
+            for(unsigned a=0;a<2;++a) {
+                b.low[a]=std::max(b.low[a],double(chart.extrema[a]));
+                b.high[a]=std::min(b.high[a],double(chart.extrema[a+2]));
+            }
+            if(b.low[0]<=b.high[0] && b.low[1]<=b.high[1])want.regions[want.count++]=b;
+        }
+        assert(actual->count==want.count);
+        for(unsigned i=0;i<want.count;++i)assert(actual->regions[i]==want.regions[i]);
+    };
+    for(unsigned mx=0;mx<4;++mx)for(unsigned my=0;my<4;++my)
+        for(unsigned span:{3u,7u,8u,9u,19u,32u}) {
+            as::Chart chart{{-7.75f,-9.5f,-7.75f+span,-7.75f+span},
+                            {{{8,mx,5,5},{8,my,3,4}}}};
+            compare(chart);
+        }
+    std::array<std::uint32_t,hw::raster_word::count> setup{};
+    setup[0]=2|16|16384;setup[7]=3u<<26;setup[15]=3|(3u<<8);setup[19]=3|(1u<<16);
+    const as::UvQuad uv{{{-740.75f,-410.25f},{790.25f,-410.25f},
+                         {-740.75f,440.75f},{790.25f,440.75f}}};
+    const auto authored=as::authored_chart(setup.data(),uv);
+    assert(authored);
+    auto large=*authored;
+    compare(large);
+    large.axes[0].mode=1;large.axes[1].mode=1;
+    assert(!opacity.support(large)); // same nonperiodic budget as before
+}
+
 int main() {
+    periodic_alpha_footprints();
     palette_layouts();
     capture_and_upload();
     palette_publication();
