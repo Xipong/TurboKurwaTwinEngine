@@ -108,9 +108,44 @@ void exercise(At1VkDevice device,bool adjusted,float scale=1.f) {
     check(range.bytes==8*sizeof(ModelVertex)+12*sizeof(std::uint32_t),"sparse model size");
     const auto reused=strips.acquire(device,local,faces,false);
     check(reused.page==models && reused.first==first && strips.hits==1,"reuse published strip");
+    const auto before_overlap=strips.uploaded;
     const auto gap=strips.acquire(device,local,0b10100,false);
     check(gap.first>=first+12 && gap.bytes==5*sizeof(ModelVertex)+6*sizeof(std::uint32_t),
           "single shared corner");
+    check(strips.uploaded-before_overlap==sizeof(ModelVertex)+6*sizeof(std::uint32_t),
+          "only new vertex uploaded for partial overlap");
+    strips.flush();
+    const auto before_subset=strips.uploaded;
+    const auto right_only=strips.acquire(device,local,std::uint64_t{3}<<62,false);
+    check(right_only.page==models && strips.uploaded-before_subset==6*sizeof(std::uint32_t),
+          "contained smooth strip writes indices only");
+    strips.flush(); // Includes index-only publication of an already flushed vertex range.
+    const auto *mapped=static_cast<const std::byte *>(at1VkBufferHostPointer(models.get()));
+    const auto vertex_at=[&](unsigned index) {
+        std::uint32_t vertex;
+        std::memcpy(&vertex,mapped+sizeof(vertex)*index,sizeof vertex);
+        ModelVertex value;
+        std::memcpy(&value,mapped+sizeof(value)*vertex,sizeof value);
+        return value;
+    };
+    for(unsigned i=0;i<6;++i) {
+        const unsigned expected[]={0,1,2,2,3,4};
+        const auto actual=vertex_at(gap.first+i);
+        check(!std::memcmp(&actual,&local[expected[i]],sizeof actual),"partial overlap indices");
+    }
+    // Flat colors are per-provoking vertex, even when the source bytes match
+    // a smooth draw. Keep this upload and the smooth mapping independent.
+    auto colored=local;
+    colored[0].r=1;colored[1].r=2;colored[2].r=3;
+    const auto smooth=strips.acquire(device,colored,4,false);
+    const auto before_flat=strips.uploaded;
+    const auto flat=strips.acquire(device,colored,4,true);
+    check(strips.uploaded-before_flat==3*sizeof(ModelVertex)+3*sizeof(std::uint32_t),"flat independent upload");
+    for(unsigned i=0;i<3;++i) {
+        check(vertex_at(smooth.first+i).r==colored[i].r,"smooth color retained");
+        check(vertex_at(flat.first+i).r==colored[2].r,"flat provoking color");
+    }
+    strips.flush();
     for (auto mask:{0u,1u,2u,8u}) {
         bool rejected=false;
         try { strips.acquire(device,std::span(local).first(3),mask,false); }
@@ -123,6 +158,11 @@ void exercise(At1VkDevice device,bool adjusted,float scale=1.f) {
     }
     strips.flush();
     check(strips.pages==3,"model page rollover");
+    const auto before_new_page=strips.uploaded;
+    const auto new_page=strips.acquire(device,colored,8,false);
+    check(new_page.page!=models && strips.uploaded-before_new_page==3*sizeof(ModelVertex)+3*sizeof(std::uint32_t),
+          "old page cannot supply new indices");
+    strips.flush();
     // Red may exceed one. Alpha must saturate before modulating RGB.
     const scene::ModelSample left{a,{},0,1,{.5f,1,1.f/128,0,1.f/128,0}};
     // The second pose contributes to position, not to the fixed alpha.
@@ -164,7 +204,7 @@ void exercise(At1VkDevice device,bool adjusted,float scale=1.f) {
     const auto encoder=own(at1VkBeginEncoding(device),at1VkEncoderRelease);
     std::vector<scene::Draw> draws{{image.group(),0,6}};
     for (unsigned corner=0;corner<12;corner+=3) {
-        scene::Draw draw{image.group(),first+corner,3};
+        scene::Draw draw{image.group(),corner<6 ? first+corner : right_only.first+corner-6,3};
         draw.model={models,{group,corner<6 ? 0u : stride}};
         draws.push_back(draw);
     }
