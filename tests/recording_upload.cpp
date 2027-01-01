@@ -1,5 +1,6 @@
 #include "native_recording_upload.hpp"
 #include "native_resident_geometry.hpp"
+#include "surface_resize.hpp"
 
 #include <array>
 #include <atomic>
@@ -102,6 +103,78 @@ void capacity_matching(At1VkDevice device) {
     std::puts("PASS capacity matching: two pages for two warm and two live uploads");
 }
 
+// A plane may be constant independently of its two companions. Check the
+// actual staging handles held by the encoder, then read all three GPU images.
+void plane_restores(At1VkDevice device) {
+    constexpr unsigned width=6,height=4,n=width*height,rw=3,rh=2,m=rw*rh;
+    SurfaceResize resize;
+    resize.prepare(device);
+    const auto image=[&](At1VkTextureFormat format,At1VkTextureUsage attachment) {
+        At1VkTextureDescriptor desc{};
+        desc.size={width,height,1};desc.format=format;
+        desc.usage=attachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst;
+        return own(at1VkDeviceCreateTexture(device,&desc),at1VkTextureRelease);
+    };
+    auto color=image(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment);
+    auto raw=image(At1VkTextureFormat_R32Uint,At1VkTextureUsage_ColorAttachment);
+    auto z=image(At1VkTextureFormat_D32Float,At1VkTextureUsage_DepthStencilAttachment);
+    const SurfaceResize::Attachments attachments{color.get(),raw.get(),z.get()};
+    At1VkBufferDescriptor bd{};
+    bd.size=3*n*sizeof(Word);bd.memory=At1VkMemory_Readback;bd.usage=At1VkBufferUsage_TransferDst;
+    auto readback=own(at1VkDeviceCreateBuffer(device,&bd),at1VkBufferRelease);
+    auto buffers=[&]{At1VkResourceCounts c{};at1VkGetResourceCounts(device,&c);return c.buffers;};
+    std::array<Word,n> seed_color{},seed_raw{},seed_z{};
+    for(unsigned i=0;i<n;++i) {
+        seed_color[i]=0x78563412u+i;seed_raw[i]=0xebcd1234u+i;seed_z[i]=0x3e000000u+i;
+    }
+    for(unsigned scenario=0;scenario<9;++scenario) {
+        const auto mask=std::min(scenario,7u);
+        auto enc=begin(device);
+        resize.restore(device,enc.get(),attachments,width,height,seed_color,seed_raw,seed_z);
+        std::array<Word,m> c{},r{},d{},mapped{};
+        for(unsigned i=0;i<m;++i) {
+            c[i]=0xa07031e5u+((mask&1)?0:i);r[i]=0xfee52171u+((mask&2)?0:i);
+            d[i]=0x3f000000u+i;mapped[i]=d[i];
+            if(mask&4) {
+                // Both endpoint preimages differ in bits, not in restored D32.
+                constexpr Word zero[]{0x80000000u,0xff800000u,0x7fc01234u};
+                constexpr Word one[]{0x3f800000u,0x3f800001u,0x7f800000u};
+                d[i]=(mask&2)?one[i%3]:zero[i%3];mapped[i]=(mask&2)?one[0]:0;
+                if(scenario==8)d[i]=mapped[i]=0x3f000000u; // bitwise uniform interior depth
+            }
+        }
+        const auto initial=buffers();
+        resize.restore(device,enc.get(),attachments,rw,rh,c,r,d);
+        check(buffers()==initial+3-std::popcount(mask),"mixed restore staged a constant plane");
+        const At1VkImageSize extent{width,height,1};
+        const std::array images{color.get(),raw.get(),z.get()};
+        for(unsigned plane=0;plane<3;++plane) {
+            At1VkImageSlice src{};src.texture=images[plane];
+            if(plane==2)src.aspect=At1VkImageAspect_Depth;
+            At1VkBufferSlice dst{};dst.buffer=readback.get();dst.layout.offset=plane*n*sizeof(Word);
+            at1VkEncoderCopyTextureToBuffer(enc.get(),&src,&dst,&extent);
+        }
+        auto command=own(at1VkEncoderFinish(enc.get()),at1VkCommandBufferRelease);
+        const auto recorded=command.get();const auto ticket=at1VkSubmit(device,1,&recorded);
+        check(ticket && at1VkDevicePoll(device,true,&ticket) &&
+              at1VkBufferInvalidate(readback.get(),0,bd.size),"mixed restore submission");
+        const auto *pixels=static_cast<const Word *>(at1VkBufferHostPointer(readback.get()));
+        check(pixels,"map restore readback");
+        for(unsigned i=0;i<n;++i) {
+            const unsigned x=i%width,y=i/width,j=y*rw+x;
+            const bool inside=x<rw && y<rh;
+            check(pixels[i]==(inside?c[j]:seed_color[i]) && pixels[n+i]==(inside?r[j]:seed_raw[i]) &&
+                  pixels[2*n+i]==(inside?mapped[j]:seed_z[i]),"mixed restore missed or over-cleared texels");
+        }
+    }
+    // An RGBA image with no attachment usage still supports a transfer restore.
+    auto transfer=image(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_Sampled);
+    auto enc=begin(device);
+    seed_color.fill(0x73625140u);
+    const auto initial=buffers();
+    resize.restore(device,enc.get(),{transfer.get()},width,height,seed_color,{},{});
+    check(buffers()==initial+1,"transfer-only restore lost its copy fallback");
+}
 void exercise(At1VkDevice device) {
     constexpr At1VkBufferUsage usage=At1VkBufferUsage_Vertex|At1VkBufferUsage_TransferSrc;
     std::array<NativeUploadBuffer,1> cache;
@@ -224,6 +297,7 @@ int main(int argc,char **argv) try {
     auto device=own(at1VkCreateDevice(instance.get(),&desc),at1VkDeviceRelease);
     vertices(device.get());
     capacity_matching(device.get());
+    plane_restores(device.get());
     exercise(device.get());
     device.reset();
     check(!errors,"Vulkan errors");
