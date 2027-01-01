@@ -23,6 +23,12 @@ in licenses/ when distributing relevant source or binaries.
   (vendor provenance and MIT-0 notice in licenses/runtime/dr_flac-README.md).
   The format tag, media identity, cue selection, audio clocks and game hooks
   remain the responsibility of the consumer.
+* Xipong/GT4-ATRuntime, 210454dec731868c276e3eddad2e1aa6043b823d,
+  bounded packet ring and its payload-independent transport stress fixture (MIT; retained runtime notice).
+* Xipong/ArTonelico-NativeRemaster, e23189e1ea7a56ad983dc29204722ef410850016 (MIT):
+  extracted source-work/prefix transport and stereo decoder producer, immutable
+  ADPCM bank view and sample voice DSP. Game-specific AFS and EzMIDI policies
+  are retained in the consumer.
 * Device/adapter boundaries, CMake integration, tests and documentation are
   maintained here. Git dependencies are pinned in engine/vulkan/Cargo.lock.
   Rust dependency sources and compiled shaders are not vendored here.

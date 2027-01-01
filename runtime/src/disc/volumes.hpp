@@ -1,6 +1,10 @@
 #pragma once
 
 #include "ps2/os.hpp"
+#include "ps2/positioned_file.hpp"
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -16,31 +20,29 @@ namespace ps2::disc::detail {
 // One retained handle for an image or a volume. Discovery and reads must
 // address the same file, using 64-bit offsets on every supported host.
 class ImageFile {
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> handle_{nullptr, &std::fclose};
-    std::uint64_t size_ = 0;
+    static positioned_file::Handle open_image(const std::string &path) {
+        // Optical media keeps its explicit user-selected path semantics
+        // (including symlinks); installed layout admission is a separate API.
 #ifdef _WIN32
-    static inline const auto seek = &_fseeki64;
-    static inline const auto tell = &_ftelli64;
+        return positioned_file::Handle(CreateFileW(os::path(path).c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
 #else
-    static_assert(sizeof(off_t) >= 8, "Dual-layer media requires 64-bit offsets");
-    static constexpr auto seek = &fseeko;
-    static constexpr auto tell = &ftello;
+        return positioned_file::Handle(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
 #endif
-public:
-    explicit ImageFile(const std::string &path) {
-        handle_.reset(os::open(path, "rb"));
-        auto *file = handle_.get();
-        if (!file || seek(file, 0, SEEK_END)) return;
-        const auto end = tell(file);
-        if (end > 0) size_ = static_cast<std::uint64_t>(end);
     }
+
+    positioned_file::Handle handle_;
+    std::uint64_t size_ = 0;
+public:
+    explicit ImageFile(const std::string &path)
+        : handle_(open_image(path)), size_(positioned_file::regular_extent(handle_).value_or(0)) {}
 
     std::uint64_t size() const { return size_; }
 
-    std::size_t read(std::uint64_t at, void *target, std::size_t bytes) {
-        if (at >= size_ || seek(handle_.get(), static_cast<std::int64_t>(at), SEEK_SET)) return 0;
+    std::size_t read(std::uint64_t at, void *target, std::size_t bytes) const {
+        if (at >= size_) return 0;
         const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(bytes, size_ - at));
-        return std::fread(target, 1, count, handle_.get());
+        return positioned_file::read_at(handle_, at, target, count).bytes;
     }
 };
 
@@ -71,9 +73,9 @@ public:
         }
     }
 
-    std::size_t read(std::uint64_t at, void *target, std::size_t bytes) {
+    std::size_t read(std::uint64_t at, void *target, std::size_t bytes) const {
         std::size_t copied = 0;
-        for (auto &part : parts_) {
+        for (const auto &part : parts_) {
             if (copied == bytes || at < part.begin) break;
             const auto offset = at - part.begin;
             if (offset >= part.file.size()) continue;

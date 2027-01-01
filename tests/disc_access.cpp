@@ -1,5 +1,7 @@
 #include "disc/optical.inl"
 #include "disc/optical_read_ahead.hpp"
+#include <atomic>
+#include <fstream>
 
 // Distinguish the default first layer-one entry from its explicit last entry,
 // without duplicating every unique layer-one path in the override index.
@@ -149,6 +151,90 @@ static bool retained_sector_staging() {
     return true;
 }
 
+static bool positioned_media_file() {
+    namespace fs = std::filesystem;
+    namespace disc = ps2::disc;
+    constexpr std::size_t stripe = 4096, count = 64;
+    std::vector<std::uint8_t> expected(stripe * count);
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        expected[i] = static_cast<std::uint8_t>(i * 13 + i / 103 + i / stripe);
+    const auto root = fs::temp_directory_path() / ("tkte-positioned-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(root)) return false;
+    struct Cleanup {
+        fs::path root;
+        ~Cleanup() { std::error_code ec; fs::remove_all(root, ec); }
+    } cleanup{root};
+    const auto path = root / "volume.bin";
+#ifndef _WIN32
+    // A sparse fixture crosses the 32-bit offset boundary without creating
+    // gigabytes of physical test data. Windows runs the same concurrency
+    // checks with a regular-size file (no sparse-volume assumption).
+    constexpr std::uint64_t far = (std::uint64_t{1} << 32) + 2 * stripe;
+#else
+    constexpr std::uint64_t far = stripe * count;
+#endif
+    std::vector<std::uint8_t> tail(stripe, 0x7d);
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(expected.data()), expected.size());
+        out.seekp(static_cast<std::streamoff>(far));
+        out.write(reinterpret_cast<const char *>(tail.data()), tail.size());
+        out.close();
+        if (!out) return false;
+    }
+    const disc::detail::ImageFile image(ps2::os::utf8(path));
+    if (image.size() != far + tail.size()) return false;
+    // The same opened handle serves concurrently positioned reads without a
+    // shared seek cursor. Patterns identify each source stripe distinctly.
+    std::atomic<bool> go{false}, ok{true};
+    const auto reader = [&](unsigned id) {
+        while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+        std::array<std::uint8_t, stripe> out{};
+        for (unsigned i = 0; i < 2048; ++i) {
+            const auto offset = ((i * 23 + id * 17) % count) * stripe;
+            if (image.read(offset, out.data(), out.size()) != out.size() ||
+                !std::equal(out.begin(), out.end(), expected.begin() + offset)) {
+                ok.store(false, std::memory_order_relaxed);
+                return;
+            }
+        }
+    };
+    std::thread a(reader, 0), b(reader, 1);
+    go.store(true, std::memory_order_release);
+    a.join();
+    b.join();
+    if (!ok) return false;
+    std::array<std::uint8_t, stripe> out{};
+    if (image.read(far, out.data(), out.size()) != out.size() ||
+        !std::equal(out.begin(), out.end(), tail.begin())) return false;
+    std::array<std::uint8_t, 64> short_out{};
+    short_out.fill(0xc5);
+    if (image.read(far + stripe - 17, short_out.data(), short_out.size()) != 17 ||
+        !std::all_of(short_out.begin(), short_out.begin() + 17, [](auto v) { return v == 0x7d; }) ||
+        !std::all_of(short_out.begin() + 17, short_out.end(), [](auto v) { return v == 0xc5; })) return false;
+
+#ifndef _WIN32
+    // Keep the original open inode across namespace replacement. If it is
+    // then truncated, the optical reader reports only the available prefix;
+    // CDVD owns zero fill. No reopening the current path or stale bytes.
+    const auto old = root / "previous.bin";
+    fs::rename(path, old);
+    {
+        std::ofstream replacement(path, std::ios::binary);
+        replacement.write("wrong", 5);
+    }
+    if (image.read(0, out.data(), out.size()) != out.size() ||
+        !std::equal(out.begin(), out.end(), expected.begin())) return false;
+    fs::resize_file(old, 19);
+    short_out.fill(0xc5);
+    if (image.read(0, short_out.data(), short_out.size()) != 19 ||
+        !std::equal(short_out.begin(), short_out.begin() + 19, expected.begin()) ||
+        !std::all_of(short_out.begin() + 19, short_out.end(), [](auto v) { return v == 0xc5; })) return false;
+#endif
+    return true;
+}
+
 int main() {
     namespace disc = ps2::disc;
     constexpr auto sector = disc::kSector;
@@ -199,4 +285,5 @@ int main() {
     if (!outer_ok || !inner_ok) return 7;
     if (!layer_keys()) return 8;
     if (!retained_sector_staging()) return 9;
+    if (!positioned_media_file()) return 10;
 }

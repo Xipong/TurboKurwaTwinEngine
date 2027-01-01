@@ -4,7 +4,6 @@
 #include "disc/transfer.hpp"
 #include "ps2/os.hpp"
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 
 #include <algorithm>
@@ -118,18 +117,13 @@ bool open_media(const std::string &path, std::span<const Volume> layout, std::ui
     if (std::filesystem::is_directory(host)) {
         auto parts = std::make_shared<Volumes>(host, layout, size);
         // The worker and synchronous fallback retain the same admitted
-        // handles. Lock the complete seek/read operation, not individual
-        // stdio calls; a later mount gets its own handles and lock.
-        auto position = std::make_shared<std::mutex>();
-        return open_retained(path, size, [parts, position](auto at, void *out, auto bytes) {
-            std::lock_guard lock(*position);
+        // handles. Offset-based reads do not share a seek position.
+        return open_retained(path, size, [parts](auto at, void *out, auto bytes) {
             return parts->read(at, out, bytes);
         });
     }
     auto file = std::make_shared<ImageFile>(path);
-    auto position = std::make_shared<std::mutex>();
-    return open_retained(path, file->size(), [file, position](auto at, void *out, auto bytes) {
-        std::lock_guard lock(*position);
+    return open_retained(path, file->size(), [file](auto at, void *out, auto bytes) {
         return file->read(at, out, bytes);
     });
 }

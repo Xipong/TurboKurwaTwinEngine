@@ -50,4 +50,15 @@ inline void mix_mono_linear(std::span<std::int32_t[2]> bus, std::span<const std:
     }
 }
 
+// CRI's hard-panned full-gain lane bypasses multiplication at gain 255.
+// The other gains use the same signed Q8 rounding as the original mixer.
+// Caller supplies exactly two interleaved samples per destination frame.
+inline void mix_stereo_cri(std::span<std::int32_t[2]> bus,
+                           std::span<const std::int16_t> pcm, std::int32_t gain) {
+    for (std::size_t i = 0; i < bus.size(); ++i) {
+        bus[i][0] += gain == 255 ? pcm[2*i] : (pcm[2*i] * gain) >> 8;
+        bus[i][1] += gain == 255 ? pcm[2*i+1] : (pcm[2*i+1] * gain) >> 8;
+    }
+}
+
 } // namespace ps2::audio

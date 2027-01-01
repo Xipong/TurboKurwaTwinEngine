@@ -74,8 +74,11 @@ Installed-file media and optical address spaces use one bounded host
 read-ahead lane per CDVD owner (at most one 2 MiB request). They retain
 their own guest timing, layout, error and publication policy. Optical
 readers opened by the shared image/volume loader retain the admitted
-file handles; one position lock makes a whole seek+read safe against a
-simultaneous synchronous read. The generic callback API remains
+file handles. Both installed and optical readers use the shared
+`ps2/positioned_file.hpp` offset-based read primitive (pread/OVERLAPPED).
+Independent reads need no shared seek cursor or medium-wide position lock;
+installed media still requires complete spans while optical media retains
+short-read zero fill. The generic callback API remains
 synchronous unless its caller explicitly admits immutable, retained,
 worker-safe bytes with `open_retained`. Neither callback probes nor
 IOP/EE RAM, counters or replay state run on the staging worker.
@@ -247,13 +250,15 @@ to trace it across the adapter boundary.
 | `ps2/text_flow.hpp`: measured line breaking and fitting; `ps2/text_flow_ru.hpp` supplies optional Russian typography. | Text tokens, control codes, limits, allowed scales and measurements. |
 | `ps2/font_raster.hpp`, `ps2/font_gdi.hpp`: face metrics, glyph masks, outlines and packed coverage. | Font identity, face provider, glyph repertoire, baseline and atlas geometry. |
 | `ps2/native_adx.hpp`, `ps2/native_lossless_music.hpp`: bounded ADX member decoding with predictor-aligned seeking and loop replay, bounded WAV/FLAC source-window replacement and catalog admission. Use `ps2_attach_audio_sources(target)` to compile the native readers (including MIT-0 dr_flac). | Exact media identity, manifest tag, selected cue, guest-facing loop/stop/status and clock ownership. Does not replace SPU2 or the device callback. |
+| `ps2/audio_source_work.hpp`, `ps2/native_stereo_stream.hpp`, `iop/native_sample_voice.hpp`: replaceable producer lanes and shared prefix admission, bounded native stereo producer with ADX restore/fallback, immutable sample-bank voice DSP and serialized voice state. | Source lease and prefix admission, cue identity, worker scheduling and mixer-credit return, note allocation/register parameters, game clock and checkpoint ownership. |
 | `ps2/audio_codec.hpp`, `ps2/adx_cursor.hpp`, `ps2/wave_pcm.hpp`, `ps2/audio_mix.hpp`: ADX history and partial-block playback, bounded RIFF PCM reads, sample conversion and mixing. | Source reads, scale convention, accepted rates, looping and gain. |
 | `tools/tkte_media.py`: ISO9660 records and layered volumes, checked range copies with optional hashing. | Image identity, allowed layout, destination paths and publication. |
 | `tools/tkte_dispatch.py`: check generated entry, ordered placements including zero-fill, unit inventory and boot dispatch against ELF32. | Admission of the executable and stage/cache ownership. Run on the final generated files, including reused results. |
 | `ps2/atomic_file.hpp`, `host/input/key_snapshot.hpp` and `host/window/display_transaction.hpp`: checked replacement, input snapshots and rollback of rejected window changes. | Settings schema, conflict handling, retry policy and display validation. |
-| `render/gpu/texture_region.hpp` and `render/gpu/replacement_residency.hpp`: region decoding, exact crop and LRU admission. | Texture identity, memory cost, pinning and eviction policy. |
+| `render/gpu/texture_region.hpp` and `render/gpu/replacement_residency.hpp`: region decoding, exact crop, allocation-free stable-node LRU admission/retirement, exact digest-shortlisted immutable payload groups and bounded memoization. | Texture identity, memory cost, visibility/pin barriers (or skip policy), packed versus decoded payload format and startup pins. |
 | `ps2/vif_transfer.hpp` and `runtime/src/ee`: VIF command and DIRECT lengths, parked-thread device clock. | Packet routing, wait conditions and checkpoint priority. |
 | `host/pad_port.hpp`: input edges, device handoff and neutral gating. | Device observations, bindings and game actions. |
+| `runtime/src/render/packet_ring.hpp`: bounded byte-message transport (FIFO, batched publish, wrap, oversized payload spill and wakeup). `ps2_attach_packet_ring(target)` attaches the optional runtime. | Command ID, payload format, thread roles and guest/device behavior. Typed scene journals remain separate. |
 | `runtime/src/render/ordered_pages.hpp`, `runtime/src/async_raster_spool.hpp` and `render/gpu/replacement_worker.hpp`: ordered storage, raster retention and budgeted FIFO publication. | Payloads, cache cost and visibility policy. |
 | `tools/tkte_optimization.py`: ThinLTO options and content-bound PGO snapshots. | Workspace layout and build receipts. |
 
