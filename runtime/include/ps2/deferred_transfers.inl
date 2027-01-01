@@ -69,6 +69,19 @@ PS2_RAM_FUNCTION std::optional<OwnedRamSnapshot> ram_policy::snapshot(std::uint3
     // ProjectedRam visits only the surviving parts in ascending address order.
     OwnedRamSnapshot snapshot;
     owner->visit(at,end,[&](auto lo,auto stop,const auto &source,auto extent,auto offset) {
+        // Merge only adjacent destination and source intervals of the same
+        // immutable receipt. The original extent remains part of its contract.
+        // An offset-zero publication cannot continue any nonempty interval.
+        if (offset && !snapshot.parts_.empty()) {
+            auto &last = snapshot.parts_.back();
+            if (last.offset + last.bytes == offset &&
+                last.destination + last.bytes == lo-at && last.extent == extent &&
+                last.source == source && !last.source.owner_before(source) &&
+                !source.owner_before(last.source)) {
+                last.bytes += stop-lo;
+                return;
+            }
+        }
         snapshot.parts_.push_back({source,extent,offset,lo-at,stop-lo});
     });
     if (snapshot.parts_.empty()) return {};

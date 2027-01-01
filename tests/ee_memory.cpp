@@ -33,6 +33,117 @@ struct Producer : DeviceRamBytes {
 
 #include "ram_transfers.hpp"
 
+namespace {
+struct FragmentProducer : ps2::DeviceRamBytes {
+    std::uint8_t salt{};
+    bool available = false;
+    mutable unsigned reads{};
+    bool readable() const override { return available; }
+    std::uint8_t value(std::size_t extent, std::size_t offset) const {
+        return static_cast<std::uint8_t>(extent * 31 + offset * 137 + salt);
+    }
+    void copy(std::size_t extent, std::size_t offset, std::span<std::uint8_t> out) const override {
+        if (!available || offset > extent || out.size() > extent-offset)
+            throw std::logic_error("fragment receipt range or readiness");
+        ++reads;
+        for (auto &v : out) v = value(extent, offset++);
+    }
+};
+
+static int check_fragment_snapshot() {
+    using namespace ps2;
+    constexpr unsigned src=0x1000, dst=0x2000, alias_src=0x3000, extent=64;
+    auto receipt=std::make_shared<FragmentProducer>();
+    auto changed=std::make_shared<FragmentProducer>();
+    changed->salt=17;
+    fill_ram(dst-1,0x55,extent+9);
+    publish_device_ram(src,extent,receipt);
+    // Reassemble the same immutable bytes by consecutive device-only DMA moves.
+    for (unsigned i=0; i<extent; i+=4) move_ram(dst+i,src+i,4);
+    auto joined=snapshot_deferred_ram_region(dst+1,extent-2);
+    if (!joined || joined->ready() || receipt->reads) return 30;
+    auto single=snapshot_deferred_ram_region(src+1,extent-2);
+    if (!single || joined->retained_bytes()!=single->retained_bytes()) return 31;
+    single.reset();
+    // An overlap, CPU hole, or changed receipt must break the proof.
+    publish_device_ram(alias_src,extent,changed);
+    move_ram(dst+4,alias_src+4,4);
+    fill_ram(dst+12,0x6a,4);
+    move_ram(dst+16,src+12,4); // source-contiguous across a destination gap
+    move_ram(dst+24,dst+20,8); // source offsets 20..27 copied to 24..31
+    // Same object but a different extent is still a different publication.
+    publish_device_ram(dst+32,8,receipt);
+    move_ram(dst+40,src+8,8);
+    auto mixed=snapshot_deferred_ram_region(dst-1,extent+2);
+    if (!mixed || mixed->ready() || receipt->reads || changed->reads) return 32;
+    receipt->available=true;
+    if (mixed->ready() || !joined->ready()) return 33;
+    changed->available=true;
+    if (!mixed->ready()) return 34;
+    // The logical RAM map still owns separately observable slices. A scalar
+    // read in a neighboring slice cannot materialize the whole joined interval.
+    const auto reads=receipt->reads;
+    if (ld32(dst) != (std::uint32_t(receipt->value(extent,0))
+                 | std::uint32_t(receipt->value(extent,1))<<8
+                 | std::uint32_t(receipt->value(extent,2))<<16
+                 | std::uint32_t(receipt->value(extent,3))<<24)
+        || receipt->reads!=reads+1) return 35;
+    std::vector<std::uint8_t> expected(extent+2,0x55);
+    for (unsigned i=0;i<extent;++i) {
+        auto &v=expected[i+1];
+        if (i>=4 && i<8) v=changed->value(extent,i);
+        else if (i>=12 && i<16) v=0x6a;
+        else if ((i>=16 && i<20) || (i>=24 && i<32)) v=receipt->value(extent,i-4);
+        else if (i>=32 && i<40) v=receipt->value(8,i-32);
+        else if (i>=40 && i<48) v=receipt->value(extent,i-32);
+        else v=receipt->value(extent,i);
+    }
+    // A snapshot survives subsequent guest changes and release of live owners.
+    fill_ram(src,0,extent);
+    fill_ram(alias_src,0,extent);
+    fill_ram(dst,0,extent+8);
+    std::weak_ptr<FragmentProducer> survivor=receipt;
+    std::weak_ptr<FragmentProducer> changed_survivor=changed;
+    changed.reset();
+    std::vector<std::uint8_t> resolved(joined->size());
+    const auto before_copy=receipt->reads;
+    joined->copy_to(resolved);
+    if (receipt->reads!=before_copy+1) return 36;
+    for (unsigned i=0;i<resolved.size();++i)
+        if (resolved[i]!=receipt->value(extent,i+1)) return 37;
+    receipt.reset();
+    if (survivor.expired() || changed_survivor.expired()) return 38;
+    if (!std::ranges::equal(joined->resolve(),resolved) ||
+        !std::ranges::equal(mixed->resolve(),expected) || !survivor.expired() ||
+        !changed_survivor.expired()) return 39;
+
+    // Aliasing shared_ptrs may designate one object with distinct owners. Even
+    // exact source and destination adjacency must retain both ownership tokens.
+    auto owned=std::make_shared<FragmentProducer>();
+    owned->available=true;
+    auto holder=std::make_shared<std::shared_ptr<FragmentProducer>>(owned);
+    std::shared_ptr<const DeviceRamBytes> alias(holder,owned.get());
+    std::weak_ptr<const DeviceRamBytes> held_alias=alias;
+    publish_device_ram(src,extent,owned);
+    publish_device_ram(alias_src,extent,alias);
+    move_ram(dst,src,extent/2);
+    move_ram(dst+extent/2,alias_src+extent/2,extent/2);
+    auto aliased=snapshot_deferred_ram_region(dst,extent);
+    fill_ram(src,0,extent);
+    fill_ram(alias_src,0,extent);
+    fill_ram(dst,0,extent);
+    holder.reset();
+    alias.reset();
+    owned.reset();
+    if (!aliased || held_alias.expired()) return 40;
+    const auto bytes=aliased->resolve();
+    for (unsigned i=0;i<extent;++i)
+        if (bytes[i]!=FragmentProducer{}.value(extent,i)) return 41;
+    if (!held_alias.expired() || deferred_ram::pending.load()) return 42;
+    return 0;
+}
+}
+
 int main() {
     using namespace ps2;
     auto device = std::make_shared<Producer>();
@@ -59,5 +170,6 @@ int main() {
     if (device->reads != reads || ram_policy::writes != writes + 2) return 7;
     load_gprs64<18, 19>(c, 29, 8);
     if (c.r[18].d[0] || c.r[19].d[0] != 0x1817161514131211ull || device->reads != reads + 1) return 8;
-    return check_ram_transfers();
+    if (const auto failed=check_ram_transfers()) return failed;
+    return check_fragment_snapshot();
 }
