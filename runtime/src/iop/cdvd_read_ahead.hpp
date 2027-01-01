@@ -36,10 +36,13 @@ public:
     void begin(const Job &job, typename Media::Source source = {}) {
         // Keep the original IOP limit even when an EE RPC asks for more.
         // A second scheduled reader never displaces or delays this credit.
+        if (result_.valid() && !Media::current(mount_)) reset();
         if (result_.valid() || !job.b || job.b > kRamSize/Media::sector_bytes) return;
         try {
             const auto bytes=std::size_t(job.b)*Media::sector_bytes;
-            if(!source.read && !job.d)source=Media::prepare(job.a, job.b);
+            // Only an EE movie job's d is an owned source token. A direct
+            // stream waiter uses d as its ticket, not as a file selector.
+            if (!source.read && (job.kind != kJobFsvRead || !job.d)) source=Media::prepare(job.a, job.b);
             if (!source.read) return;
             std::lock_guard lock(mutex_);
             if (busy_) return; // canceled prior work never delays admission
@@ -47,6 +50,7 @@ public:
             Request request{std::move(source),job.a,bytes,{}};
             result_=request.result.get_future();
             mount_=request.source.mount;
+            published_=std::move(request.source.published);
             job_=job;
             request_.emplace(std::move(request));
             busy_=true;
@@ -69,12 +73,20 @@ public:
             return {};
         }
         const auto size=std::size_t(job.b)*Media::sector_bytes;
-        return Media::await(job.a, size, result_);
+        auto published = std::move(published_);
+        auto bytes = Media::await(job.a, size, result_);
+        if (bytes && published) published();
+        return bytes;
+    }
+
+    void cancel_stream() noexcept {
+        if (result_.valid() && job_.kind == kJobCdStream) reset();
     }
 
     void reset() noexcept {
         // A promise future never joins the worker when its consumer is gone.
         result_={};
+        published_={};
     }
 
 private:
@@ -107,6 +119,7 @@ private:
     std::optional<Request> request_;
     std::thread worker_;
     std::future<Bytes> result_;
+    std::function<void()> published_;
     std::uint64_t mount_{};
     Job job_{};
 };

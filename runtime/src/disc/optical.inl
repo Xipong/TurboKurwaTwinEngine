@@ -4,6 +4,7 @@
 #include "disc/transfer.hpp"
 #include "ps2/os.hpp"
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include <algorithm>
@@ -18,6 +19,8 @@ namespace ps2::disc {
 namespace {
 
 Reader g_reader;
+std::uint64_t g_mount = 0;
+bool g_retained = false;
 Probe g_probe;
 std::uint64_t g_size = 0;
 std::uint32_t g_layer1 = 0;
@@ -114,18 +117,27 @@ bool open_media(const std::string &path, std::span<const Volume> layout, std::ui
     const auto host = os::path(path);
     if (std::filesystem::is_directory(host)) {
         auto parts = std::make_shared<Volumes>(host, layout, size);
-        return open(path, size, [parts](auto at, void *out, auto bytes) {
+        // The worker and synchronous fallback retain the same admitted
+        // handles. Lock the complete seek/read operation, not individual
+        // stdio calls; a later mount gets its own handles and lock.
+        auto position = std::make_shared<std::mutex>();
+        return open_retained(path, size, [parts, position](auto at, void *out, auto bytes) {
+            std::lock_guard lock(*position);
             return parts->read(at, out, bytes);
         });
     }
     auto file = std::make_shared<ImageFile>(path);
-    return open(path, file->size(), [file](auto at, void *out, auto bytes) {
+    auto position = std::make_shared<std::mutex>();
+    return open_retained(path, file->size(), [file, position](auto at, void *out, auto bytes) {
+        std::lock_guard lock(*position);
         return file->read(at, out, bytes);
     });
 }
 } // namespace detail
 
 bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe) {
+    ++g_mount;
+    g_retained = false;
     g_reader = std::move(reader);
     g_probe = std::move(probe);
     g_size = size;
@@ -162,16 +174,24 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
     return true;
 }
 
+bool open_retained(const std::string &name, std::uint64_t size, Reader reader, Probe probe) {
+    g_retained = open(name, size, std::move(reader), std::move(probe));
+    return g_retained;
+}
+
 bool is_open() { return static_cast<bool>(g_reader); }
+bool native_read_current(std::uint64_t mount) { return is_open() && mount == g_mount; }
 
 namespace {
-std::size_t transfer(std::uint64_t offset, void *out, std::size_t want) {
-    if (!want) return 0;
+std::size_t read_and_pad(const Reader &reader, std::uint64_t offset, void *out, std::size_t want) {
+    const std::size_t got = reader ? reader(offset, out, want) : 0;
+    if (got < want) std::memset(static_cast<std::uint8_t *>(out) + got, 0, want - got);
+    return got;
+}
+
+void report_transfer(std::uint64_t offset, std::size_t want, std::size_t got) {
     const auto sector = offset / kSector;
     const auto count = (offset % kSector + want + kSector - 1) / kSector;
-    const detail::TransferTimer timer("disc read", offset, want);
-    const std::size_t got = g_reader ? g_reader(offset, out, want) : 0;
-    if (got < want) std::memset(static_cast<std::uint8_t *>(out) + got, 0, want - got);
     // A game on a two-layer disc reads the second layer with the same sector numbers, which simply continue: the layer
     // boundary is not a gap in the image. PS2_TRACE_DISC=1 prints each layer 1 read.
     static const bool trace = !os::env("PS2_TRACE_DISC").empty();
@@ -182,8 +202,27 @@ std::size_t transfer(std::uint64_t offset, void *out, std::size_t want) {
     if (got < want && short_reads++ < 20)
         std::fprintf(stderr, "[disc] short read at offset %llu, %zu of %zu bytes (the rest is zero)\n",
                      static_cast<unsigned long long>(offset), got, want);
+}
+
+std::size_t transfer(std::uint64_t offset, void *out, std::size_t want) {
+    if (!want) return 0;
+    const detail::TransferTimer timer("disc read", offset, want);
+    const auto got = read_and_pad(g_reader, offset, out, want);
+    report_transfer(offset, want, got);
     return got;
 }
+}
+
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count) {
+    if (!g_retained || !is_open() || !count) return {};
+    const auto offset = std::uint64_t{sector} * kSector;
+    const auto bytes = detail::sector_bytes(count);
+    auto got = std::make_shared<std::size_t>();
+    return {g_mount,
+        [reader = g_reader, offset, bytes, got](void *out) {
+            *got = read_and_pad(reader, offset, out, bytes);
+        },
+        [offset, bytes, got] { report_transfer(offset, bytes, *got); }};
 }
 
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {

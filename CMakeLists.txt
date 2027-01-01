@@ -10,7 +10,7 @@ include(CTest)
 if(BUILD_TESTING)
     set(native_cpu_tests primitive_topology model_projection raster_projection gs_local_memory vu_geometry vu_lighting
                          localization text_flow font_raster audio_codec host_shared ordered_pages async_raster_spool replacement_worker
-                         adx_cursor wave_pcm texture_region replacement_residency atomic_settings display_transaction
+                         adx_cursor wave_pcm native_adx_stream native_lossless_catalog texture_region replacement_residency atomic_settings display_transaction
                          visual_camera visual_matching notification_panel gif_tag video_fields local_texture atlas_tiles)
     # Optimize only pure tone-fixture caching in unoptimized standalone builds.
     # The sample generator, tested runtime, assertions and FP arithmetic keep
@@ -45,6 +45,9 @@ if(BUILD_TESTING)
         add_test(NAME boot_dispatch COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dispatch.py $<TARGET_FILE:eerecomp>)
         add_test(NAME media_import COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_media.py)
     endif()
+    target_sources(ps2_native_adx_stream PRIVATE runtime/src/iop/native_adx.cpp)
+    target_sources(ps2_native_lossless_catalog PRIVATE runtime/src/iop/native_lossless_music.cpp)
+    target_include_directories(ps2_native_lossless_catalog PRIVATE runtime/src/iop)
     target_sources(ps2_card_filesystem PRIVATE runtime/src/iop/card_filesystem.cpp)
     target_include_directories(ps2_dma_bus PRIVATE runtime/src)
     add_executable(ps2idctexacttest tests/idct_exact.cpp runtime/src/ipu/idct.cpp)
@@ -90,6 +93,7 @@ if(BUILD_TESTING)
     target_compile_options(ps2_surface_worker_cpu PRIVATE -UNDEBUG)
     target_link_libraries(ps2_surface_worker_cpu PRIVATE Threads::Threads)
     target_link_libraries(ps2_replay_queue PRIVATE Threads::Threads)
+    target_link_libraries(ps2_disc_access PRIVATE Threads::Threads)
     target_link_libraries(ps2_quick_capture PRIVATE Threads::Threads)
     if(MINGW)
         target_link_libraries(ps2_surface_worker_cpu PRIVATE synchronization)

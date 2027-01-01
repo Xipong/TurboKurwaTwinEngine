@@ -17,11 +17,12 @@ struct Installed {
     static constexpr std::uint32_t layer1_start() { return 0; }
     static void prefetch(std::uint32_t, std::uint32_t) {}
     static void reset() { ahead.reset(); }
+    static void cancel_stream() { ahead.cancel_stream(); }
 
     static void prepare(Job &job, ReadSource source) {
         if (job.kind == kJobFsvRead && source == ReadSource::disc)
             job.d = Adapter::claim(job.a, job.b, job.c);
-        if (!job.d) return ahead.begin(job);
+        if (job.kind != kJobFsvRead || !job.d) return ahead.begin(job);
         if (const auto *owner = Adapter::owner(job.d, job.a, job.b, job.c))
             ahead.begin(job, Adapter::source(*owner, job.a, job.b));
     }

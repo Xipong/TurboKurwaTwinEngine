@@ -68,6 +68,38 @@ arithmetic. Non-axis-aligned matrices preserve the original transform chain.
 For a diagonal right matrix this removes twelve vector multiplications and
 all twelve vector additions; an affine translation retains its full column.
 
+### Shared media preparation
+
+Installed-file media and optical address spaces use one bounded host
+read-ahead lane per CDVD owner (at most one 2 MiB request). They retain
+their own guest timing, layout, error and publication policy. Optical
+readers opened by the shared image/volume loader retain the admitted
+file handles; one position lock makes a whole seek+read safe against a
+simultaneous synchronous read. The generic callback API remains
+synchronous unless its caller explicitly admits immutable, retained,
+worker-safe bytes with `open_retained`. Neither callback probes nor
+IOP/EE RAM, counters or replay state run on the staging worker.
+
+The optical path still schedules 400 µs plus 250 µs per sector and
+observes exactly the original readiness/replay decisions. At a positive
+publication poll it joins its staged bytes, even on a cold host; it never
+adds a guest-visible retry because the speculative worker is late.
+Missing staging credit, large requests, failed preparation and restored
+jobs use the existing synchronous path. Direct nonblocking stream reads
+retain their original behavior. A seek/stop, waiter release, checkpoint
+or changed mount discards staged ownership without publishing stale
+bytes; a canceled worker retains its single credit until completion.
+Installed-file deadlines and exact-read failures, optical short-read
+zero fill, both RAM publication boundaries and guest completion order
+remain unchanged.
+
+Use `disc_access` for the retained-source/worker, canceled-credit and
+remount checks; the optical consumer's `ps2iopmediatest` checks deadline,
+readiness, replay, stream restart, split-volume and checkpoint behavior.
+This change overlaps host reads with guest work without shortening
+emulated optical latency. It does not establish a retail load-time or
+frame-rate speedup.
+
 ### Ordered host preparation scheduler
 
 The EE/IOP, VU, graphics and WSI retain their existing owners and boundaries.
@@ -214,6 +246,7 @@ to trace it across the adapter boundary.
 | `ps2/utf8.hpp`, `ps2/named_text.hpp`, `ps2/localization.hpp`: strict decoding, bounded named substitutions and editable catalogs. Duplicate keys select no override; values are never reparsed. | Header, size limit, key and field schema, font coverage and fallback text. |
 | `ps2/text_flow.hpp`: measured line breaking and fitting; `ps2/text_flow_ru.hpp` supplies optional Russian typography. | Text tokens, control codes, limits, allowed scales and measurements. |
 | `ps2/font_raster.hpp`, `ps2/font_gdi.hpp`: face metrics, glyph masks, outlines and packed coverage. | Font identity, face provider, glyph repertoire, baseline and atlas geometry. |
+| `ps2/native_adx.hpp`, `ps2/native_lossless_music.hpp`: bounded ADX member decoding with predictor-aligned seeking and loop replay, bounded WAV/FLAC source-window replacement and catalog admission. Use `ps2_attach_audio_sources(target)` to compile the native readers (including MIT-0 dr_flac). | Exact media identity, manifest tag, selected cue, guest-facing loop/stop/status and clock ownership. Does not replace SPU2 or the device callback. |
 | `ps2/audio_codec.hpp`, `ps2/adx_cursor.hpp`, `ps2/wave_pcm.hpp`, `ps2/audio_mix.hpp`: ADX history and partial-block playback, bounded RIFF PCM reads, sample conversion and mixing. | Source reads, scale convention, accepted rates, looping and gain. |
 | `tools/tkte_media.py`: ISO9660 records and layered volumes, checked range copies with optional hashing. | Image identity, allowed layout, destination paths and publication. |
 | `tools/tkte_dispatch.py`: check generated entry, ordered placements including zero-fill, unit inventory and boot dispatch against ELF32. | Admission of the executable and stage/cache ownership. Run on the final generated files, including reused results. |

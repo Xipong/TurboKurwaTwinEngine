@@ -28,10 +28,6 @@ NativeFile open_native_file(const std::string &name);
 std::optional<std::array<std::uint8_t,32>> component_declared_sha256(const Entry &file);
 // Render/IOP owner prepares an exact worker read against the held mounted
 // layout. The worker only calls read; the owner checks mount before publishing.
-struct NativeRead {
-    std::uint64_t mount{};
-    std::function<void(void *)> read;
-};
 NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count);
 bool native_read_current(std::uint64_t mount);
 // Publish from the retained file after checking its mount generation. A zero

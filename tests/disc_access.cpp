@@ -1,4 +1,5 @@
 #include "disc/optical.inl"
+#include "disc/optical_read_ahead.hpp"
 
 // Distinguish the default first layer-one entry from its explicit last entry,
 // without duplicating every unique layer-one path in the override index.
@@ -56,6 +57,98 @@ static bool layer_keys() {
         disc::g_index1.size() == 2; // only COMMON and DUP have alternate records
 }
 
+// Exercise the real optical retained-source factory and the same staging
+// lane AT uses. A blocked host read cannot publish bytes or reuse its credit.
+static bool retained_sector_staging() {
+    namespace disc = ps2::disc;
+    namespace cdvd = ps2::iop::kernel::cdvd;
+    using ps2::iop::kernel::Job;
+    using namespace ps2::iop::kernel;
+    const auto sector = disc::kSector;
+    std::vector<std::uint8_t> image(32 * sector, 0x4d);
+    auto *pvd = image.data() + 16 * sector;
+    std::memset(pvd, 0, sector);
+    std::memcpy(pvd, "\x01" "CD001\x01", 7);
+    pvd[80] = 32;
+    pvd[158] = 20;
+    std::memset(image.data() + 20 * sector, 0, sector);
+
+    struct Gate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool entered{}, release{};
+        unsigned calls{};
+    };
+    auto gate = std::make_shared<Gate>();
+    const auto owner = std::this_thread::get_id();
+    auto reader = [image, gate, owner](std::uint64_t at, void *out, std::size_t n) -> std::size_t {
+        if (at + n > image.size()) return 0;
+        if (at == 24 * disc::kSector) {
+            std::unique_lock lock(gate->mutex);
+            ++gate->calls;
+            gate->entered = std::this_thread::get_id() != owner;
+            gate->cv.notify_all();
+            if (!gate->entered || !gate->cv.wait_for(lock, std::chrono::seconds(3), [&] { return gate->release; }))
+                throw std::runtime_error("expected gated host worker");
+            n -= 17; // same zero fill as the optical synchronous reader
+        }
+        std::memcpy(out, image.data() + at, n);
+        return n;
+    };
+    if (!disc::open("generic", image.size(), reader) || disc::prepare_sector_read(24, 2).read) return false;
+    if (!disc::open_retained("retained", image.size(), reader)) return false;
+    const Job request{kJobCdStream, 24, 2, 0x10000, 47}; // d is a stream ticket
+    const Job other{kJobCdRead, 26, 1, 0x20000};
+    const auto entered = [&] {
+        std::unique_lock lock(gate->mutex);
+        return gate->cv.wait_for(lock, std::chrono::seconds(3), [&] { return gate->entered; });
+    };
+    const auto release = [&] {
+        std::lock_guard lock(gate->mutex);
+        gate->release = true;
+        gate->cv.notify_all();
+    };
+    {
+        cdvd::ReadAhead<cdvd::OpticalHost> ahead;
+        ahead.begin(request);
+        bool ok = entered();
+        ahead.begin(other);
+        ok = ok && ahead.matches(request) && !ahead.matches(other);
+        release();
+        auto data = ahead.take(request);
+        if (!ok || !data || gate->calls != 1) return false;
+        for (auto i = std::size_t{0}; i < 2 * sector; ++i)
+            if (data[i] != (i < 2 * sector - 17 ? 0x4d : 0)) return false;
+    }
+
+    // Discard a pending ticket before a seek/stop. The worker must still
+    // own its one credit until release; a remount never rebinds its source.
+    gate->entered = gate->release = false;
+    {
+        cdvd::ReadAhead<cdvd::OpticalHost> ahead;
+        ahead.begin(request);
+        bool ok = entered();
+        ahead.cancel_stream();
+        ahead.begin(other);
+        ok = ok && !ahead.matches(request) && !ahead.matches(other);
+        release();
+        if (!ok || ahead.take(request) || ahead.take(other)) return false;
+    }
+    gate->entered = gate->release = false;
+    {
+        cdvd::ReadAhead<cdvd::OpticalHost> ahead;
+        ahead.begin(request);
+        bool ok = entered();
+        const auto old = disc::prepare_sector_read(24, 2);
+        // Keep the worker blocked while the owner publishes another mount.
+        ok = ok && disc::open_retained("remounted", image.size(), reader) &&
+             !disc::native_read_current(old.mount) && !ahead.take(request);
+        release();
+        if (!ok) return false;
+    }
+    return true;
+}
+
 int main() {
     namespace disc = ps2::disc;
     constexpr auto sector = disc::kSector;
@@ -105,4 +198,5 @@ int main() {
     });
     if (!outer_ok || !inner_ok) return 7;
     if (!layer_keys()) return 8;
+    if (!retained_sector_staging()) return 9;
 }

@@ -60,6 +60,16 @@ bool complete(const Job &job) {
     return false;
 }
 
+void Stream::abandon_reader() noexcept {
+    Media::cancel_stream();
+    reader = 0;
+}
+
+void Stream::cancel_reader() {
+    if (auto *t = waiting()) wake(*t, 0);
+    abandon_reader();
+}
+
 void Stream::seek(std::uint32_t sector) {
     cancel_reader();
     position = sector;
@@ -264,6 +274,7 @@ void install() {
         stream.reader = t->id;
         job.d = ++stream.ticket;
         block(c, kWaitHle, kJobCdStream);
+        Media::prepare(job, ReadSource::stream);
         schedule(elapsed ? retry_at() : due, job);
     });
     def("cdvdman", 58, "sceCdStSeek", [](Cpu &c) {

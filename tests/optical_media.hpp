@@ -6,6 +6,9 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 namespace iop_media {
 
@@ -57,8 +60,72 @@ inline void cold_stream() {
     call("cdvdman", 61, {});
 }
 
+// Real CDVD admission/completion, with the retained optical reader
+// deliberately blocked until after the guest issued its read. The worker
+// starts early, but the original emulated deadline and replay poll survive.
+inline void retained_scheduled_read() {
+    namespace disc = ps2::disc;
+    const auto bytes = payload();
+    auto image = optical_fixture::image(20, disc::kSector);
+    std::copy(bytes.begin(), bytes.end(), image.begin() + 24 * disc::kSector);
+    struct Gate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool entered{}, release{};
+        unsigned calls{};
+    };
+    auto gate = std::make_shared<Gate>();
+    const auto owner = std::this_thread::get_id();
+    auto reader = [image, gate, owner](std::uint64_t at, void *out, std::size_t n) -> std::size_t {
+        if (at + n > image.size()) return 0;
+        if (at == 24 * disc::kSector) {
+            std::unique_lock lock(gate->mutex);
+            ++gate->calls;
+            gate->entered = std::this_thread::get_id() != owner;
+            gate->cv.notify_all();
+            if (gate->entered && !gate->cv.wait_for(lock, std::chrono::seconds(3), [&] { return gate->release; }))
+                throw std::runtime_error("optical worker fixture timeout");
+        }
+        std::memcpy(out, image.data() + at, n);
+        return n;
+    };
+    auto probes = std::make_shared<unsigned>();
+    check(disc::open_retained("retained-scheduled.iso", image.size(), reader,
+          [probes](auto, auto) { ++*probes; return true; }), "mount admitted worker-safe optical source");
+    static std::vector<bool> decisions;
+    decisions.clear();
+    disc::observe_read_poll = [](bool ready) { decisions.push_back(ready); return ready; };
+    constexpr std::uint32_t dst = 0x10000;
+    std::memset(iop::g_ram + dst, 0, bytes.size());
+    check(call("cdvdman", 6, {24, 2, dst}) == 1, "admit retained optical read");
+    bool early = false;
+    {
+        std::unique_lock lock(gate->mutex);
+        early = gate->cv.wait_for(lock, std::chrono::seconds(3), [&] { return gate->entered; });
+        check(early && *probes == 1 && decisions.empty() && !iop::ram32(dst),
+              "host bytes start early without guest stores or journal polls");
+        gate->release = true;
+        gate->cv.notify_all();
+    }
+    const auto ticks = kernel::usec_to_cycles(900);
+    iop::run(ticks * iop::kClockDivider);
+    check(call("cdvdman", 28, {}) == 6 && !iop::ram32(dst) && decisions.empty(),
+          "retained data waits until original completion dispatch");
+    iop::run(iop::kClockDivider);
+    check(call("cdvdman", 28, {}) == 0x0A &&
+          std::equal(bytes.begin(), bytes.end(), iop::g_ram + dst) &&
+          *probes == 2 && decisions == std::vector<bool>{true},
+          "exact optical deadline, probe count and journal poll retained");
+    {
+        std::lock_guard lock(gate->mutex);
+        check(gate->calls == 1, "publication consumes staged bytes without a second read");
+    }
+    disc::observe_read_poll = nullptr;
+}
+
 inline void volume_transfer() {
     cold_stream();
+    retained_scheduled_read();
     namespace fs = std::filesystem;
     namespace disc = ps2::disc;
     const auto bytes = payload();
