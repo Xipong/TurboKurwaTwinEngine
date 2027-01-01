@@ -20,6 +20,11 @@ using Reader = std::function<std::size_t(std::uint64_t offset, void *out, std::s
 using Probe = std::function<bool(std::uint64_t offset, std::size_t size)>;
 
 bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe = {});
+// Admit immutable optical bytes whose retained reader can also run on the
+// host staging worker. The optional readiness probe remains owner-only.
+bool open_retained(const std::string &name, std::uint64_t size, Reader reader, Probe probe = {});
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count);
+bool native_read_current(std::uint64_t mount);
 // Resolve SYSTEM.CNF without loading a second ELF buffer.
 bool read_boot_program(std::string &program, std::string &why);
 bool read(std::uint32_t sector, std::uint32_t count, void *out);

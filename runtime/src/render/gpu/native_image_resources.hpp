@@ -4,7 +4,7 @@
 // resolves placement and aliases before publishing these resources: neither
 // their identity nor their samples depend on an address in graphics memory.
 #include "ps2/image_source.hpp"
-#include "ps2/gs_types.hpp"
+#include "ps2/gs_image_transfer.hpp"
 #include "texture_region.hpp"
 #include <algorithm>
 #include <array>
@@ -44,16 +44,7 @@ struct SavedImage {
     std::vector<std::uint8_t> pixels;
 };
 
-inline unsigned bits_per_sample(std::uint32_t format) noexcept {
-    switch (format) {
-    case 0x00: case 0x30: return 32;
-    case 0x01: case 0x31: return 24;
-    case 0x02: case 0x0a: case 0x32: case 0x3a: return 16;
-    case 0x13: case 0x1b: return 8;
-    case 0x14: case 0x24: case 0x2c: return 4;
-    default: return 0;
-    }
-}
+using gs::bits_per_sample;
 
 // Sample values are linear, row-major and unexpanded. An indexed image owns
 // indices independently of the palette selected by any particular material.

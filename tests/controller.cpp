@@ -1,6 +1,7 @@
 #include "controller_button_state.hpp"
 #include "input/key_layout.hpp"
 #include "input/client_viewport.hpp"
+#include <climits>
 
 int main() {
     host_input::ControllerButtons pad;
@@ -64,5 +65,37 @@ int main() {
     if (!view.update(scaled, false, false, fit) || view.revision != 2) return 23;
     if (!view.update({1071, 639, 1071, 639}, false, true, fit) || !view.contains(109, 0) || view.contains(961, 0)) return 24;
     if (!view.update({}, false, true, fit) || view.contains(0, 0)) return 25;
+
+    // Both the gameplay gate and UI transport use the same half-open scene.
+    view.update(scaled, false, true, fit);
+    int x = 7, y = 9;
+    if (desktop_input::normalize_pointer(view.scene, 109, 0, x, y) || x != 7 || y != 9) return 26;
+    if (!desktop_input::normalize_pointer(view.scene, 536, 0, x, y) || x != 32768 || y != 0) return 27;
+    view.scene = {INT_MAX - 2, INT_MIN, 4, INT_MAX};
+    if (!view.contains(INT_MAX, -2) || view.contains(INT_MIN, -2) ||
+        !desktop_input::normalize_pointer(view.scene, INT_MAX, -2, x, y) || x != 32768 || y != 65535) return 28;
+
+    // Move the old set to each displaced action, but never to the read-only
+    // suffix. Alternate inputs stay ordered and must not be duplicated.
+    keymap::Bindings<4> bindings;
+    bindings.inputs[0] = {4, 5, 6};
+    bindings.inputs[1] = {7, 5, 6};
+    bindings.inputs[2] = {6};
+    bindings.inputs[3] = {6, 8};
+    const auto changed = bindings.swap_input(0, 6, 3);
+    if (changed != std::vector{0, 1, 2, 3} || bindings.inputs[0] != std::vector{6} ||
+        bindings.inputs[1] != std::vector{7, 5, 4} || bindings.inputs[2] != std::vector{4, 5} ||
+        bindings.inputs[3] != std::vector{8} || !bindings.swap_input(0, 6, 3).empty()) return 29;
+
+    // Primary-key editing promotes an existing alternate in place. It does
+    // not displace a leading mouse binding or silently steal another key.
+    bindings.inputs[0] = {keymap::kMouseLeft, 9, 10};
+    const auto before = bindings;
+    if (bindings.replace_primary_key(0, 8, 512) || bindings != before) return 30;
+    if (!bindings.replace_primary_key(0, 10, 512) ||
+        bindings.inputs[0] != std::vector{keymap::kMouseLeft, 10, 9}) return 31;
+    bindings.inputs[1] = {keymap::kWheelDown};
+    if (!bindings.replace_primary_key(1, 11, 512) || bindings.inputs[1] != std::vector{11, keymap::kWheelDown} ||
+        bindings.replace_primary_key(1, keymap::kMouseRight, 512) || bindings.replace_primary_key(-1, 12, 512)) return 32;
     return 0;
 }

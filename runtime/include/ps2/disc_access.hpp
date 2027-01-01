@@ -12,6 +12,15 @@ inline constexpr std::uint32_t kSector = 2048;
 bool open(const std::string &path);
 bool is_open();
 
+// A prepared host read retains the admitted medium, not global guest state.
+// Workers only call read, and only the owner may report/publish the result
+// after checking that its mount generation is still current.
+struct NativeRead {
+    std::uint64_t mount{};
+    std::function<void(void *)> read;
+    std::function<void()> published{};
+};
+
 // Only guest-visible polls advance the journal. Prefetch and host workers
 // may run earlier. Replay can defer a warm result or join a cold reader.
 inline bool (*observe_read_poll)(bool ready) = nullptr;

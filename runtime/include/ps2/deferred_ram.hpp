@@ -51,6 +51,17 @@ inline void replace_ram_image(Write write) {
     if(owner)deferred_ram::discard(*owner);
 }
 namespace ram_policy {
+// A validated, nonempty span may cover only one byte of its last page.
+// The mapping selects subscriptions (all stores or copy readback only).
+template<unsigned Shift>
+inline bool any_write_page(std::uint32_t at, std::uint32_t bytes, auto observed) {
+    assert(bytes && at < kRamSize && bytes <= kRamSize - at);
+    const auto last = (at + bytes - 1) >> Shift;
+    for (auto page = at >> Shift; page <= last; ++page)
+        if (observed(page)) return true;
+    return false;
+}
+inline bool group_ipu_writes() { return true; }
 inline std::size_t available_prefix(std::uint32_t at, std::size_t limit) {
     if (deferred_ram::pending.load(std::memory_order_acquire)) [[unlikely]] {
         if (auto *owner = deferred_ram::current())

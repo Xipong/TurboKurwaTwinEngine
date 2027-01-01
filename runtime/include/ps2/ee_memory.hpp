@@ -7,6 +7,16 @@
 
 namespace ps2 {
 
+namespace ram_policy {
+// CPU saves and SPR DMA may bypass individual stores only for one complete
+// physical span. Check ownership without materializing device bytes, then
+// consult the mapping's observer for exactly that span.
+inline bool group_ram_writes(std::uint32_t at, std::uint32_t bytes) {
+    return bytes && at < kRamSize && bytes <= kRamSize - at &&
+           available_prefix(at, bytes) == bytes && !observes_stores(at, bytes);
+}
+} // namespace ram_policy
+
 inline const void *ram_identity() noexcept {return g_ram;}
 inline void ram_observe_all() {ram_observe(0,kRamSize);}
 inline std::uint8_t *ram_access_all() {
@@ -227,7 +237,7 @@ inline void store_gprs64(Cpu &c, unsigned base, std::int32_t displacement) {
     constexpr auto bytes = sizeof...(R) * 8u;
     auto offset = static_cast<std::uint32_t>(displacement);
     const auto at = c.r[base].w[0] + offset;
-    if (at <= kRamSize - bytes && ram_policy::group_ram_writes(at, bytes)) [[likely]] {
+    if (ram_policy::group_ram_writes(at, bytes)) [[likely]] {
         auto *p = g_ram + at;
         ((ram_detail::store_unchecked(p, c.r[R].d[0]), p += 8), ...);
     } else {

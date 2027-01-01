@@ -1,7 +1,6 @@
 #pragma once
 #include "at1_dds_file.hpp"
 #include "at1_image_data.hpp"
-#include <cstring>
 #include <exception>
 #include <memory>
 
@@ -44,16 +43,15 @@ inline at1::image::BlockPayload read_blocks(at1::dds::File &input) {
 
 // Match an already resident base without allocating another image. The caller
 // selects eligible storage, not the chunking or the byte equality criterion.
-inline at1::image::BlockPayload match_blocks(at1::dds::File &input,
-        std::vector<at1::image::BlockPayload> candidates) {
-    std::erase_if(candidates,[&](const auto &blocks) { return blocks.size()*4!=input.layout().bytes; });
-    if (candidates.empty() || !input.visit_base([&](std::size_t offset,std::span<const char> chunk) {
-        std::erase_if(candidates,[&](const auto &blocks) {
-            return std::memcmp(chunk.data(),blocks.data()+offset/4,chunk.size())!=0;
-        });
-        return !candidates.empty();
-    })) return {};
-    return std::move(candidates.front());
+// Keep DDS reads within Core when the resident index owns shared groups.
+// The index verifies exact contiguous delivery, and returns the original
+// immutable blocks rather than allocating another base level.
+template<class Groups>
+at1::image::BlockPayload match_resident_blocks(at1::dds::File &input,
+                                              const Groups &groups) {
+    return groups.match_stream(input.layout().bytes,[&](auto chunk) {
+        return input.visit_base(chunk);
+    });
 }
 
 // CPU consumers need raw GS alpha and RGBA texels, even for BC or BGRA input.

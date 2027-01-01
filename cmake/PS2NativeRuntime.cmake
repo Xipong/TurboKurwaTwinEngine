@@ -43,3 +43,22 @@ function(ps2_attach_runtime target)
         "${src}/iop/sio2.cpp" "${src}/iop/card_filesystem.cpp" "${src}/iop/spu2.cpp")
     set_source_files_properties("${src}/ipu/idct.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endfunction()
+
+# Optional native sources; adapters choose them only when their media contracts
+# match. No IOP/SPU2/SDL ownership or vendor decoder is forced on other games.
+function(ps2_attach_audio_sources target)
+    target_link_libraries(${target} PRIVATE PS2::Headers)
+    target_include_directories(${target} PRIVATE "${PS2_RUNTIME_ROOT}/runtime/src/iop")
+    target_sources(${target} PRIVATE
+        "${PS2_RUNTIME_ROOT}/runtime/src/iop/native_adx.cpp"
+        "${PS2_RUNTIME_ROOT}/runtime/src/iop/native_lossless_music.cpp")
+endfunction()
+
+# Bounded packet transports are only needed by adapters sending byte payloads.
+function(ps2_attach_packet_ring target)
+    target_sources(${target} PRIVATE "${PS2_RUNTIME_ROOT}/runtime/src/render/packet_ring.cpp")
+    target_include_directories(${target} PRIVATE "${PS2_RUNTIME_ROOT}/runtime/src")
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE synchronization)
+    endif()
+endfunction()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "controller_button_state.hpp"
+#include "input/analog.hpp"
 #include "ps2/sio2_ports.hpp"
 #include <optional>
 #include "window/game_controller.hpp"
@@ -56,10 +57,6 @@ inline void device_event(const SDL_Event &event, auto open, auto close, auto sca
         std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                      host_window::or_unknown(SDL_JoystickNameForIndex(event.jdevice.which)));
 }
-
-inline constexpr int trigger_threshold = 2000;
-inline std::uint8_t raw_axis(int value) { return static_cast<std::uint8_t>((value + 32768) >> 8); }
-inline std::uint8_t linear_pressure(int value) { return static_cast<std::uint8_t>(value * 255 / 32767); }
 
 struct Trigger {
     std::uint16_t bit;

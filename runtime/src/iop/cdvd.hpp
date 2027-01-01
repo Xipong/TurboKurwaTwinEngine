@@ -89,10 +89,8 @@ struct Stream {
     Thread *waiting() const {
         return waiter(reader, kWaitHle, kJobCdStream);
     }
-    void cancel_reader() {
-        if (auto *t = waiting()) wake(*t, 0);
-        reader = 0;
-    }
+    void cancel_reader();
+    void abandon_reader() noexcept;
     void stop() { cancel_reader(); active = false; }
     void seek(std::uint32_t sector);
     void start(std::uint32_t sector) { active = true; seek(sector); }
@@ -112,7 +110,7 @@ inline Stream stream;
 
 inline void unlink_waiter(const Thread &t) {
     if (t.wait_id == kJobCdRead) std::erase(drive.sync_waiters, t.id);
-    if (t.wait_id == kJobCdStream && stream.reader == t.id) stream.reader = 0;
+    if (t.wait_id == kJobCdStream && stream.reader == t.id) stream.abandon_reader();
 }
 
 enum class ReadSource { disc, stream };

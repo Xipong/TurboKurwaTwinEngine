@@ -143,6 +143,8 @@ def engine_operation(words, lines):
                 readers[words[j]] = depth + (words[j-1] == b"&")
         elif word in (b"read_base", b"visit_base") and i >= 2 and words[i-1] == b"." and words[i-2] in readers:
             return f"{lines[i]}: DDS payload reads belong in Core render/gpu/replacement_intake.hpp"
+        elif word.startswith((b"drflac_open", b"drflac_read_pcm_frames", b"drflac_seek_to_pcm_frame")) and words[i+1:i+2] == (b"(",):
+            return f"{lines[i]}: FLAC decoding belongs in Core ps2/native_lossless_music.hpp; pass the cue and source window"
         elif word.startswith((b"vkCmd", b"vkQueue", b"vkCreate", b"vkDestroy")) and words[i+1:i+2] == (b"(",):
             return f"{lines[i]}: {word.decode()} belongs in Core engine/vulkan; use the NativeScene API"
 

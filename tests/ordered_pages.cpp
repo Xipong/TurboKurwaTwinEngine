@@ -5,6 +5,66 @@
 #include <cstdlib>
 #include <thread>
 
+#include <bit>
+#include <chrono>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+
+namespace ps2::renderer::queue {
+enum Type { kWork, kObserve, kVblank, kPresent };
+struct Header { Type type; unsigned arg0, arg1; };
+enum class JournalEffect { none, invalidate, observe };
+JournalEffect journal_effect(Type t) { return t==kObserve ? JournalEffect::observe : JournalEffect::none; }
+#include "ps2/scene_journal.inl"
+
+// A deterministic single-thread binding. No wait should be needed: source
+// seals and clock edges must not consume the final work slot.
+#ifdef _WIN32
+struct Ring::DeadlineWait {};
+Ring::Ring() = default;
+Ring::~Ring() = default;
+#endif
+Ring g_render;
+bool qs_on() { return false; }
+void count_post(std::uint64_t) {}
+void Ring::publish() { head_.store(published_=write_); }
+void Ring::wake() { ++posted_; }
+void Ring::wake_producer() { std::abort(); }
+void Ring::wait_for_space(std::uint64_t) { std::abort(); }
+#include "ps2/scene_journal_impl.inl"
+
+void journal() {
+    Ring ring;
+    ring.start(1);
+    ring.prepare_operand<unsigned>()=23;
+    auto receipt=ring.defer_post({kWork,1,0});
+    if (!ring.replace_deferred_operand(receipt,{kWork,2,0},42)) std::abort();
+    if (ring.try_post({kWork,3,0}) || !ring.empty()) std::abort();
+    ring.publish_vblank(77);
+    ring.publish_vblank(5);
+    ring.seal(std::make_unique<Ring::Picture>(5,0));
+    ring.seal(std::make_unique<Ring::Picture>(5,1));
+    Header h{};
+    if (!ring.peek(h) || h.type!=kWork || h.arg0!=2 || ring.front_operand<int>()!=42) std::abort();
+    ring.pop();
+    if (!ring.peek(h) || h.type!=kVblank || h.arg0!=5 || ring.vblank_intervals()!=2) std::abort();
+    ring.publish_vblank(6);
+    ring.post({kObserve,0,0});
+    if (!ring.peek(h) || h.arg0!=5 || !ring.observation_pending()) std::abort();
+    ring.pop();
+    for (unsigned i=0;i!=2;++i) {
+        if (!ring.peek(h) || h.type!=kPresent || h.arg1!=i || ring.consumed_work()!=1) std::abort();
+        ring.pop();
+    }
+    if (!ring.peek(h) || h.type!=kVblank || h.arg0!=6 || ring.vblank_intervals()!=1) std::abort();
+    ring.pop();
+    if (!ring.peek(h) || h.type!=kObserve) std::abort();
+    ring.pop();
+    if (!ring.empty() || ring.observation_pending()) std::abort();
+}
+}
+
 namespace {
 struct Slot;
 using Pages = ps2::renderer::queue::OrderedPages<Slot>;
@@ -93,6 +153,7 @@ void single_producer_consumer() {
 }
 
 int main() {
+    ps2::renderer::queue::journal();
     reservations();
     single_producer_consumer();
     std::puts("Ordered pages PASS");

@@ -1,4 +1,5 @@
 #include "pad_port.hpp"
+#include "input/analog.hpp"
 
 int main() {
     host_input::PortGate ports[2], devices[2];
@@ -85,5 +86,25 @@ int main() {
     host_input::PadPort::suspend_all(ports, edges);
     if (first.accepts_events(true) || second.accepts_events(true) || devices[0].blocked() || devices[1].blocked()) return 16;
     if (edges[0].sample(0, frame, true) || edges[1].held() != key || edges[1].sample(key, frame, true)) return 17;
+
+    // Both halves of a signed axis must reach their respective end stops.
+    if (host_input::rescaled_axis(-32768, 20) != 0 || host_input::rescaled_axis(32767, 20) != 255 ||
+        host_input::rescaled_axis(-6553, 20) != 128 || host_input::rescaled_axis(6553, 20) != 128 ||
+        host_input::rescaled_axis(-19661, 20) != 64 || host_input::rescaled_axis(19660, 20) != 192) return 18;
+
+    // Relative motion is accumulated once per time slice, not once per poll.
+    // Crossing a 32-bit millisecond wrap must not change the interval.
+    host_input::MouseStick mouse;
+    mouse.sample(0xfffffff8u, 1, 0, 0);
+    mouse.move(8, -16);
+    mouse.move(8, -16);
+    using Axes = std::array<std::uint8_t, 2>;
+    if (mouse.sample(7, 1, 0, 0) != Axes{128, 128} || mouse.sample(8, 1, 0, 0) != Axes{158, 68} ||
+        mouse.sample(8, 1, 3, 0) != Axes{98, 188} || mouse.sample(24, 1, 0, 0) != Axes{143, 98}) return 19;
+    mouse.move(100, 100);
+    mouse.reset();
+    if (mouse.sample(40, 1, 0, .5) != Axes{128, 128}) return 20;
+    mouse.move(2, -200);
+    if (mouse.sample(56, 1, 0, .5) != Axes{195, 0}) return 21;
     return 0;
 }

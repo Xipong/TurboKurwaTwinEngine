@@ -194,6 +194,16 @@ class CoreBoundaryTest(unittest.TestCase):
         (self.game / 'source/recomp/emit.cpp').unlink()
         self.check(valid=True)
 
+    def test_codec_owner(self):
+        self.checkout()
+        path = 'source/audio.cpp'
+        write(self.game, path, 'void start() {\n  drflac_open_file(filename, nullptr);\n}\n')
+        self.check(reason=path + ':2: FLAC decoding belongs in Core')
+        write(self.game, path, 'void mix() { drflac_read_pcm_frames_s16(f, count, samples); }\n')
+        self.check(reason='native_lossless_music.hpp')
+        write(self.game, path, '// drflac_open_file(name)\nvoid cue() { music.open(cue_id); }\n')
+        self.check(valid=True)
+
     def test_core_relative_patch(self):
         self.checkout()
         self.commit_file('engine_adapters/material.patch', PATCH.format(SOURCE))

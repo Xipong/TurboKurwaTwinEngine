@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ps2/video_geometry.hpp"
+#include "native_input_coordinates.hpp"
 #include <cstdint>
 
 namespace desktop_input {
@@ -14,7 +14,7 @@ struct WindowGeometry {
 // pixels, including at a fractional DPI, instead of fitting the client twice.
 struct InputViewport {
     WindowGeometry geometry{};
-    ps2::native_video::Rect scene{};
+    ClientViewport scene{};
     std::uint64_t revision{};
     bool wide{}, allowed{};
 
@@ -30,7 +30,7 @@ struct InputViewport {
     }
 
     constexpr bool contains(int x, int y) const {
-        return x >= scene.x && x < scene.x + scene.width && y >= scene.y && y < scene.y + scene.height;
+        return contains_pointer(scene, x, y);
     }
 };
 
