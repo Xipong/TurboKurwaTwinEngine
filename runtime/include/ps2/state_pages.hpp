@@ -63,11 +63,34 @@ public:
     }
 
     void transfer(auto &stream, std::span<std::uint8_t> data) const {
+        if (stream.saving()) {
+            // Zero mask bytes certify eight omitted pages; full bytes certify
+            // eight adjacent literals. Concatenating the literal pages does not
+            // change their wire bytes. Avoid a single huge append to a cold
+            // Writer: the very next tag can otherwise double its allocation.
+            const auto pages = data.size() / page;
+            auto literal = [&](std::size_t i) { return mask_[i / 8] & (1u << (i % 8)); };
+            std::size_t i = 0;
+            while (i < pages) {
+                if (i % 8 == 0 && !mask_[i / 8]) {
+                    i += 8;
+                } else if (!literal(i)) {
+                    ++i;
+                } else {
+                    const auto first = i++;
+                    const auto stop = std::min(pages, first + 256);
+                    while (i < stop && literal(i))
+                        i += i % 8 == 0 && stop - i >= 8 && mask_[i / 8] == 0xff ? 8 : 1;
+                    stream.bytes(data.data() + first * page, (i - first) * page);
+                }
+            }
+            return;
+        }
         for (std::size_t i = 0; i < data.size() / page; ++i) {
             auto *p = data.data() + i * page;
             if (mask_[i / 8] & (1u << (i % 8))) {
                 stream.bytes(p, page);
-            } else if (stream.loading()) {
+            } else {
                 const auto base = initial(i * page);
                 if (!base.empty()) std::memcpy(p, base.data(), base.size());
                 std::memset(p + base.size(), 0, page - base.size());
