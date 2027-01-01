@@ -29,8 +29,30 @@ std::int64_t now_ms() { return 100; }
 #include "quick_capture.inl"
 } // namespace ps2::quick
 
+// A bit-at-a-time reference independent of both the scalar and grouped tables.
+static std::uint32_t crc_bits(std::span<const std::uint8_t> bytes) {
+    std::uint32_t v = ~0u;
+    for (auto b : bytes) {
+        v ^= b;
+        for (int i = 0; i < 8; ++i) v = (v >> 1) ^ ((v & 1u) ? 0xedb88320u : 0u);
+    }
+    return ~v;
+}
+
+static bool crc_boundaries() {
+    std::array<std::uint8_t, 80> data{};
+    for (unsigned i = 0; i < data.size(); ++i) data[i] = static_cast<std::uint8_t>(i * 197 + 41);
+    for (unsigned start = 0; start < 8; ++start)
+        for (unsigned n = 0; n <= 64; ++n) {
+            const auto part = std::span(data).subspan(start, n);
+            if (ps2::crc32(part) != crc_bits(part)) return false;
+        }
+    return true;
+}
+
 int main() {
     using namespace ps2::quick;
+    if (!crc_boundaries()) return 10;
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
     post_request(kReport);
