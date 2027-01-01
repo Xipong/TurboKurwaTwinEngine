@@ -100,9 +100,45 @@ struct Device {
         throw std::runtime_error("accepted corrupted SPU section");
     }
 };
+
+// Compare the actual batch certificate with a closed-form ring-address
+// oracle, including both endpoints of each tap's no-wrap interval.
+void reverb_tap_windows() {
+    ReverbAddressing ring{};
+    ring.start = 1403;
+    ring.size = 1777; // deliberately not a power of two or multiple of kBatch
+    for (unsigned i = 0; i < ring.address.size(); ++i)
+        ring.address[i] = (13 + 991 * i) % ring.size;
+    ring.delayed = {0, 1, ring.size - 1, 736};
+    ReverbAddressing linear;
+    unsigned accepted = 0;
+    for (unsigned phase = 0; phase < ring.size; ++phase) {
+        const auto fits = [&](unsigned tap) {
+            const auto p = (phase + tap) % ring.size;
+            return p != 0 && p + kBatch / 2 - 1 < ring.size;
+        };
+        const bool ok = ring.linear_batch(phase, linear);
+        check(ok == (std::ranges::all_of(ring.address, fits) && std::ranges::all_of(ring.delayed, fits)),
+              "wrong reverb seam");
+        if (!ok) continue;
+        ++accepted;
+        check(linear.start == ring.start && linear.size == ring.size, "changed work area");
+        const auto check_bank = [&](const auto &original, const auto &shifted) {
+            for (unsigned i = 0; i < original.size(); ++i)
+                for (unsigned t = 0; t < kBatch / 2; ++t)
+                    for (unsigned back = 0; back <= 1; ++back)
+                        check(shifted[i] + t - back == (phase + t + original[i] + ring.size - back) % ring.size,
+                              "reverb tap physical address");
+        };
+        check_bank(ring.address, linear.address);
+        check_bank(ring.delayed, linear.delayed);
+    }
+    check(accepted > ring.size / 2 && accepted < ring.size, "exercise both reverb paths");
+}
 }
 
 int main() {
+    reverb_tap_windows();
     Device d;
     auto &k = d.cores[1];
     k.active_voices = k.pending_keys = 1;
