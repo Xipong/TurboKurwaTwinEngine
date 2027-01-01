@@ -74,8 +74,7 @@ void check(const int *in, const char *kind) {
     std::memset(plain, 0x55, sizeof plain);
     old_idct(in, want);
     ps2::ipu::IdctSupport support;
-    for (unsigned i = 0; i < 63; ++i) support.include(i, in[i]);
-    support.include(63, in[63]); // final value after mismatch, as in BDEC
+    for (unsigned i = 0; i < 64; ++i) support.include(i, in[i]);
     ps2::ipu::idct(in, fast, support);
     ps2::ipu::idct_plain(in, plain, support);
     ++g_blocks;
@@ -162,6 +161,16 @@ int main(int argc, char **argv) {
         check(in, horizontal ? "DC row support" : "DC column support");
         in[63] = (n & 2) ? 1 : -1;
         check(in, "DC axis with off-axis mismatch");
+    }
+    // A dense low 2x2 plus the final MPEG mismatch corner; then contaminate
+    // it at every ineligible coordinate to check the dispatch boundary.
+    for (int n = 0; n < 4096; ++n) {
+        std::fill(in, in + 64, 0);
+        for (int i : {0, 1, 8, 9}) in[i] = coefficient();
+        in[63] = (n & 3) ? coefficient() : 0;
+        check(in, "low pair plus final corner");
+        in[n & 63] = -17;
+        check(in, "low pair plus outside position");
     }
     // 3. random blocks: sparse like a video block (few coefficients, mostly low positions), dense, whole rows, saturated, wide values
     for (long long n = 0; n < random_blocks; ++n) {

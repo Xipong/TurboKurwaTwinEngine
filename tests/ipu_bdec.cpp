@@ -57,7 +57,7 @@ void test(bool mp1, bool alternate, bool field) {
     std::array<Coeff, 6> blocks{};
     blocks[0][1] = 5; blocks[0][2] = -8;
     blocks[1][8] = 7; blocks[1][16] = -4;
-    blocks[2][1] = 7; blocks[2][8] = 6;
+    blocks[2][1] = 7; blocks[2][8] = 6; blocks[2][9] = -9; // full low pair, added mismatch
     blocks[3][1] = 8; blocks[3][2] = 2;
     blocks[4][1] = 5; blocks[4][63] = 1;
     blocks[5][8] = -5; blocks[5][63] = 1;

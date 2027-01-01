@@ -293,7 +293,7 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
         f[r] = std::clamp(x, -2048, 2047);
         sum += f[r];
         // Position 63 can still change under MPEG-2 mismatch control.
-        if (r != 63) support.include(static_cast<unsigned>(r), f[r]);
+        support.include(static_cast<unsigned>(r), f[r]);
     };
     if (intra) {
         g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
@@ -325,7 +325,6 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
     }
     if (intra && index == 1 && idct_intra_dc(f[0], out)) return;
     if (!mp1 && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
-    support.include(63, f[63]);
     idct(f, out, support);
 }
 

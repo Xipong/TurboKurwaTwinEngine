@@ -360,10 +360,13 @@ complex arithmetic theorem, the decoder exploits a restricted, exact case:
 when nonzero coefficients have only one varying axis, the other axis has the
 same stored DC multiplier in all eight coordinates. Calculate the eight
 unique pixels with the original binary64 product/add order and replicate
-those values. BDEC accumulates a support certificate from the coefficient
-positions and includes the final MPEG-2 mismatch coefficient; general blocks
-retain the unchanged transform. `idct_exact` compares both dispatch paths to
-the old pixel oracle, and `ipu_bdec` covers production register/FIFO output.
+those values. For mixed blocks restricted to the lowest two frequencies of
+each axis, plus an optional (7,7) corner, only three first-pass rows can
+contribute. Reuse the DC row's vertical product without reassociating the
+other two products. BDEC tracks the pre-corner positions and the dispatcher
+reads the actual corner after MPEG mismatch control. All other mixed blocks
+retain the general transform. `idct_exact` compares the portable and AVX2
+paths to the old pixel oracle, and `ipu_bdec` covers register/FIFO output.
 No claim is made about the paper's asymptotic complexity for MPEG blocks.
 
 The shared host audio stretcher is `host/stretch.cpp`. The adapter supplies the
