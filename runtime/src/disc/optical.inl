@@ -21,10 +21,11 @@ Reader g_reader;
 Probe g_probe;
 std::uint64_t g_size = 0;
 std::uint32_t g_layer1 = 0;
-std::map<std::string, Entry> g_index;
-// Plain cdrom0 lookup prefers layer zero. Keep a second index for
-// sceCdLayerSearchFile so matching names on layer one stay addressable.
-std::map<std::string, Entry> g_index1;
+using Index = std::map<std::string, Entry, std::less<>>;
+Index g_index;
+// Only collisions need a second record. A name unique to layer one already
+// resolves there through the default index; collisions keep its *last* record.
+Index g_index1;
 bool g_walking_layer1 = false;
 bool g_indexed = false;  // the reads while the file system is being read are not the game's
 
@@ -82,8 +83,7 @@ void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::
         }
         const Entry entry{base + start, u32(rec + 10), dir};
         if (g_walking_layer1) {
-            g_index1[path] = entry;
-            g_index.emplace(path, entry);  // layer 0's entry wins
+            if (!g_index.try_emplace(path, entry).second) g_index1[path] = entry;
         } else {
             g_index[path] = entry;
         }
@@ -237,31 +237,47 @@ bool ready(std::uint32_t sector, std::uint32_t count) {
 }
 
 namespace {
-std::string index_key(const std::string &raw) {
-    std::string path = raw;
+// Trimming and spelling are separate: only this factor survives the first
+// colon, the version suffix and the leading slash run (of either spelling).
+std::string_view path_factor(std::string_view path) {
     const auto colon = path.find(':');
-    if (colon != std::string::npos) path = path.substr(colon + 1);
-    std::replace(path.begin(), path.end(), '\\', '/');
-    const auto semi = path.find(';');
-    if (semi != std::string::npos) path = path.substr(0, semi);
-    while (!path.empty() && path.front() == '/') path.erase(path.begin());
-    return upper(path);
-}
+    if (colon != path.npos) path.remove_prefix(colon + 1);
+    path = path.substr(0, path.find(';'));
+    while (!path.empty() && (path.front() == '/' || path.front() == '\\')) path.remove_prefix(1);
+    return path;
 }
 
-std::optional<Entry> find(const std::string &raw) {
-    auto it = g_index.find(index_key(raw));
-    if (it == g_index.end()) return std::nullopt;
-    return it->second;
+constexpr char key_letter(char c) {
+    if (c == '\\') return '/';
+    return c >= 'a' && c <= 'z' ? static_cast<char>(c - ('a' - 'A')) : c;
+}
+
+std::optional<Entry> lookup_key(std::string_view key, int layer) {
+    if (layer && !g_index1.empty()) {
+        const auto it = g_index1.find(key);
+        if (it != g_index1.end()) return it->second;
+    }
+    const auto it = g_index.find(key);
+    if (it != g_index.end()) return it->second;
+    return {};
+}
 }
 
 std::optional<Entry> find(const std::string &raw, int layer) {
-    if (layer != 0) {
-        const auto it = g_index1.find(index_key(raw));
-        if (it != g_index1.end()) return it->second;
+    const auto path = path_factor(raw);
+    // sceCdSearchFile supplies at most 256 bytes. Fold only the surviving
+    // factor, once for both layer lookups; longer API inputs are never cut.
+    char small[256];
+    if (path.size() <= sizeof small) {
+        std::transform(path.begin(), path.end(), small, key_letter);
+        return lookup_key({small, path.size()}, layer);
     }
-    return find(raw);  // layer 0, a one-layer disc, or a path only layer 0 has (as before)
+    std::string folded(path);
+    std::transform(folded.begin(), folded.end(), folded.begin(), key_letter);
+    return lookup_key(folded, layer);
 }
+
+std::optional<Entry> find(const std::string &raw) { return find(raw, 0); }
 
 namespace {
 
