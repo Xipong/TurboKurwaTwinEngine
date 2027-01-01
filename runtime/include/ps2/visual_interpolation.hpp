@@ -72,6 +72,35 @@ inline Vector mix_components(const Vector &a,const Vector &b,float t) noexcept {
     for(unsigned i=0;i<4;++i)out[i]=mix_component(a[i],b[i],t);
     return out;
 }
+#if defined(__SSE2__)
+namespace tint_detail {
+// Byte endpoints and 0<t<1 certify that every result is in [0,255].
+// Retain the scalar rounding points, including (1-t)*a for a fade to zero.
+inline std::uint32_t mix_interior_tint(std::uint32_t from,std::uint32_t to,float t) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const auto unpack=[](std::uint32_t rgba) {
+        const auto zero=_mm_setzero_si128();
+        const auto bytes=_mm_cvtsi32_si128(std::bit_cast<std::int32_t>(rgba));
+        return _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(bytes,zero),zero));
+    };
+    const auto a=unpack(from),b=unpack(to);
+    const auto linear=_mm_add_ps(a,_mm_mul_ps(_mm_set1_ps(t),_mm_sub_ps(b,a)));
+    const auto fade=_mm_mul_ps(_mm_set1_ps(1-t),a);
+    const auto zero=_mm_cmpeq_ps(b,_mm_setzero_ps());
+    const auto value=_mm_or_ps(_mm_and_ps(zero,fade),_mm_andnot_ps(zero,linear));
+
+    // The integer and its half-step are exactly representable. Compare to
+    // that threshold: adding .5 to value can double-round just below a tie.
+    const auto integer=_mm_cvttps_epi32(value);
+    const auto half=_mm_add_ps(_mm_cvtepi32_ps(integer),_mm_set1_ps(.5f));
+    const auto rounded=_mm_sub_epi32(integer,_mm_castps_si128(_mm_cmpge_ps(value,half)));
+    const auto words=_mm_packs_epi32(rounded,rounded);
+    return static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(words,words)));
+}
+} // namespace tint_detail
+#endif
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
 #endif
@@ -80,9 +109,12 @@ inline Vector mix(const Vector &a,const Vector &b,float t) noexcept {
     if(t==1)return b;
     return mix_components(a,b,t);
 }
-inline std::uint32_t mix_tint(std::uint32_t from,std::uint32_t to,float t) noexcept {
-    if(from==to || t==0)return from;
-    if(t==1)return to;
+namespace tint_detail {
+#if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
+// Keep the unrestricted std::lerp/lround path out of held and interior samples.
+[[gnu::cold]]
+#endif
+inline std::uint32_t general_tint(std::uint32_t from,std::uint32_t to,float t) noexcept {
     const auto rgba=[](std::uint32_t color) {
         return Vector{float(color&255),float(color>>8&255),float(color>>16&255),float(color>>24)};
     };
@@ -91,6 +123,18 @@ inline std::uint32_t mix_tint(std::uint32_t from,std::uint32_t to,float t) noexc
     for(unsigned i=0;i<4;++i)
         tint|=std::uint32_t(std::clamp(std::lround(channels[i]),0l,255l))<<(8*i);
     return tint;
+}
+} // namespace tint_detail
+inline std::uint32_t mix_tint(std::uint32_t from,std::uint32_t to,float t) noexcept {
+    if(from==to || t==0)return from;
+    if(t==1)return to;
+    // At the exact midpoint each byte is ceil((a+b)/2). Use the equivalent
+    // OR-floor(XOR/2): mask off cross-byte shifts, then no lane can borrow.
+    if(t==.5f)return (from|to)-(((from^to)>>1)&0x7f7f7f7fu);
+#if defined(__SSE2__)
+    if(t>0 && t<1)return tint_detail::mix_interior_tint(from,to,t);
+#endif
+    return tint_detail::general_tint(from,to,t);
 }
 // A sealed interval owns the sign choice and angular distance. Keep the
 // original double arithmetic for the two phase-dependent sine weights.
