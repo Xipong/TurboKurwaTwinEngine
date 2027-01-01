@@ -53,6 +53,21 @@ generated operation accesses host bytes only for an uncontended RAM range.
 individual observers. In all other mappings each instruction retains its
 original access order, including device side effects and watch callbacks.
 
+### Restricted VU matrix products
+
+The exact axis-aligned affine/diagonal product uses a support restriction
+inspired by the matrix-tensor restrictions in OpenAI, *Staggered extraction
+for exact matrix multiplication over every field* (family 107, §1.1,
+[manuscript](https://github.com/openai/math/blob/a2bbc6fd79ca59f967fa6599169d1e688ca75185/preprints/Staggered-extraction-for-exact-matrix-multiplication-over-every-field-September-24-2026/Staggered-extraction-for-exact-matrix-multiplication-over-every-field-September-24-2026.pdf)).
+This is a finite specialization, not that paper's asymptotic field algorithm:
+VU arithmetic is rounded/truncated and cannot be freely reassociated.
+Canonical positive zero off-axis entries prove that only one product per
+column can be nonzero. A selected zero retains the sign intersection of
+all four products; exceptional operands use the existing exact scalar
+arithmetic. Non-axis-aligned matrices preserve the original transform chain.
+For a diagonal right matrix this removes twelve vector multiplications and
+all twelve vector additions; an affine translation retains its full column.
+
 ## Build the Vulkan renderer
 
 The C++ interface in `engine/vulkan/include/at1/vulkan.h` shares Vulkan blend,

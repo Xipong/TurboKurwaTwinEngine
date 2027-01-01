@@ -101,7 +101,45 @@ inline FloatMat inverse_affine(const FloatMat &world,bool scaled) noexcept {
     inverse[3][3]=fp::kOne;
     return std::bit_cast<FloatMat>(inverse);
 }
+namespace detail {
+// A column supported on its own axis needs one vector product instead of
+// four. Zero products cannot simply disappear in VU arithmetic: if the
+// selected product is zero (including underflow), the result is -0 exactly
+// when all four products are negative zeros. Keep their sign intersection.
+// This restriction is exact even for the console's exponent 255, denormals
+// and saturation, and does not reassociate an ordinary column.
+template<unsigned Axis>
+inline Vec axis_column(const Mat &a,std::uint32_t factor) noexcept {
+    const auto selected=std::bit_cast<u32x4>(a[Axis]);
+    const auto others=std::bit_cast<u32x4>(a[(Axis+1)%4]) &
+        std::bit_cast<u32x4>(a[(Axis+2)%4]) & std::bit_cast<u32x4>(a[(Axis+3)%4]);
+    const auto sign=vu::v4::splat(factor&fp::kSign);
+    u32x4 product;
+    if((factor&fp::kAbs)==fp::kOne)product=vu::v4::flush(selected)^sign;
+    else if(!fp::exponent(factor))product=(selected^sign)&fp::kSign;
+    else {
+        u32x4 bad{};
+        product=vu::v4::mul(selected,vu::v4::splat(factor),bad);
+        const auto mask=vu::v4::tops(bad);
+        if(mask)for(unsigned lane=0;lane<4;++lane)
+            if(mask&(1u<<lane))product[lane]=fp::mul(a[Axis][lane],factor);
+    }
+    const auto zero_sign=others&(selected^sign)&fp::kSign;
+    const auto zero=(u32x4)((product&fp::kAbs)==0u);
+    return std::bit_cast<Vec>((product&~zero)|(zero_sign&zero));
+}
+[[gnu::noinline]] inline Mat axis_aligned_product(const Mat &a,const Mat &b) noexcept {
+    return {axis_column<0>(a,b[0][0]),axis_column<1>(a,b[1][1]),axis_column<2>(a,b[2][2]),
+        (b[3][0]|b[3][1]|b[3][2]) ? transform(a,b[3]) : axis_column<3>(a,b[3][3])};
+}
+} // namespace detail
 inline Mat multiply(const Mat &a,const Mat &b) noexcept {
+    // Canonical +0 off-axis entries prove the restriction for the first
+    // three columns of an axis-aligned affine or diagonal transform. The
+    // translation remains a full transform unless it too has one term.
+    // Other matrices, including signed off-axis zeros, keep the old path.
+    if(!(b[0][1]|b[0][2]|b[0][3]) && !(b[1][0]|b[1][2]|b[1][3]) && !(b[2][0]|b[2][1]|b[2][3]))
+        return detail::axis_aligned_product(a,b);
     Mat out;for(unsigned i=0;i<4;++i)out[i]=transform(a,b[i]);return out;
 }
 inline FloatMat multiply(const FloatMat &a,const FloatMat &b) noexcept {
