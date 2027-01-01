@@ -73,8 +73,11 @@ void check(const int *in, const char *kind) {
     std::memset(fast, 0x55, sizeof fast);
     std::memset(plain, 0x55, sizeof plain);
     old_idct(in, want);
-    ps2::ipu::idct(in, fast);
-    ps2::ipu::idct_plain(in, plain);
+    ps2::ipu::IdctSupport support;
+    for (unsigned i = 0; i < 63; ++i) support.include(i, in[i]);
+    support.include(63, in[63]); // final value after mismatch, as in BDEC
+    ps2::ipu::idct(in, fast, support);
+    ps2::ipu::idct_plain(in, plain, support);
     ++g_blocks;
     const bool fast_ok = !std::memcmp(want, fast, sizeof want), plain_ok = !std::memcmp(want, plain, sizeof want);
     if (fast_ok && plain_ok) return;
@@ -149,6 +152,17 @@ int main(int argc, char **argv) {
                     in[q] = b;
                     check(in, "pair");
                 }
+    // Dense support along either DC axis produces repeated rows/columns.
+    // Include a nearby off-axis mismatch-control coefficient: it must not
+    // enter the repeated-output path even when every other coefficient does.
+    for (int n = 0; n < 4096; ++n) {
+        std::fill(in, in + 64, 0);
+        const bool horizontal = (n & 1) != 0;
+        for (int i = 0; i < 8; ++i) in[horizontal ? i : 8 * i] = coefficient();
+        check(in, horizontal ? "DC row support" : "DC column support");
+        in[63] = (n & 2) ? 1 : -1;
+        check(in, "DC axis with off-axis mismatch");
+    }
     // 3. random blocks: sparse like a video block (few coefficients, mostly low positions), dense, whole rows, saturated, wide values
     for (long long n = 0; n < random_blocks; ++n) {
         std::fill(in, in + 64, 0);

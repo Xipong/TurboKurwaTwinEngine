@@ -338,6 +338,19 @@ translation unit. It provides ps2::ipu_observer::start(frame_counter), DecodeSco
 with record_starvation(), and finish(stream). Without it no tracing code is built.
 Callbacks observe an operation and must not drive the hardware clock.
 
+The MPEG inverse transform also uses a finite tensor-axis saving, inspired by
+[OpenAI math family 130, *Finite tensor savings and exact Fourier circuits*](https://github.com/openai/math/blob/a2bbc6fd79ca59f967fa6599169d1e688ca75185/preprints/Finite-tensor-savings-and-exact-Fourier-circuits-September-25-2026/main.pdf)
+(Introduction and §1.1). Rather than transfer the paper's unrestricted exact
+complex arithmetic theorem, the decoder exploits a restricted, exact case:
+when nonzero coefficients have only one varying axis, the other axis has the
+same stored DC multiplier in all eight coordinates. Calculate the eight
+unique pixels with the original binary64 product/add order and replicate
+those values. BDEC accumulates a support certificate from the coefficient
+positions and includes the final MPEG-2 mismatch coefficient; general blocks
+retain the unchanged transform. `idct_exact` compares both dispatch paths to
+the old pixel oracle, and `ipu_bdec` covers production register/FIFO output.
+No claim is made about the paper's asymptotic complexity for MPEG blocks.
+
 The shared host audio stretcher is `host/stretch.cpp`. The adapter supplies the
 SDL key mapping, frame rate defaults and scene callbacks. The Vulkan disk cache
 and both consumers use the same `runtime/include/at1_sha256.hpp` implementation.

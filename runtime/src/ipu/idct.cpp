@@ -47,7 +47,34 @@ const Cosines &tables() {
     return t;
 }
 
+// A DC-axis coefficient has the *same stored multiplier* at every
+// coordinate. For inputs supported on a single DC axis, only eight
+// output values are distinct. Evaluate those values with the original
+// horizontal-then-vertical product order, then expand by exact copies.
+// This is a finite tensor-axis saving, not a reassociated cosine transform.
+std::int16_t pixel(double sum) {
+    return static_cast<std::int16_t>(std::clamp(static_cast<int>(std::floor(sum + 0.5)), -256, 255));
+}
+
 }  // namespace
+
+void idct_dc_axis_plain(const int *in, std::int16_t *out, bool horizontal) {
+    const Cosines &t = tables();
+    const double dc = t.cosines[0][0];
+    double distinct[8] = {};
+    if (horizontal) {
+        for (int u = 0; u < 8; ++u) if (in[u])
+            for (int x = 0; x < 8; ++x) distinct[x] += t.cosines_t[u][x] * in[u];
+        for (int x = 0; x < 8; ++x) out[x] = pixel(0.0 + dc * distinct[x]);
+        for (int y = 1; y < 8; ++y) std::copy_n(out, 8, out + y * 8);
+    } else {
+        for (int v = 0; v < 8; ++v) if (in[v * 8]) {
+            const double row = 0.0 + dc * in[v * 8];
+            for (int y = 0; y < 8; ++y) distinct[y] += t.cosines_t[v][y] * row;
+        }
+        for (int y = 0; y < 8; ++y) std::fill_n(out + y * 8, 8, pixel(distinct[y]));
+    }
+}
 
 bool idct_intra_dc(int dc, std::int16_t *out) {
     // DC contributes dc/8 everywhere. For even DC, MPEG-2 mismatch control may
@@ -155,18 +182,62 @@ static void idct_avx2(const int *in, std::int16_t *out) {
     }
 }
 
+// Keep the general SIMD kernel unchanged: support-aware dispatch never
+// enters this specialized path for inputs varying along both axes.
+__attribute__((target("avx2"), noinline))
+static void idct_axis_avx2(const int *in, std::int16_t *out, bool horizontal) {
+    const Cosines &t = tables();
+    const double dc = t.cosines[0][0];
+    const __m256d zero = _mm256_setzero_pd();
+    __m256d lo = zero, hi = zero;
+    if (horizontal) {
+        for (int u = 0; u < 8; ++u) if (in[u]) {
+            const __m256d w = _mm256_set1_pd(static_cast<double>(in[u]));
+            lo = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_load_pd(t.cosines_t[u]), w));
+            hi = _mm256_add_pd(hi, _mm256_mul_pd(_mm256_load_pd(t.cosines_t[u] + 4), w));
+        }
+        const __m256d c = _mm256_set1_pd(dc);
+        lo = _mm256_add_pd(zero, _mm256_mul_pd(lo, c));
+        hi = _mm256_add_pd(zero, _mm256_mul_pd(hi, c));
+    } else {
+        for (int v = 0; v < 8; ++v) if (in[v * 8]) {
+            const __m256d w = _mm256_set1_pd(0.0 + dc * in[v * 8]);
+            lo = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_load_pd(t.cosines_t[v]), w));
+            hi = _mm256_add_pd(hi, _mm256_mul_pd(_mm256_load_pd(t.cosines_t[v] + 4), w));
+        }
+    }
+    const __m256d half = _mm256_set1_pd(0.5), low = _mm256_set1_pd(-256.0), high = _mm256_set1_pd(255.0);
+    lo = _mm256_min_pd(_mm256_max_pd(_mm256_floor_pd(_mm256_add_pd(lo, half)), low), high);
+    hi = _mm256_min_pd(_mm256_max_pd(_mm256_floor_pd(_mm256_add_pd(hi, half)), low), high);
+    const __m128i pixels = _mm_packs_epi32(_mm256_cvttpd_epi32(lo), _mm256_cvttpd_epi32(hi));
+    if (horizontal) {
+        for (int y = 0; y < 8; ++y) _mm_storeu_si128(reinterpret_cast<__m128i *>(out + y * 8), pixels);
+    } else {
+        std::int16_t column[8];
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(column), pixels);
+        for (int y = 0; y < 8; ++y) std::fill_n(out + y * 8, 8, column[y]);
+    }
+}
+
+void idct_dc_axis(const int *in, std::int16_t *out, bool horizontal) {
+    using Transform = void (*)(const int *, std::int16_t *, bool);
+    static const Transform transform = has_avx2() ? idct_axis_avx2 : idct_dc_axis_plain;
+    transform(in, out, horizontal);
+}
+
 void idct(const int *in, std::int16_t *out) {
     // Select once without raising the minimum ISA of the executable.
     // In particular, an AVX2-capable Deck/desktop uses the native kernel even
     // when the portable runtime was built without -march=native.
     using Transform = void (*)(const int *, std::int16_t *);
-    static const Transform transform = has_avx2() ? idct_avx2 : idct_plain;
+    static const Transform transform = has_avx2() ? idct_avx2 : static_cast<Transform>(idct_plain);
     transform(in, out);
 }
 
 #else
 
 void idct(const int *in, std::int16_t *out) { idct_plain(in, out); }
+void idct_dc_axis(const int *in, std::int16_t *out, bool horizontal) { idct_dc_axis_plain(in, out, horizontal); }
 
 #endif
 
