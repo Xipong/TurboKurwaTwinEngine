@@ -30,15 +30,45 @@ struct NativeRecordingUpload {
     static NativeRecordingUpload reserve(At1VkDevice device,At1VkEncoder encoder,At1VkBufferUsage usage,
             std::span<NativeUploadBuffer> cache,std::uint64_t capacity,const char *label) {
         auto slot=cache.size();
-        for(std::size_t i=0;i<cache.size();++i) {
-            const auto &page=cache[i];
-            if(!page || at1VkBufferGetSize(page.get())<capacity) {
-                if(slot==cache.size())slot=i;
-                continue;
+        // Capacity-threshold matching: a smaller eligible page can serve
+        // every request that fits it, and swapping it for a larger page
+        // leaves the latter available for any subsequent larger request.
+        // Match the smallest adequate page (ties retain slot order). This
+        // is exact for a fixed available set, not a general online optimum.
+        // Actual GPU availability is checked by the encoder reservation.
+        auto lower=capacity;
+        auto after=cache.size();
+        for(;;) {
+            auto best=cache.size();
+            std::uint64_t best_size=0;
+            for(std::size_t i=0;i<cache.size();++i) {
+                const auto &page=cache[i];
+                const auto size=page ? at1VkBufferGetSize(page.get()) : 0;
+                if(!page || size<capacity) {
+                    if(slot==cache.size() || i<slot)slot=i;
+                    continue;
+                }
+                if(page.use_count()!=1 || size<lower ||
+                   (size==lower && after!=cache.size() && i<=after))continue;
+                if(size==lower) {
+                    // Equal-capacity slots are already in tie order. Try
+                    // them directly, keeping the fixed-size slab path linear
+                    // even when several GPU reservations are unavailable.
+                    if(auto *p=at1VkEncoderReserveUpload(encoder,page.get(),capacity))
+                        return {page,static_cast<std::byte *>(p),i,false};
+                    continue;
+                }
+                if(best==cache.size() || size<best_size) {
+                    best=i;best_size=size;
+                }
             }
-            if(page.use_count()!=1)continue;
+            if(best==cache.size())break;
+            const auto &page=cache[best];
             if(auto *p=at1VkEncoderReserveUpload(encoder,page.get(),capacity))
-                return {page,static_cast<std::byte *>(p),i,false};
+                return {page,static_cast<std::byte *>(p),best,false};
+            // No host allocation or mutable probe list. Each failed GPU
+            // reservation advances the ordered (size, slot) cursor.
+            lower=best_size;after=best;
         }
         At1VkBufferDescriptor desc{};
         desc.label=at1VkText(label);desc.size=capacity;desc.usage=usage;desc.memory=At1VkMemory_Upload;
