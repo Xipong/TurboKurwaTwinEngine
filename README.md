@@ -87,6 +87,25 @@ Flush the writer before submission. A retained draw keeps its page alive
 across rollovers. The caller still owns visibility decisions and any VU
 state that later packets read.
 
+#### Immutable model strip overlap
+
+The page-local smooth-vertex reuse is inspired by the containment reduction
+in Section 2 of OpenAI, *A Polynomial-Time 2-Approximation for Shortest
+Common Superstring* (family 128, September 24, 2026),
+[manuscript](https://github.com/openai/math/blob/a2bbc6fd79ca59f967fa6599169d1e688ca75185/preprints/A-Polynomial-Time-2-Approximation-for-Shortest-Common-Superstring-September-24-2026/paper.pdf).
+Its preprocessing removes required strings already contained in another
+without changing the common-superstring optimum. Unlike contiguous strings,
+TKTE's indexed draws can reuse arbitrary already-resident positions of the
+same immutable source, with the original order supplied by fresh indices.
+The union of requested source positions is therefore sufficient within a
+page; only the set difference must be uploaded for each new face mask. Flat
+shading has different per-triangle color identity and is excluded from that
+reuse. This is a separate, exact indexed-buffer implementation of the
+containment/overlap idea, not the paper's general approximation algorithm
+or a claim of its global factor-two guarantee. No external source code or
+new dependency is incorporated.
+
+
 For the sampling precision probe, add `--features shader-fixtures` to the
 Vulkan Cargo build and run `ps2_immutable_image [--gpu] --sampling`.
 It checks cutout RGB rounding, alpha thresholds and canvas scale on the device.
