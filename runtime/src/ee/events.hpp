@@ -51,32 +51,71 @@ struct Event {
 };
 
 class Events {
+    // Running removes a prefix in guest order. Keep the remaining interval in
+    // place: in particular a callback may reschedule or cancel its successor.
     std::vector<Event> events_;
+    std::size_t first_{};
+    auto begin() const { return events_.begin() + first_; }
+    auto begin() { return events_.begin() + first_; }
+    void compact() {
+        if (first_) { events_.erase(events_.begin(), begin()); first_ = 0; }
+    }
 public:
-    void clear() { events_.clear(); }
+    void clear() { events_.clear(); first_ = 0; }
     void cancel(int id) {
-        std::erase_if(events_, [id](const Event &e) { return e.id == id; });
+        events_.erase(std::remove_if(begin(), events_.end(), [id](const Event &e) { return e.id == id; }), events_.end());
+        if (first_ == events_.size()) clear();
     }
     void schedule(int id, std::uint64_t at, std::function<void()> action) {
-        cancel(id);
+        auto same = [id](const Event &e) { return e.id == id; };
+        auto old = std::find_if(begin(), events_.end(), same);
+        if (old != events_.end() && std::find_if(old + 1, events_.end(), same) != events_.end()) {
+            cancel(id); // Old, noncanonical states can contain duplicate IDs.
+            old = events_.end();
+        }
+        if (events_.empty()) {
+            events_.push_back({id, at, std::move(action)});
+            return;
+        }
         // A replacement joins the end of its tick, including inside a callback.
-        auto pos = std::ranges::upper_bound(events_, at, {}, &Event::at);
-        events_.insert(pos, Event{id, at, std::move(action)});
+        auto pos = events_.back().at <= at ? events_.end() :
+                   std::ranges::upper_bound(begin(), events_.end(), at, {}, &Event::at);
+        if (old != events_.end()) {
+            // The replaced event already supplies one slot. Only the interval
+            // between its old rank and its new rank changes.
+            if (old < pos) { std::move(old + 1, pos, old); --pos; }
+            else if (pos < old) std::move_backward(pos, old, old + 1);
+            *pos = Event{id, at, std::move(action)};
+            return;
+        }
+        // Insert from the opposite end when an expired slot is available.
+        if (first_ && pos - begin() <= events_.end() - pos) {
+            std::move(begin(), pos, begin() - 1);
+            --first_;
+            *(pos - 1) = Event{id, at, std::move(action)};
+        } else {
+            const auto offset = pos - begin();
+            // Reclaim dead storage before growing; each compacted live
+            // element is charged to at least one previously consumed event.
+            if (events_.size() == events_.capacity() && first_ >= events_.size() - first_) compact();
+            events_.insert(begin() + offset, Event{id, at, std::move(action)});
+        }
     }
-    std::uint64_t next() const { return events_.empty() ? UINT64_MAX : events_.front().at; }
+    std::uint64_t next() const { return events_.empty() ? UINT64_MAX : begin()->at; }
     std::uint64_t scheduled_at(int id) const {
-        for (const Event &e : events_) if (e.id == id) return e.at;
+        for (auto it = begin(); it != events_.end(); ++it) if (it->id == id) return it->at;
         return UINT64_MAX;
     }
     std::uint64_t run_due(auto clock) {
-        while (!events_.empty() && events_.front().at <= clock()) {
-            auto action = std::move(events_.front().action);
-            events_.erase(events_.begin());
+        while (!events_.empty() && begin()->at <= clock()) {
+            auto action = std::exchange(begin()->action, {});
+            if (++first_ == events_.size()) clear();
             action();
         }
         return next();
     }
     void state(auto &stream, auto restore) {
+        compact(); // Only live events belong to the unchanged chronological wire format.
         stream.vec(events_, [&](Event &e) {
             stream.pod(e.id);
             stream.pod(e.at);
