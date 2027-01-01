@@ -275,6 +275,7 @@ const std::uint8_t *take_bytes(std::uint8_t (&shifted)[N]) {
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
     int f[64] = {};
     int sum = 0, index = 0;
+    IdctSupport support;
     const bool table_one = intra && intra_vlc_one();
     const auto &table = table_one ? tables().dct1 : tables().dct0;
     const unsigned eob_bits = table_one ? 4 : 2, eob_code = table_one ? 6 : 2;
@@ -291,6 +292,8 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
         if (mp1 && x && !(x & 1)) x -= sign;
         f[r] = std::clamp(x, -2048, 2047);
         sum += f[r];
+        // Position 63 can still change under MPEG-2 mismatch control.
+        if (r != 63) support.include(static_cast<unsigned>(r), f[r]);
     };
     if (intra) {
         g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
@@ -322,7 +325,8 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
     }
     if (intra && index == 1 && idct_intra_dc(f[0], out)) return;
     if (!mp1 && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
-    idct(f, out);
+    support.include(63, f[63]);
+    idct(f, out, support);
 }
 
 void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset, std::uint32_t qsc) {
