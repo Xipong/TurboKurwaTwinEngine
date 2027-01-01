@@ -10,6 +10,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -165,48 +166,110 @@ private:
                          64*last+63-std::countl_zero(bits(last))-left};
     }
 
+    // Each run lists representatives and the shift to their final occurrence.
+    // GS repeat and region-repeat only inspect the masked low address bits.
+    // A shifted occurrence changes neither the physical texel nor its alpha;
+    // min/max support therefore needs only the two extreme coordinates.
+    struct Run { int begin,end,shift; };
+    using Runs=std::array<Run,2>;
+    static unsigned repeated_period(const AddressAxis &axis,unsigned n) noexcept {
+        if(axis.mode!=0 && axis.mode!=3)return 0;
+        const auto mask=axis.mode==0 ? axis.extent-1 : axis.low;
+        if(mask>=n-1)return 0;
+        const auto p=std::bit_ceil(mask+1);
+        return p<n ? p : 0;
+    }
+    static Runs representatives(int lo,int hi,unsigned period) noexcept {
+        const auto n=unsigned(hi-lo+1);
+        if(period && period<n) {
+            const int shift=int((n-1)&~(period-1)),prefix=int(n)-shift;
+            return {{{lo,lo+prefix-1,shift},{lo+prefix,lo+int(period)-1,shift-int(period)}}};
+        }
+        return {{{lo,hi,0},{0,-1,0}}};
+    }
+
     std::optional<AtlasFootprint> scan(const ScanKey &chart) const {
-        // Include neighboring cells at the authored UV boundary and carry a
-        // further half-texel halo into the projected chart. Any uncertainty
-        // at a texel center enlarges raster support.
+        const auto &lo=chart.low,&hi=chart.high;
+        const int rows=hi[1]-lo[1]+2,middle=lo[1]+rows/2;
+        const auto px=repeated_period(chart.axes[0],unsigned(hi[0]-lo[0]+2));
+        const auto py=repeated_period(chart.axes[1],unsigned(rows+1)/2);
+        if(!px && !py)return scan_grid<false>(chart,{},{});
+        return scan_grid<true>(chart,representatives(lo[0],hi[0]+1,px),
+                               {representatives(lo[1],middle-1,py),representatives(middle,hi[1]+1,py)});
+    }
+
+    template<bool Fold>
+    std::optional<AtlasFootprint> scan_grid(const ScanKey &chart,const Runs &xs,
+                                             const std::array<Runs,2> &ys) const {
         const auto &low=chart.low,&high=chart.high;
-        if(std::uint64_t(high[0]-low[0]+1)*(high[1]-low[1]+1)>(1u<<20))return {};
-        // Along a chart, adjacent taps normally address adjacent texels. Split
-        // at wrap/mask discontinuities and collapse repeated clamp-edge taps.
+        const int middle=low[1]+(high[1]-low[1]+2)/2;
+        auto work=std::uint64_t(high[0]-low[0]+1)*(high[1]-low[1]+1);
+        if constexpr(Fold) {
+            const auto count=[](const Runs &runs) {
+                return unsigned(runs[0].end-runs[0].begin+1+runs[1].end-runs[1].begin+1);
+            };
+            // Same one-cell halo and budget, charged to the representative grid.
+            work=std::uint64_t(count(xs)-1)*(count(ys[0])+count(ys[1])-1);
+        }
+        if(work>(1u<<20))return {};
+
+        // Keep the one-turn scan's compact spans and inner loop. Only folded
+        // charts need to carry each range's final translation through the scan.
         struct Span { int begin,end; unsigned left,right; };
-        std::vector<Span> spans;
-        for(int x=low[0];x<=high[0]+1;++x) {
-            const unsigned texel=chart.axes[0].address(x,width_);
-            if(!spans.empty()) {
-                auto &span=spans.back();
-                const bool constant=span.left==span.right && texel==span.right;
-                const bool adjacent=span.right-span.left==unsigned(span.end-span.begin) &&
-                    texel==span.right+1;
-                if(constant || adjacent) {
-                    span.end=x;span.right=texel;
-                    continue;
-                }
+        struct FoldedSpan : Span { int shift; };
+        std::vector<std::conditional_t<Fold,FoldedSpan,Span>> spans;
+        for(unsigned run=0;run<(Fold ? 2u : 1u);++run) {
+            const int begin=Fold ? xs[run].begin : low[0],end=Fold ? xs[run].end : high[0]+1;
+            if(begin>end)continue;
+            const auto &axis=chart.axes[0];
+            const unsigned left=axis.address(begin,width_),right=axis.address(end,width_);
+            // Equality with the maximal possible displacement proves all
+            // unit steps: repeat may wrap backward; clamp may stall.
+            if(((axis.mode==1 || axis.mode==2 || (axis.mode==0 && std::has_single_bit(axis.extent))) &&
+                right-left==unsigned(end-begin)) || ((axis.mode==1 || axis.mode==2) && left==right)) {
+                if constexpr(Fold)spans.push_back({{begin,end,left,right},xs[run].shift});
+                else spans.push_back({begin,end,left,right});
+                continue;
             }
-            spans.push_back({x,x,texel,texel});
+            for(int x=begin;x<=end;++x) {
+                const unsigned texel=chart.axes[0].address(x,width_);
+                if(Fold ? x!=begin : !spans.empty()) {
+                    auto &span=spans.back();
+                    const bool constant=span.left==span.right && texel==span.right;
+                    const bool adjacent=span.right-span.left==unsigned(span.end-span.begin) &&
+                        texel==span.right+1;
+                    if(constant || adjacent) {
+                        span.end=x;span.right=texel;
+                        continue;
+                    }
+                }
+                if constexpr(Fold)spans.push_back({{x,x,texel,texel},xs[run].shift});
+                else spans.push_back({x,x,texel,texel});
+            }
         }
 
         struct Range { std::array<int,2> first,last; };
         const Range empty{{high[0]+1,high[1]+1},{low[0]-1,low[1]-1}};
         std::array ranges{empty,empty};
-        const int middle=low[1]+(high[1]-low[1]+2)/2;
-        for(int y=low[1];y<=high[1]+1;++y) {
-            auto &[first,last]=ranges[y>=middle];
-            const auto row=std::size_t(chart.axes[1].address(y,height_))*width_;
-            for(const auto &span:spans) {
-                const auto edges=occupied_edges(row+span.left,row+span.right);
-                if(!edges)continue;
-                const int start=span.begin+int(edges->first);
-                const int end=span.left==span.right ? span.end : span.begin+int(edges->second);
-                // One nonzero texel supports each bilinear cell which taps it.
-                first[0]=std::min(first[0],std::max(low[0],start-1));
-                last[0]=std::max(last[0],std::min(high[0],end));
-                first[1]=std::min(first[1],std::max(low[1],y-1));
-                last[1]=std::max(last[1],std::min(high[1],y));
+        for(unsigned run=0;run<(Fold ? 4u : 1u);++run) {
+            const auto &yr=ys[run/2][run%2];
+            const int begin=Fold ? yr.begin : low[1],end=Fold ? yr.end : high[1]+1;
+            for(int y=begin;y<=end;++y) {
+                auto &[first,last]=ranges[Fold ? run/2 : unsigned(y>=middle)];
+                const int last_y=Fold ? y+yr.shift : y;
+                const auto row=std::size_t(chart.axes[1].address(y,height_))*width_;
+                for(const auto &span:spans) {
+                    const auto edges=occupied_edges(row+span.left,row+span.right);
+                    if(!edges)continue;
+                    const int start=span.begin+int(edges->first);
+                    int end=span.left==span.right ? span.end : span.begin+int(edges->second);
+                    if constexpr(Fold)end+=span.shift;
+                    // One nonzero texel supports each bilinear cell which taps it.
+                    first[0]=std::min(first[0],std::max(low[0],start-1));
+                    last[0]=std::max(last[0],std::min(high[0],end));
+                    first[1]=std::min(first[1],std::max(low[1],y-1));
+                    last[1]=std::max(last[1],std::min(high[1],last_y));
+                }
             }
         }
         AtlasFootprint result;
