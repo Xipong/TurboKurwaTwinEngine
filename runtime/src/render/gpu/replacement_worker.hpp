@@ -2,8 +2,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdlib>
-#include <string_view>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -41,22 +39,8 @@ class Worker {
     };
 
 public:
-    // Independent immutable sources may be prepared in parallel. Admission
-    // and publication remain FIFO, even when completion order differs. On a
-    // small host retain one lane; leave the principal EE/VU/render owners room.
-    // Until consumer frame-time measurements validate the parallel mode it
-    // is opt-in. No override means the original one-reader policy.
-    static unsigned default_lanes() noexcept {
-        if (const char *v = std::getenv("PS2_REPLACEMENT_WORKERS")) {
-            if (v[0]>='1' && v[0]<='3' && v[1]=='\0') return unsigned(v[0]-'0');
-            if (std::string_view(v)=="auto") {
-                const auto n=std::thread::hardware_concurrency();
-                return n>=16 ? 3 : n>=12 ? 2 : 1;
-            }
-        }
-        return 1;
-    }
-    explicit Worker(std::size_t cache_budget, unsigned lanes=default_lanes())
+    // Only the owner of the source knows whether its reads may overlap.
+    explicit Worker(std::size_t cache_budget, unsigned lanes=1)
         : cache_budget_(cache_budget), lanes_(std::clamp(lanes,1u,3u)) {
         try {
             for (unsigned i=0;i<lanes_;++i) threads_[i]=std::thread([this] { run(); });

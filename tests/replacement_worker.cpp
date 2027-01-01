@@ -36,6 +36,25 @@ struct Intake {
 };
 }
 
+// An adapter using the one-argument constructor may share mutable reader
+// state. An inherited process setting cannot make its reads overlap.
+void default_reader() {
+    Gate first, second;
+    const Source sources[]={{1,&first},{1,&second}};
+    ps2::renderer::gpu::replacement::Worker<Source, Intake> worker(MiB);
+    if (!worker.enqueue(sources[0])) std::abort();
+    first.entered.get_future().wait();
+    if (!worker.enqueue(sources[1])) std::abort();
+    auto next=second.entered.get_future();
+    if (next.wait_for(std::chrono::milliseconds(200)) != std::future_status::timeout) {
+        std::fputs("Default reader entered a second source before the first returned\n",stderr);
+        std::abort();
+    }
+    first.resume.set_value();
+    next.wait();
+    second.resume.set_value();
+}
+
 void serial_order() {
     Gate gate;
     constexpr auto limit = 6 * MiB;
@@ -196,6 +215,7 @@ void bounded_fifo_stress() {
 }
 }
 int main() {
+    default_reader();
     serial_order();
     parallel_frontier();
     failures_and_oversize();
