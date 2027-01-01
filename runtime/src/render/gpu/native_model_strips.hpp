@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <memory_resource>
 #include <numeric>
@@ -32,29 +33,50 @@ public:
         std::size_t bytes;
     };
 private:
+    // The generation owns the page. Only returned ranges need an independent
+    // reference, so evicting cached draws does not decrement per-row owners.
+    struct Slice {
+        std::uint32_t first,bytes;
+    };
     struct Source {
         std::pmr::vector<Vertex> points;
         // Smooth vertices are immutable for this page. Different visibility
         // masks can reference the same source indices; flat colors cannot.
         std::pmr::vector<std::uint32_t> indices;
         std::uint64_t resident{};
+        // Most sources are observed with one mask only. Keep that draw here
+        // instead of paying for a second table node on the common first miss.
+        std::uint64_t first_mask{};
+        Slice first{};
+        // A single publication is contiguous in rank order, even when its
+        // source-position mask has holes. Only a second disjoint publication
+        // needs a full source-to-page index table.
+        std::uint32_t base{};
+        bool more{};
+        std::uint32_t rank_index(unsigned i) const {
+            return base+std::popcount(resident&((std::uint64_t{1}<<i)-1));
+        }
     };
-    struct Strip {
+    struct Variant {
         const Source *source;
-        std::uint64_t faces;
-        bool flat;
-        Range range;
+        std::uint64_t mask;
+        bool operator==(const Variant &) const=default;
+    };
+    struct VariantHash {
+        std::size_t operator()(const Variant &v) const noexcept {
+            return std::hash<const Source *>{}(v.source)^std::rotl(v.mask,17);
+        }
     };
     // Two generations of transient values. A hash hit is only a candidate.
     // The encoder owns this pool. Recycle the rows on page rollover
     // without returning thousands of individual strips to the system heap.
     std::pmr::unsynchronized_pool_resource pool_;
-    using Table=std::pmr::unordered_map<std::uint64_t,Strip>;
+    using Table=std::pmr::unordered_map<Variant,Slice,VariantHash>;
     Table cache_[2]{Table(&pool_),Table(&pool_)};
     using Sources=std::pmr::unordered_multimap<std::uint64_t,Source>;
     Sources sources_[2]{Sources(&pool_),Sources(&pool_)};
     static constexpr std::size_t capacity=8u<<20;
-    Page page_;
+    Page page_[2];
     unsigned current_{};
     // Indices grow from the front so adjacent draws can merge. Vertices
     // grow from the back and are addressed by their absolute page index.
@@ -80,7 +102,7 @@ private:
         current_^=1;
         cache_[current_].clear();
         sources_[current_].clear();
-        page_=std::move(page);mapped_=mapped;
+        page_[current_]=std::move(page);mapped_=mapped;
         published_head_=head_=0;
         published_tail_=tail_=capacity/atom_*atom_;
         ++pages;
@@ -91,14 +113,15 @@ private:
                !std::memcmp(points.data(),source.points.data(),points.size_bytes());
     }
 
-    Source *find_source(std::uint64_t hash,std::span<const Vertex> points) {
-        const auto [first,last]=sources_[current_].equal_range(hash);
-        for(auto it=first;it!=last;++it)
-            if(equal_source(it->second,points))return &it->second;
-        return nullptr;
+    const Slice *cached(unsigned generation,const Source &s,std::uint64_t mask) const {
+        if(s.first_mask==mask)return &s.first;
+        if(!s.more)return nullptr;
+        const auto &cache=cache_[generation];
+        const auto it=cache.find(Variant{&s,mask});
+        return it==cache.end() ? nullptr : &it->second;
     }
 
-    Range pack(At1VkDevice device,std::span<const Vertex> points,std::uint64_t faces,bool flat,
+    Slice pack(At1VkDevice device,std::span<const Vertex> points,std::uint64_t faces,bool flat,
                std::uint64_t hash,Source *&source) {
         const auto corners=3*std::popcount(faces);
         const auto needed=faces | (faces>>1) | (faces>>2);
@@ -107,7 +130,7 @@ private:
         auto missing=needed & ~(source ? source->resident : 0);
         auto added=flat ? corners : std::popcount(missing);
         auto physical=added*sizeof(Vertex)+corners*sizeof(std::uint32_t);
-        if(!page_ || head_+physical>tail_) {
+        if(!page_[current_] || head_+physical>tail_) {
             roll(device);
             // Absolute indices refer to the current buffer only. A retained
             // draw on the old page cannot supply vertices for this one.
@@ -115,23 +138,49 @@ private:
         }
         if(!source)source=&sources_[current_].emplace(hash,Source{
             {points.begin(),points.end(),&pool_},std::pmr::vector<std::uint32_t>(&pool_),0})->second;
-        if(!flat && source->indices.empty())source->indices.resize(points.size());
-        const Range range{page_,std::uint32_t(head_/sizeof(std::uint32_t)),bytes};
+        // At most 62 triangles from one 64-point source.
+        const Slice range{std::uint32_t(head_/sizeof(std::uint32_t)),std::uint32_t(bytes)};
         tail_-=added*sizeof(Vertex);
         auto next=std::uint32_t(tail_/sizeof(Vertex));
         // Indexed drawing generalizes substring containment: publish the
         // new source positions once, retain all existing vertex addresses.
         // The indices still spell each triangle in its authored order.
-        if(!flat) {
-            while(missing) {
-                const unsigned i=std::countr_zero(missing);
-                missing&=missing-1;
-                std::memcpy(mapped_+next*sizeof(Vertex),&points[i],sizeof(Vertex));
-                source->indices[i]=next++;
+        if(!flat && missing) {
+            if(!source->resident) {
+                source->base=next;
+                while(missing) {
+                    const unsigned i=std::countr_zero(missing);
+                    const unsigned n=std::countr_one(missing>>i);
+                    std::memcpy(mapped_+next*sizeof(Vertex),points.data()+i,n*sizeof(Vertex));
+                    next+=n;
+                    // Clear the lowest run, including the 64-bit all-ones case.
+                    missing&=missing+(std::uint64_t{1}<<i);
+                }
+            } else {
+                if(source->indices.empty()) {
+                    source->indices.resize(points.size());
+                    auto prior=source->base;
+                    for(auto bits=source->resident;bits;bits&=bits-1)
+                        source->indices[std::countr_zero(bits)]=prior++;
+                }
+                while(missing) {
+                    const unsigned i=std::countr_zero(missing);
+                    missing&=missing-1;
+                    std::memcpy(mapped_+next*sizeof(Vertex),&points[i],sizeof(Vertex));
+                    source->indices[i]=next++;
+                }
             }
             source->resident|=needed;
         }
-        ps2::mesh::for_each_strip_triangle(faces,[&](unsigned first,unsigned middle,unsigned last) {
+        if(!flat && source->indices.empty()) {
+            ps2::mesh::for_each_strip_triangle(faces,[&](unsigned,unsigned,unsigned last) {
+                // All three neighboring source positions are present.
+                const auto end=source->rank_index(last);
+                const std::uint32_t indices[]{end-2,end-1,end};
+                std::memcpy(mapped_+head_,indices,sizeof indices);
+                head_+=sizeof indices;
+            });
+        } else ps2::mesh::for_each_strip_triangle(faces,[&](unsigned first,unsigned middle,unsigned last) {
             std::uint32_t indices[3];
             if(flat) {
                 const auto &color=points[last];
@@ -161,8 +210,8 @@ public:
 
     void flush() {
         if(head_==published_head_)return;
-        if(!at1VkBufferFlush(page_.get(),published_head_,head_-published_head_) ||
-           (tail_!=published_tail_ && !at1VkBufferFlush(page_.get(),tail_,published_tail_-tail_)))
+        if(!at1VkBufferFlush(page_[current_].get(),published_head_,head_-published_head_) ||
+           (tail_!=published_tail_ && !at1VkBufferFlush(page_[current_].get(),tail_,published_tail_-tail_)))
             throw std::runtime_error("Cannot publish model page");
         // A subsequent write or flush must not touch an in-flight atom.
         published_head_=head_=(head_+atom_-1)/atom_*atom_;
@@ -173,21 +222,32 @@ public:
             throw std::invalid_argument("Invalid model strip");
         // The first two points can never end a triangle. Use a vacant bit for flat shading.
         const auto hash=XXH3_64bits(points.data(),points.size_bytes());
-        const auto key=hash ^ std::rotl(faces | std::uint64_t(flat),17);
+        const auto mask=faces|std::uint64_t(flat);
+        Source *source=nullptr;
         for(unsigned i:{current_,1-current_}) {
-            const auto it=cache_[i].find(key);
-            if(it==cache_[i].end())continue;
-            const auto &s=it->second;
-            if(flat==s.flat && faces==s.faces && equal_source(*s.source,points)) {
-                ++hits;reused+=s.range.bytes;
-                return s.range;
+            const auto [first,last]=sources_[i].equal_range(hash);
+            for(auto it=first;it!=last;++it) {
+                auto &s=it->second;
+                const auto *r=cached(i,s,mask);
+                // Old pages may reuse a complete draw but never just its vertices.
+                if((!r && i!=current_) || !equal_source(s,points))continue;
+                if(r) {
+                    ++hits;reused+=r->bytes;
+                    return {page_[i],r->first,r->bytes};
+                }
+                source=&s;
+                break;
             }
         }
         ++misses;
-        auto *source=find_source(hash,points);
         auto range=pack(device,points,faces,flat,hash,source);
-        cache_[current_].insert_or_assign(key,Strip{source,faces,flat,range});
-        return range;
+        if(!source->first_mask) {
+            source->first_mask=mask;source->first=range;
+        } else {
+            cache_[current_].emplace(Variant{source,mask},range);
+            source->more=true;
+        }
+        return {page_[current_],range.first,range.bytes};
     }
 };
 
