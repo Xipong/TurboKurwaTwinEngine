@@ -169,12 +169,54 @@ struct TransformMotion {
     struct Coefficients {
         RotationArc arc;
         Vector from_scale{},to_scale{};
+        // A held basis needs only a yes/no certificate, not the normalized
+        // rotation and scale. Compare the three off-diagonal entries of its
+        // column Gram to the product of their squared norms. The ratios are
+        // squared cosines; using binary64 keeps every binary32 product in
+        // range. Resolve the guard band around the rounded 0.001 cutoff exactly.
+        static bool translation_basis(const Basis &a) noexcept {
+            double length2[3];
+            for(unsigned i=0;i<3;++i) {
+                length2[i]=scene_camera::detail::dot(a[i],a[i]);
+                if(a[i][3]!=0 || !(length2[i]>0) || !std::isfinite(length2[i]))return false;
+            }
+            constexpr double lo=.001-0x1p-20, hi=.001+0x1p-20;
+
+            for(unsigned i=1;i<3;++i)for(unsigned j=0;j<i;++j) {
+                const double cross=scene_camera::detail::dot(a[i],a[j]);
+                const double square=cross*cross, norm=length2[i]*length2[j];
+                if(square>hi*hi*norm)return false;
+                if(square>=lo*lo*norm) {
+                    // Reproduce the original rounded columns for this pair
+                    // only. A reflection negates column zero; if that changes
+                    // the decision (e.g. directed rounding), resolve it with
+                    // the original handedness calculation.
+                    Vector x{},y{};
+                    const double lx=std::sqrt(length2[i]),ly=std::sqrt(length2[j]);
+                    for(unsigned k=0;k<3;++k) {x[k]=float(a[i][k]/lx);y[k]=float(a[j][k]/ly);}
+                    const bool fits=std::abs(scene_camera::detail::dot(x,y))<=.001;
+                    if(j==0) {
+                        for(auto &v:y)v=-v;
+                        if(fits!=(std::abs(scene_camera::detail::dot(x,y))<=.001))
+                            return scene_camera::detail::scaled_basis(a).has_value();
+                    }
+                    if(!fits)return false;
+                }
+            }
+            // Normalizing an f32 column in double and rounding its entries
+            // to f32 perturbs each unit vector by < 2^-22 in 2-norm, so
+            // its pairwise dots move by less than the 2^-20 guard band.
+            // In the certified band det(Gram) is within 1e-5 of 1, so either
+            // handedness passes after the existing reflection correction.
+            return true;
+        }
         Kind prepare(const Matrix &a,const Matrix &b) noexcept {
             if(!scene_camera::detail::finite(a[3]) || !scene_camera::detail::finite(b[3]) ||
                a[3][3]!=1.f || b[3][3]!=1.f)return Kind::cut;
+            if(a[0]==b[0] && a[1]==b[1] && a[2]==b[2])
+                return translation_basis({a[0],a[1],a[2]}) ? Kind::translation : Kind::cut;
             const auto from=scene_camera::detail::scaled_basis({a[0],a[1],a[2]});
             if(!from)return Kind::cut;
-            if(a[0]==b[0] && a[1]==b[1] && a[2]==b[2])return Kind::translation;
             const auto to=scene_camera::detail::scaled_basis({b[0],b[1],b[2]});
             if(!to || std::signbit(from->scale[0])!=std::signbit(to->scale[0]))return Kind::cut;
             from_scale=from->scale;
