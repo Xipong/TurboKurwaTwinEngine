@@ -43,6 +43,65 @@ void vertices(At1VkDevice device) {
     check(pages.uploads==5 && pages.allocations==3,"unexpected vertex page growth");
 }
 
+
+void capacity_matching(At1VkDevice device) {
+    // Build the cache in descending size order. The small request must not
+    // monopolize the only page capable of satisfying the later large one.
+    std::array<NativeUploadBuffer,2> cache;
+    constexpr auto usage=At1VkBufferUsage_Vertex|At1VkBufferUsage_TransferSrc;
+    const auto write=[&](At1VkEncoder enc,std::span<const Word> data) {
+        auto page=NativeRecordingUpload::reserve(device,enc,usage,cache,data.size_bytes(),"capacity matching");
+        std::memcpy(page.mapped,data.data(),data.size_bytes());
+        check(page.seal(enc,data.size_bytes()),"seal capacity match");
+        return page;
+    };
+    const std::array<Word,4> old_small{1,1,1,1}, small{7,11,13,17};
+    std::array<Word,64> old_large{},large{};
+    for(unsigned i=0;i<large.size();++i)large[i]=100+i;
+    auto warm=begin(device);
+    auto big_page=write(warm.get(),old_large);
+    auto small_page=write(warm.get(),old_small);
+    check(big_page.allocated && small_page.allocated && big_page.slot==0 && small_page.slot==1,
+          "capacity fixture uses two distinct pages");
+    const auto big=big_page.buffer.get(), little=small_page.buffer.get();
+    big_page={};small_page={};warm.reset();
+
+    auto reader=begin(device);
+    auto a=write(reader.get(),small);
+    auto b=write(reader.get(),large);
+    check(!a.allocated && !b.allocated && a.buffer.get()==little && b.buffer.get()==big,
+          "smallest-fit matching allocated an extra page");
+
+    // The verified allocation count is tied to actual GPU reads, not just
+    // to the host's decision. Warm contents differ from both new uploads.
+    At1VkBufferDescriptor desc{};
+    desc.size=sizeof(small)+sizeof(large);
+    desc.memory=At1VkMemory_Readback;desc.usage=At1VkBufferUsage_TransferDst;
+    auto dst=own(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
+    at1VkEncoderCopyBufferToBuffer(reader.get(),a.buffer.get(),0,dst.get(),0,sizeof(small));
+    at1VkEncoderCopyBufferToBuffer(reader.get(),b.buffer.get(),0,dst.get(),sizeof(small),sizeof(large));
+    auto command=own(at1VkEncoderFinish(reader.get()),at1VkCommandBufferRelease);
+    const auto recorded=command.get();
+    const auto fence=at1VkSubmit(device,1,&recorded);
+    check(fence && at1VkDevicePoll(device,true,&fence),"capacity match submission");
+    check(at1VkBufferInvalidate(dst.get(),0,desc.size),"capacity match readback visibility");
+    const auto *pixels=static_cast<const std::byte *>(at1VkBufferHostPointer(dst.get()));
+    check(pixels && !std::memcmp(pixels,small.data(),sizeof(small)) &&
+          !std::memcmp(pixels+sizeof(small),large.data(),sizeof(large)),"capacity match GPU bytes");
+
+    // The best-sized page may be unavailable to a later recording even
+    // after its CPU owner leaves. Try the next page, not a third allocation.
+    a={};b={};command.reset();reader.reset();
+    auto pending=begin(device);
+    auto held=write(pending.get(),small);
+    check(held.buffer.get()==little && !held.allocated,"small page was not reused after completion");
+    held={};
+    auto next=begin(device);
+    auto fallback=write(next.get(),small);
+    check(fallback.buffer.get()==big && !fallback.allocated,"pending exact-size page was not skipped");
+    std::puts("PASS capacity matching: two pages for two warm and two live uploads");
+}
+
 void exercise(At1VkDevice device) {
     constexpr At1VkBufferUsage usage=At1VkBufferUsage_Vertex|At1VkBufferUsage_TransferSrc;
     std::array<NativeUploadBuffer,1> cache;
@@ -164,6 +223,7 @@ int main(int argc,char **argv) try {
     };
     auto device=own(at1VkCreateDevice(instance.get(),&desc),at1VkDeviceRelease);
     vertices(device.get());
+    capacity_matching(device.get());
     exercise(device.get());
     device.reset();
     check(!errors,"Vulkan errors");
