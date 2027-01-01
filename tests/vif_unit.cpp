@@ -41,8 +41,61 @@ static int test_commands() {
     return 0;
 }
 
+// Exercise declared payload length, pending NUM, IRQ/resume, TOPS and VU
+// memory as one stream. In 512 full packets each source half visits every
+// RGB5A1 value once. Different neighboring inputs make swaps observable.
+static int test_packed_colors() {
+    for (unsigned unit : {0u, 1u}) {
+        const unsigned wrap = unit ? 1024 : 256;
+        Unit u;
+        std::vector<std::uint32_t> mem(4 * wrap, 0x9aca34f1u), want = mem;
+        auto run = [&](auto p, auto n) {
+            return decode(u, unit, p, n, [](auto) {}, [&](Command c, auto d, auto, auto) {
+                if (!control(u, c.opcode(), c.immediate(), d))
+                    unpack(c.word, d, u, reinterpret_cast<std::uint8_t *>(mem.data()), wrap, u.tops);
+                if (c.word >> 31) interrupt(u, c.opcode());
+            });
+        };
+        auto feed_words = [&](auto p, unsigned n) {
+            feed(u, p, n, [&](auto w, auto size, auto) { return run(w, size); });
+        };
+        unsigned seed = 0;
+        for (unsigned batch = 0; batch < 516; ++batch) {
+            const unsigned count = batch < 512 ? 256 : 1 + 2 * (batch - 512);
+            const unsigned at = wrap - 1 - (batch & 1), tops = (batch & 2) ? 3 : 0;
+            const bool masked = batch == 515; // keep Y and W; also skip one qword every two colors
+            const unsigned cmd = 0xef000000u | (masked ? 1u << 28 : 0u) | ((count & 255) << 16) |
+                                 ((batch & 1) << 14) | (tops ? 1u << 15 : 0u) | at;
+            std::vector<std::uint32_t> stream{masked ? 0x01000203u : 0x01000000u,
+                0x03000003u, 0x02000000u, 0x20000000u, 0xccccccccu,
+                0x30000000u, 12, 34, 56, 78, cmd};
+            const auto payload = static_cast<unsigned>(stream.size());
+            for (unsigned i = 0; i < count; i += 2, ++seed)
+                stream.push_back((seed & 65535) | (((seed * 40503u + 7) & 65535) << 16));
+            for (unsigned i = 0; i < count; ++i) {
+                const auto q = (at + tops + i + (masked ? i/2 : 0)) % wrap;
+                const auto c = (stream[payload + i/2] >> ((i % 2)*16)) & 65535u;
+                for (unsigned lane = 0; lane < 4; ++lane)
+                    if (!masked || !(lane & 1)) want[4*q+lane] =
+                        lane == 3 ? (c / 32768) * 128 : ((c >> (5*lane)) % 32) * 8;
+            }
+            stream.push_back(0x07000000u | (batch + 1));
+            const auto cut = payload + count / 4;
+            feed_words(stream.data(), cut);
+            if (u.code != cmd || u.stalled || u.num != (count == 256 && !unit ? 0u : count)) return 20;
+            feed_words(stream.data()+cut, static_cast<unsigned>(stream.size()-cut));
+            if (!u.stalled || !(u.stat & kStatInt) || u.pending.size() != 1 || u.num || mem != want ||
+                u.row[0] != 12 || u.row[1] != 34 || u.row[2] != 56 || u.row[3] != 78) return 21;
+            write_register(u, unit, 0x10, 8, [&] { process_pending(u, run); });
+            if (u.stalled || !u.pending.empty() || u.mark != batch+1) return 22;
+        }
+    }
+    return 0;
+}
+
 int main() {
     if (const auto result = test_commands()) return result;
+    if (const auto result = test_packed_colors()) return result;
     Unit u;
     std::size_t decoded = 0;
     auto run = [&](const std::uint32_t *p, std::size_t count) {

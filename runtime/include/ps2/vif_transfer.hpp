@@ -244,6 +244,32 @@ inline void unpack_strided_qwords(std::uint8_t *mem, std::uint32_t wrap, std::ui
     unpack_linear_qwords(mem, wrap, addr, bytes, num);
 }
 
+// Two RGB5A1 inputs occupy independent 16-bit digits of one VIF word.
+// The lane masks remove all bits shifted across their boundary. Transpose
+// the four pairs of channel values into two VU quadwords in memory order.
+inline void unpack_v45_run(std::uint8_t *dst, const std::uint32_t *data,
+                           std::uint32_t first, std::uint32_t count) {
+    auto single = [&](std::uint32_t c) {
+        const std::uint32_t q[] = {(c << 3) & 248u, (c >> 2) & 248u,
+                                   (c >> 7) & 248u, (c >> 8) & 128u};
+        std::memcpy(dst, q, sizeof q);
+    };
+    if (count && (first & 1u)) {
+        single(data[first / 2] >> 16);
+        ++first; --count; dst += 16;
+    }
+    data += first / 2;
+    for (; count >= 2; count -= 2, dst += 32, ++data) {
+        const auto c = *data;
+        const auto r = (c << 3) & 0x00f800f8u, g = (c >> 2) & 0x00f800f8u;
+        const auto b = (c >> 7) & 0x00f800f8u, a = (c >> 8) & 0x00800080u;
+        const std::uint32_t q[] = {r & 255u, g & 255u, b & 255u, a & 255u,
+                                   r >> 16, g >> 16, b >> 16, a >> 16};
+        std::memcpy(dst, q, sizeof q);
+    }
+    if (count) single(*data);
+}
+
 inline void unpack(std::uint32_t cmd, const std::uint32_t *data, UnpackState &u,
                    std::uint8_t *mem, std::uint32_t wrap, std::uint32_t tops = 0) {
     const std::uint32_t vn = (cmd >> 26) & 3u, vl = (cmd >> 24) & 3u;
@@ -254,6 +280,17 @@ inline void unpack(std::uint32_t cmd, const std::uint32_t *data, UnpackState &u,
     std::uint32_t addr = cmd & 0x3FFu;
     if ((cmd >> 15) & 1u) addr += tops;
     const auto [cl, wl] = u.cycle;
+    // A non-filling, unmasked mode-zero V4-5 span has no row dependency.
+    // Peel the wrap before pairing source elements; neither an odd wrap nor
+    // the padding halfword of an odd NUM may become a destination vector.
+    if (vn == 3 && vl == 3 && !masked && u.mode == 0 &&
+        cl >= wl && (cl == wl || num <= wl)) {
+        const auto start = addr % wrap, head = std::min(num, wrap - start);
+        unpack_v45_run(mem + start * 16, data, 0, head);
+        if (head != num) unpack_v45_run(mem, data, head, num - head);
+        u.num = 0;
+        return;
+    }
     const std::uint32_t components = vn + 1;
     const std::uint32_t bits = element_bits(vl);
     std::size_t bit_pos = 0;
