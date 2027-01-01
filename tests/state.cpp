@@ -49,7 +49,44 @@ static int memory_roundtrip() {
     return 0;
 }
 
+// A contiguous literal run crosses both mixed mask bytes and full mask bytes.
+// Compare the production Writer against the original page-by-page wire format.
+static int contiguous_literals() {
+    constexpr unsigned page = 4096, pages = 41;
+    std::vector<std::uint8_t> seed(25 * page + 13, 0x37), data(pages * page);
+    const MemorySeed init{3 * page, seed};
+    std::copy(seed.begin(), seed.end(), data.begin() + init.at);
+    std::vector<std::uint8_t> mask{0xc0, 0xff, 0xff, 0x1f, 0, 1};
+    for (unsigned i = 0; i < pages; ++i)
+        if (mask[i / 8] & (1u << (i % 8))) data[(i + 1) * page - 1] ^= 0xa5;
+    Writer reference;
+    auto extent = static_cast<std::uint32_t>(data.size()), offset = init.at;
+    auto length = static_cast<std::uint32_t>(seed.size()), crc = ps2::crc32(mask);
+    reference.fields(extent, offset, length, crc);
+    reference.bytes(mask.data(), mask.size());
+    for (unsigned i = 0; i < pages; ++i)
+        if (mask[i / 8] & (1u << (i % 8))) reference.bytes(data.data() + i * page, page);
+
+    struct CountingWriter : Writer {
+        unsigned literals{};
+        void bytes(void *p, std::size_t n) override {
+            if (n >= page) ++literals;
+            Writer::bytes(p, n);
+        }
+    } saved;
+    saved.use_memory_pages();
+    saved.memory(data, init);
+    if (saved.out != reference.out || saved.literals != 2) return 13;
+    std::vector<std::uint8_t> live(data.size(), 0xeb);
+    Reader reader(saved.out.data(), saved.out.size());
+    reader.use_memory_pages();
+    reader.memory(live, init);
+    reader.require_end();
+    return live == data ? 0 : 14;
+}
+
 int main() {
+    if (int result = contiguous_literals()) return result;
     if (int result = memory_roundtrip()) return result;
     std::map<int, std::string> records{{3, "left"}, {5, "right"}};
     Writer writer;
