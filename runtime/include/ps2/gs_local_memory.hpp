@@ -333,6 +333,46 @@ private:
               x(position & 0x7ffu), y((position >> 16) & 0x7ffu) {}
     };
 
+    // A full page maps its pixels bijectively to the byte/halfword/word
+    // (or nibble) lanes of 8 KiB. For equal layouts the destination swizzle
+    // cancels the source unswizzle, so the transfer is a physical translation.
+    bool copy_page_run(const auto &regs) {
+        if ((regs.trxpos >> 59) & 3u) return false;
+        const Endpoint src(std::uint32_t(regs.bitbltbuf), std::uint32_t(regs.trxpos));
+        const Endpoint dst(std::uint32_t(regs.bitbltbuf >> 32), std::uint32_t(regs.trxpos >> 32));
+        if (src.psm != dst.psm) return false;
+        const auto width = std::uint32_t(regs.trxreg) & 0xfffu;
+        const auto height = std::uint32_t(regs.trxreg >> 32) & 0xfffu;
+        if (!width || !height) return false;
+        unsigned pw = 64, ph = 32;
+        switch (src.psm) {
+        case PSMCT32: case PSMZ32: break;
+        case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: ph = 64; break;
+        case PSMT8: pw = 128; ph = 64; break;
+        case PSMT4: pw = ph = 128; break;
+        default: return false; // masked formats must preserve other destination lanes
+        }
+        if (((src.x | dst.x | width) & (pw - 1)) || ((src.y | dst.y | height) & (ph - 1)) ||
+            std::max(src.x, dst.x) + width > 2048 || std::max(src.y, dst.y) + height > 2048)
+            return false;
+        const unsigned columns = width / pw, rows = height / ph;
+        const auto pitch = [pw](unsigned bw) { return std::max(1u, bw * 64 / pw); };
+        if (rows > 1 && (pitch(src.bw) != columns || pitch(dst.bw) != columns)) return false;
+        const auto start = [pw, ph](const Endpoint &e) {
+            return wrap(page_address(e.bp, e.bw, e.x, e.y, pw, ph));
+        };
+        const auto from = start(src), to = start(dst), bytes = columns * rows * kPageBytes;
+        if (bytes > kMemorySize - std::max(from, to)) return false;
+
+        // memmove preserves the scalar path's snapshot-before-write semantics
+        // even at a block-aligned overlap. Stamp every touched physical page,
+        // including both ends of a run beginning at a non-page-aligned TBP.
+        std::memmove(memory_ + to, memory_ + from, bytes);
+        std::fill(page_writes_.begin() + to / kPageBytes,
+                  page_writes_.begin() + (to + bytes + kPageBytes - 1) / kPageBytes, write_interval_);
+        return true;
+    }
+
     void local_copy(const auto &regs) {
         const Endpoint src(std::uint32_t(regs.bitbltbuf), std::uint32_t(regs.trxpos));
         const Endpoint dst(std::uint32_t(regs.bitbltbuf >> 32), std::uint32_t(regs.trxpos >> 32));
@@ -361,7 +401,7 @@ public:
         if (direction < 2) cursor.active = true;
         else if (direction == 2) {
             download();
-            local_copy(regs);
+            if (!copy_page_run(regs)) local_copy(regs);
             upload();
         }
     }
