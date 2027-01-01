@@ -95,16 +95,68 @@ TOKEN = re.compile(rb'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\w+|[^\s\w]', re.S)
 
 
 def tokens(data):
-    return tuple(t for t in TOKEN.findall(data) if not t.startswith((b"//", b"/*")))
+    words, lines = [], []
+    line = 1
+    previous = 0
+    for item in TOKEN.finditer(data):
+        if item[0].startswith((b"//", b"/*")):
+            continue
+        line += data.count(b"\n", previous, item.start())
+        previous = item.start()
+        words.append(item[0])
+        lines.append(line)
+    return tuple(words), lines
+
+
+def bodies(words):
+    # Compare complete executable blocks, not declarations, tiny wrappers or
+    # arbitrary overlapping fragments. The enclosing function name may change.
+    stack = []
+    for i, word in enumerate(words):
+        if word == b"{":
+            stack.append(i)
+        elif word == b"}" and stack:
+            start = stack.pop()
+            if start and words[start - 1] in (b")", b"const", b"noexcept", b"override") and i - start > 64:
+                body = words[start + 1:i]
+                if body.count(b";") >= 4:
+                    yield start, body
+
+
+def engine_operation(words, lines):
+    # Inspect production code, not standalone driver probes. Track typed DDS
+    # readers within their block so an unrelated file.read_base is legal.
+    readers = {}
+    depth = 0
+    for i, word in enumerate(words):
+        if word == b"{":
+            depth += 1
+        elif word == b"}":
+            depth = max(0, depth - 1)
+            if readers:
+                readers = {key: level for key, level in readers.items() if level <= depth}
+        elif word == b"dds" and words[i+1:i+4] == (b":", b":", b"File"):
+            j = i + 4
+            while j < len(words) and words[j] in (b"&", b"const"):
+                j += 1
+            if j < len(words):
+                readers[words[j]] = depth + (words[j-1] == b"&")
+        elif word in (b"read_base", b"visit_base") and i >= 2 and words[i-1] == b"." and words[i-2] in readers:
+            return f"{lines[i]}: DDS payload reads belong in Core render/gpu/replacement_intake.hpp"
+        elif word.startswith((b"vkCmd", b"vkQueue", b"vkCreate", b"vkDestroy")) and words[i+1:i+2] == (b"(",):
+            return f"{lines[i]}: {word.decode()} belongs in Core engine/vulkan; use the NativeScene API"
 
 
 class Implementations:
     def __init__(self, core, sources):
         self.whole = {}
+        self.bodies = {}
         self.windows = defaultdict(list)
         self.sizes = {}
         for name in sources:
-            data = tokens((core / name).read_bytes())
+            data, lines = tokens((core / name).read_bytes())
+            for start, body in bodies(data):
+                self.bodies.setdefault(body, f"{name}:{lines[start]}")
             if len(data) >= 16:
                 self.whole[data] = name
             blocks = {data[i:i+10] for i in range(0, len(data)-9, 10)}
@@ -113,8 +165,7 @@ class Implementations:
                 for block in blocks:
                     self.windows[block].append(name)
 
-    def match(self, data):
-        sequence = tokens(data)
+    def match(self, sequence):
         if sequence in self.whole:
             return self.whole[sequence]
         # Count each distinct block once. Repeating boilerplate cannot turn an
@@ -218,8 +269,21 @@ def audit(root, link, adapter, files):
                 shadow = shadow or includes.get(public[1])
             if shadow:
                 problems.append(f"{name}: shadows Core {shadow}")
-            elif duplicate := originals.match(path.read_bytes()):
+                continue
+            if name.startswith(prefix) and rel.casefold().startswith(("recomp/", "engine/vulkan/")):
+                problems.append(f"{name}: engine-owned directory; move implementation to Core {rel}")
+                continue
+            words, lines = tokens(path.read_bytes())
+            if duplicate := originals.match(words):
                 problems.append(f"{name}: copies Core {duplicate}")
+            elif not cmake:
+                for start, body in bodies(words):
+                    if location := originals.bodies.get(body):
+                        problems.append(f"{name}:{lines[start]}: copies Core body {location}; call the shared implementation")
+                        break
+                if not {"tests", "tools"}.intersection(path.relative_to(root).parts):
+                    if violation := engine_operation(words, lines):
+                        problems.append(f"{name}:{violation}")
         if cmake or ext in SCRIPTS | {".patch", ".diff"}:
             text = path.read_text(encoding="utf-8", errors="replace")
             if target := patch_target(text, link, owned):
