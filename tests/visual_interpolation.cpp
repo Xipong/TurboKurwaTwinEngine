@@ -74,8 +74,33 @@ static void attribute_rounding() {
     }
 }
 
+static void tint_thresholds() {
+    // The representable neighbor below 0.5 must stay below the half-step.
+    check(mix_tint(0,1,std::nextafter(.5f,0.f))==0);
+    // Fading to zero uses (1-t)*a. Evaluating a+t*(0-a) gives .5, not 0.
+    check(mix_tint(3,0,0x1.aaaaacp-1f)==0);
+    for(unsigned a=0;a<256;++a)for(unsigned b=0;b<256;++b) {
+        if(a==b)continue;
+        // Visit both neighbors of one byte-dependent decision boundary for
+        // every ordered pair. Other lanes check reversal and fades to zero.
+        const int lo=int(std::min(a,b)),hi=int(std::max(a,b));
+        const double half=lo+int((a+17*b)%unsigned(hi-lo))+.5;
+        const float tie=float((half-a)/(double(b)-a));
+        const std::uint32_t x=a|(b<<8)|(a<<16), y=b|(a<<8)|(b<<24);
+        for(float t:{.5f,std::nextafter(tie,0.f),tie,std::nextafter(tie,1.f)}) {
+            std::uint32_t expected=0;
+            for(unsigned shift=0;shift<32;shift+=8) {
+                const auto v=mix_component(float((x>>shift)&255),float((y>>shift)&255),t);
+                expected|=std::uint32_t(std::lround(v))<<shift;
+            }
+            check(mix_tint(x,y,t)==expected);
+        }
+    }
+}
+
 int main() {
     attribute_rounding();
+    tint_thresholds();
     rewind_held_key();
     check(phase({1,10},{1,20},15)==.5f);
     check(phase({1,0},{1,40'000'000},39'999'999)<1.f);
