@@ -76,6 +76,30 @@ void idct_dc_axis_plain(const int *in, std::int16_t *out, bool horizontal) {
     }
 }
 
+// The top-left 2x2 of the coefficient plane and the final mismatch
+// corner activate at most three horizontal rows. Keep their intermediates
+// in coefficient order. DC along the vertical axis is identical for every
+// output row, so the first vertical product can also be reused exactly.
+// Do not fold the two factors together or use cosine sign symmetries:
+// the decoder's binary64 rounding and its stored table are authoritative.
+void idct_low_pair_plain(const int *in, std::int16_t *out) {
+    const Cosines &t = tables();
+    const double dc = t.cosines[0][0];
+    double base[8], row1[8], row7[8];
+    for (int x = 0; x < 8; ++x) {
+        const double c1 = t.cosines_t[1][x];
+        const double row0 = dc * in[0] + c1 * in[1];
+        base[x] = dc * row0;
+        row1[x] = dc * in[8] + c1 * in[9];
+        row7[x] = t.cosines_t[7][x] * in[63];
+    }
+    for (int y = 0; y < 8; ++y) {
+        const double c1 = t.cosines_t[1][y], c7 = t.cosines_t[7][y];
+        for (int x = 0; x < 8; ++x)
+            out[y * 8 + x] = pixel((base[x] + c1 * row1[x]) + c7 * row7[x]);
+    }
+}
+
 bool idct_intra_dc(int dc, std::int16_t *out) {
     // DC contributes dc/8 everywhere. For even DC, MPEG-2 mismatch control may
     // add the (7,7) coefficient, whose contribution is strictly below 1/4 pixel.
@@ -219,6 +243,43 @@ static void idct_axis_avx2(const int *in, std::int16_t *out, bool horizontal) {
     }
 }
 
+__attribute__((target("avx2")))
+static void idct_low_pair_avx2(const int *in, std::int16_t *out) {
+    const Cosines &t = tables();
+    const double dc = t.cosines[0][0];
+    const __m256d a = _mm256_set1_pd(dc * in[0]), b = _mm256_set1_pd(in[1]);
+    const __m256d c = _mm256_set1_pd(dc * in[8]), d = _mm256_set1_pd(in[9]);
+    const __m256d e = _mm256_set1_pd(in[63]), k = _mm256_set1_pd(dc);
+    __m256d base[2], row1[2], row7[2];
+    for (int h = 0; h < 2; ++h) {
+        const __m256d cx = _mm256_load_pd(t.cosines_t[1] + h * 4);
+        base[h] = _mm256_mul_pd(k, _mm256_add_pd(a, _mm256_mul_pd(cx, b)));
+        row1[h] = _mm256_add_pd(c, _mm256_mul_pd(cx, d));
+        row7[h] = _mm256_mul_pd(_mm256_load_pd(t.cosines_t[7] + h * 4), e);
+    }
+    for (int y = 0; y < 8; ++y) {
+        const __m256d c1 = _mm256_set1_pd(t.cosines_t[1][y]), c7 = _mm256_set1_pd(t.cosines_t[7][y]);
+        __m128i pixels[2];
+        for (int h = 0; h < 2; ++h) {
+            __m256d z = _mm256_add_pd(base[h], _mm256_mul_pd(c1, row1[h]));
+            z = _mm256_add_pd(z, _mm256_mul_pd(c7, row7[h]));
+            z = _mm256_floor_pd(_mm256_add_pd(z, _mm256_set1_pd(0.5)));
+            pixels[h] = _mm256_cvttpd_epi32(z);
+        }
+        // The decoder domain is far inside int32. Saturating to int16 before
+        // clamping to the smaller pixel interval is exactly the same clamp.
+        const __m128i packed = _mm_packs_epi32(pixels[0], pixels[1]);
+        const __m128i bounded = _mm_min_epi16(_mm_max_epi16(packed, _mm_set1_epi16(-256)), _mm_set1_epi16(255));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(out + 8 * y), bounded);
+    }
+}
+
+void idct_low_pair(const int *in, std::int16_t *out) {
+    using Transform = void (*)(const int *, std::int16_t *);
+    static const Transform transform = has_avx2() ? idct_low_pair_avx2 : idct_low_pair_plain;
+    transform(in, out);
+}
+
 void idct_dc_axis(const int *in, std::int16_t *out, bool horizontal) {
     using Transform = void (*)(const int *, std::int16_t *, bool);
     static const Transform transform = has_avx2() ? idct_axis_avx2 : idct_dc_axis_plain;
@@ -236,6 +297,7 @@ void idct(const int *in, std::int16_t *out) {
 
 #else
 
+void idct_low_pair(const int *in, std::int16_t *out) { idct_low_pair_plain(in, out); }
 void idct(const int *in, std::int16_t *out) { idct_plain(in, out); }
 void idct_dc_axis(const int *in, std::int16_t *out, bool horizontal) { idct_dc_axis_plain(in, out, horizontal); }
 
