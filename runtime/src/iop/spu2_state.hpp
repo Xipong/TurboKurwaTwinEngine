@@ -66,6 +66,31 @@ struct ReverbAddressing {
     std::uint32_t start{}, size{};
     std::array<std::uint32_t, 22> address{};
     std::array<std::uint32_t, 4> delayed{};
+
+    // Rebase one batch of the periodic tap bank. Every access from a rebased
+    // p is p+t, or p+t-1 for a reflection predecessor. Both are linear in t
+    // throughout the batch iff 1 <= p <= size-steps (conservative for taps
+    // without predecessors). Otherwise keep the normal circular addressing.
+    bool linear_batch(std::uint32_t phase, ReverbAddressing &out) const {
+        constexpr unsigned steps = kBatch / 2;
+        // Don't speculate on small rooms: each tap disqualifies at most
+        // 'steps' phases, so this bound guarantees at least half the phases fit.
+        if (size < 2 * steps * (address.size() + delayed.size())) return false;
+        out.start = start;
+        out.size = size;
+        const auto limit = size - steps;
+        const auto translate = [&](const auto &from, auto &to) {
+            bool valid = true;
+            for (unsigned i = 0; i < from.size(); ++i) {
+                const auto sum = phase + from[i];
+                const auto p = sum < size ? sum : sum - size;
+                to[i] = p;
+                valid &= p - 1 < limit;
+            }
+            return valid;
+        };
+        return translate(address, out.address) && translate(delayed, out.delayed);
+    }
 };
 
 struct Core {

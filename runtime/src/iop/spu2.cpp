@@ -394,23 +394,19 @@ const ReverbAddressing &reverb_addressing(Core &k) {
     return room;
 }
 
-// The 'out' of 32 samples for the 32 samples of the wet side 'in'. step_base counts the reverb steps from the start of the run.
-void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
-    const auto &[start, size, address, delayed] = reverb_addressing(k);
-    if (size < 64) {
-        for (unsigned n = 0; n < kBatch; ++n) out[n][0] = out[n][1] = 0;
-        return;
-    }
-    const std::uint16_t *vol = &k.regs[kRevVolume >> 1];
-    auto at = static_cast<std::uint32_t>(step_base % size);
+template<bool linear>
+void mix_reverb(const ReverbAddressing &room, std::uint32_t at, const std::uint16_t *vol,
+                const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
+    const auto &[start, size, address, delayed] = room;
     for (unsigned t = 0; t < kBatch / 2; ++t) {
         const auto cell = [&](std::uint32_t offset) -> std::uint16_t & {
             const auto pos = at + offset;
-            return g_ram[start + (pos < size ? pos : pos - size)];
+            if constexpr (linear) return g_ram[start + pos];
+            else return g_ram[start + (pos < size ? pos : pos - size)];
         };
         const std::int32_t in_l = mul15((in[t * 2][0] + in[t * 2 + 1][0]) / 2, vol[kVolInL]), in_r = mul15((in[t * 2][1] + in[t * 2 + 1][1]) / 2, vol[kVolInR]);
         const auto reflect = [&](std::int32_t input, std::uint32_t source, std::uint32_t target) {
-            const std::int32_t before = static_cast<std::int16_t>(cell(target ? target - 1 : size - 1));
+            const std::int32_t before = static_cast<std::int16_t>(cell(linear || target ? target - 1 : size - 1));
             const std::int32_t sum = input + mul15(static_cast<std::int16_t>(cell(source)), vol[kVolWall]) - before;
             cell(target) = static_cast<std::uint16_t>(clamp16(mul15(sum, vol[kVolIir]) + before));
         };
@@ -440,8 +436,25 @@ void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], s
         out[t * 2 + 1][1] = right;
         last[0] = left;
         last[1] = right;
-        if (++at == size) at = 0;
+        ++at;
+        if constexpr (!linear) { if (at == size) at = 0; }
     }
+}
+
+// The 'out' of 32 samples for the 32 samples of the wet side 'in'. step_base counts the reverb steps from the start of the run.
+void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
+    const auto &room = reverb_addressing(k);
+    if (room.size < 64) {
+        for (unsigned n = 0; n < kBatch; ++n) out[n][0] = out[n][1] = 0;
+        return;
+    }
+    const auto phase = static_cast<std::uint32_t>(step_base % room.size);
+    const auto *vol = &k.regs[kRevVolume >> 1];
+    ReverbAddressing translated;
+    if (room.linear_batch(phase, translated))
+        mix_reverb<true>(translated, 0, vol, in, out, last);
+    else
+        mix_reverb<false>(room, phase, vol, in, out, last);
 }
 
 // Each core publishes input, voices 1 and 3, and the dry and wet buses.
