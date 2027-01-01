@@ -36,6 +36,44 @@ struct Intake {
 };
 }
 
+// Even on a large host a reader with shared mutable state can request isolation.
+void isolated_reader() {
+    Gate first, second;
+    const Source sources[]={{1,&first},{1,&second}};
+    ps2::renderer::gpu::replacement::Worker<Source, Intake> worker(MiB,1);
+    if (!worker.enqueue(sources[0])) std::abort();
+    first.entered.get_future().wait();
+    if (!worker.enqueue(sources[1])) std::abort();
+    auto next=second.entered.get_future();
+    if (next.wait_for(std::chrono::milliseconds(200)) != std::future_status::timeout) {
+        std::fputs("Isolated reader entered a second source before the first returned\n",stderr);
+        std::abort();
+    }
+    first.resume.set_value();
+    next.wait();
+    second.resume.set_value();
+}
+
+void default_reader() {
+    using ps2::renderer::gpu::replacement::reader_count;
+    static_assert(reader_count(0)==1 && reader_count(11)==1 && reader_count(12)==2 &&
+                  reader_count(15)==2 && reader_count(16)==3 && reader_count(256)==3);
+    const unsigned expected=reader_count(std::thread::hardware_concurrency());
+    std::array<Gate,4> gates;
+    const Source sources[]={{1,&gates[0]},{1,&gates[1]},{1,&gates[2]},{1,&gates[3]}};
+    ps2::renderer::gpu::replacement::Worker<Source, Intake> worker(MiB);
+    for (const auto &source:sources) if (!worker.enqueue(source)) std::abort();
+    for (unsigned i=0;i<expected;++i) {
+        if (gates[i].entered.get_future().wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+            std::fprintf(stderr,"Default intake started only %u of %u readers\n",i,expected);
+            std::abort();
+        }
+    }
+    if (gates[expected].entered.get_future().wait_for(std::chrono::milliseconds(100)) != std::future_status::timeout)
+        std::abort();
+    for (auto &gate:gates) gate.resume.set_value();
+}
+
 void serial_order() {
     Gate gate;
     constexpr auto limit = 6 * MiB;
@@ -196,6 +234,8 @@ void bounded_fifo_stress() {
 }
 }
 int main() {
+    default_reader();
+    isolated_reader();
     serial_order();
     parallel_frontier();
     failures_and_oversize();
