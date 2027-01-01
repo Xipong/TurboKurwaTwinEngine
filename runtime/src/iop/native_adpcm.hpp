@@ -40,6 +40,24 @@ inline void decode(const Block &block, History &history, std::span<std::int16_t,
         history = {out[block_samples - 1], out[block_samples - 2]};
         return;
     }
+    if (predictor == 1 && shift >= 4) {
+        // With PCM16 history, floor((15*recent + 8)/16) is in [-30720,30719].
+        // Residuals are in [-2048,1792], so the result cannot leave PCM16.
+        // Establish that invariant on the first sample: a restored predictor
+        // is an arbitrary int32 and must not be narrowed before the multiply.
+        const auto first = ((15 * std::int64_t(history.recent) + 8) >> 4) + residual(block[1], 0);
+        std::int32_t recent = static_cast<std::int32_t>(std::clamp<std::int64_t>(first, -32768, 32767));
+        out[cursor++] = static_cast<std::int16_t>(recent);
+        const auto advance = [&](std::uint16_t w, unsigned lane) {
+            recent = ((15 * recent + 8) >> 4) + residual(w, lane);
+            out[cursor++] = static_cast<std::int16_t>(recent);
+        };
+        for (unsigned lane = 1; lane < 4; ++lane) advance(block[1], lane);
+        for (unsigned word = 2; word < block_words; ++word)
+            for (unsigned lane = 0; lane < 4; ++lane) advance(block[word], lane);
+        history = {out[block_samples - 1], out[block_samples - 2]};
+        return;
+    }
     for (unsigned word = 1; word < block_words; ++word) {
         for (unsigned lane = 0; lane < 4; ++lane) {
             // Widen before multiplication, including malformed restored

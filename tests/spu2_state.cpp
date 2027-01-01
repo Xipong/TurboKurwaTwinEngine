@@ -2,9 +2,11 @@
 // independently of the writer so a matching reader/writer error is visible.
 #include "iop/spu2_state.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -124,6 +126,32 @@ int main() {
           k.transfers[1].madr == 0x2000 && k.transfers[1].bytes == 512, "ADMA queue");
     check(k.regs[511] == 0x1234, "register bank");
     check(d.save() == data, "stable checkpoint");
+
+    // A checkpoint is allowed to hold an int32 predictor. The first PCM16
+    // output establishes the invariant, not an int16 cast of the input.
+    // Include shift 3: its residual can still saturate after that first step.
+    constexpr auto lo = std::numeric_limits<std::int32_t>::min();
+    constexpr auto hi = std::numeric_limits<std::int32_t>::max();
+    for (auto seed : {lo, hi, -32769, -32768, 0, 32767, 32768}) {
+        put(data, voice + 172, seed);
+        d.restore(data);
+        for (unsigned shift = 0; shift < 16; ++shift) {
+            ps2::audio::native_adpcm::Block block{
+                static_cast<std::uint16_t>(0x310 | shift),
+                0x8888, 0x7777, 0xfedc, 0xba98, 0x7654, 0x3210, 0x7878};
+            auto h = k.voices[22].predictor;
+            ps2::audio::native_adpcm::Samples actual;
+            ps2::audio::native_adpcm::decode(block, h, actual);
+            std::int64_t x = seed;
+            for (unsigned i = 0; i < actual.size(); ++i) {
+                int n = (block[1 + i/4] >> (4*(i%4))) & 15;
+                if (n >= 8) n -= 16;
+                x = std::clamp<std::int64_t>(((x*60 + 32) >> 6) + ((n*4096) >> shift), -32768, 32767);
+                check(actual[i] == x, "ADPCM predictor after checkpoint");
+            }
+            check(h.recent == actual[27] && h.older == actual[26], "ADPCM continuation");
+        }
+    }
 
     const auto reject_byte = [&](std::size_t at, std::uint8_t value) {
         const auto saved = std::exchange(data.at(at), value);
