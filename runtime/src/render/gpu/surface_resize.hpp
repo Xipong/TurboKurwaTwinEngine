@@ -90,8 +90,23 @@ private:
     static bool uniform_plane(std::span<const std::uint32_t> samples) {
         return std::memcmp(samples.data(),samples.data()+1,samples.size_bytes()-sizeof(std::uint32_t))==0;
     }
+    // A transfer can target mip zero of an array or transfer-only image.
+    // A load-op clear instead needs a single compatible attachment view.
+    static bool clearable(At1VkTexture texture,At1VkTextureFormat format,At1VkTextureUsage usage) {
+        return texture && at1VkTextureGetFormat(texture)==format &&
+            (at1VkTextureGetUsage(texture)&usage) && at1VkTextureGetArrayLayers(texture)==1 &&
+            at1VkTextureGetMipLevelCount(texture)==1;
+    }
+    static bool uniform_depth(std::span<const std::uint32_t> samples) {
+        if(uniform_plane(samples))return true;
+        const auto first=raster_depth_bits(samples.front());
+        // Only the two saturated endpoints have more than one preimage.
+        return (first==0 || first==0x3f800000u) && std::ranges::all_of(samples,
+            [first](auto word){return raster_depth_bits(word)==first;});
+    }
     static void clear_saved_planes(At1VkEncoder encoder,At1VkTexture color,At1VkTexture integer,
-                                   At1VkTexture depth,std::uint32_t rgba,std::uint32_t raw,float floating) {
+                                   At1VkTexture depth,std::uint32_t width,std::uint32_t height,
+                                   std::uint32_t rgba,std::uint32_t raw,float floating) {
         std::array<At1VkRenderPassColorAttachment,2> colors{};
         unsigned n=0;
         if (color) {
@@ -112,7 +127,8 @@ private:
         z.view=depth;z.depthLoadOp=At1VkLoadOp_Clear;z.depthStoreOp=At1VkStoreOp_Store;
         z.depthClearValue=floating;
         auto desc=At1VkRenderPassDescriptor{};
-        desc.colorAttachments=colors.data();desc.colorAttachmentCount=n;desc.depthStencilAttachment=&z;
+        desc.colorAttachments=colors.data();desc.colorAttachmentCount=n;desc.depthStencilAttachment=depth ? &z : nullptr;
+        desc.renderArea[2]=width;desc.renderArea[3]=height;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
         if (!pass) throw std::runtime_error("Cannot clear constant saved surface planes");
         at1VkRenderPassEnd(pass);
@@ -280,23 +296,30 @@ public:
         require_ready(device);
         const auto rows=std::min<std::uint64_t>(height,restore_buffer_limit_/(4ull*width));
         if(!rows)throw std::runtime_error("Native surface restore row exceeds buffer limit");
-        const bool clear_depth=with_depth && (!with_raw || uniform_plane(raw_depth)) && uniform_plane(float_depth_bits);
-        const bool clear_color=clear_depth && with_color && uniform_plane(color);
-        if(clear_depth)
-            clear_saved_planes(encoder,clear_color ? destination.color : nullptr,destination.integer,destination.depth,
-                clear_color ? color.front() : 0,with_raw ? raw_depth.front() : 0,std::bit_cast<float>(raster_depth_bits(float_depth_bits.front())));
-        if(clear_depth && (!with_color || clear_color))return;
+        // The three attachment words are independent. Classify them after
+        // their restore mapping; a varying raw integer plane need not disqualify
+        // a constant companion and vice versa.
+        const bool clear_color=clearable(destination.color,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment)
+            && uniform_plane(color);
+        const bool clear_raw=clearable(destination.integer,At1VkTextureFormat_R32Uint,At1VkTextureUsage_ColorAttachment)
+            && uniform_plane(raw_depth);
+        const bool clear_depth=clearable(destination.depth,At1VkTextureFormat_D32Float,At1VkTextureUsage_DepthStencilAttachment)
+            && uniform_depth(float_depth_bits);
+        if(clear_color || clear_raw || clear_depth)
+            clear_saved_planes(encoder,clear_color ? destination.color : nullptr,clear_raw ? destination.integer : nullptr,
+                clear_depth ? destination.depth : nullptr,width,height,clear_color ? color.front() : 0,
+                clear_raw ? raw_depth.front() : 0,clear_depth ? std::bit_cast<float>(raster_depth_bits(float_depth_bits.front())) : 0.f);
+        if((!with_color || clear_color) && (!with_raw || clear_raw) && (!with_depth || clear_depth))return;
         for(std::uint32_t top=0;top<height;) {
             const auto n=std::min<std::uint32_t>(rows,height-top);
             const At1VkImageSize extent{width,n,1};
             const auto offset=std::size_t(top)*width,length=std::size_t(n)*width;
-            if(with_color)
+            if(with_color && !clear_color)
                 upload_plane(device,encoder,destination.color,At1VkImageAspect_Auto,extent,color.subspan(offset,length),top);
-            if(with_depth && !clear_depth) {
-                if(with_raw)
-                    upload_plane(device,encoder,destination.integer,At1VkImageAspect_Auto,extent,raw_depth.subspan(offset,length),top);
+            if(with_raw && !clear_raw)
+                upload_plane(device,encoder,destination.integer,At1VkImageAspect_Auto,extent,raw_depth.subspan(offset,length),top);
+            if(with_depth && !clear_depth)
                 upload_plane(device,encoder,destination.depth,At1VkImageAspect_Depth,extent,float_depth_bits.subspan(offset,length),top);
-            }
             top+=n;
         }
     }
