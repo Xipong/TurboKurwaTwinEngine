@@ -1,10 +1,12 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace keymap {
@@ -36,6 +38,47 @@ struct Bindings {
     std::vector<int> inputs[Actions];
     int look = -1; // No explicit picture setting in keys.ini.
     bool operator==(const Bindings &) const = default;
+
+    bool uses(int input, int except = -1) const {
+        for (std::size_t i = 0; i < Actions; ++i)
+            if (int(i) != except && std::find(inputs[i].begin(), inputs[i].end(), input) != inputs[i].end())
+                return true;
+        return false;
+    }
+
+    // Replace only the first keyboard slot, promoting an alternate in place.
+    // A profile may start with mouse bindings or contain no keys at all.
+    bool replace_primary_key(int action, int key, int scancode_count) {
+        if (action < 0 || std::size_t(action) >= Actions || key <= 0 || key >= scancode_count || uses(key, action))
+            return false;
+        auto &keys = inputs[action];
+        const auto first = std::find_if(keys.begin(), keys.end(), [=](int k) { return k < scancode_count; });
+        const auto existing = std::find(keys.begin(), keys.end(), key);
+        if (existing != keys.end()) std::iter_swap(first, existing);
+        else if (first == keys.end()) keys.insert(keys.begin(), key);
+        else *first = key;
+        return true;
+    }
+
+    // Replace the entire set. Displaced rows outside the editable prefix
+    // lose the input but cannot acquire the edited action's old bindings.
+    std::vector<int> swap_input(int action, int input, int editable_count) {
+        if (action < 0 || action >= editable_count || std::size_t(action) >= Actions) return {};
+        const auto &current = inputs[action];
+        if (current.size() == 1 && current.front() == input) return {};
+        auto moved = std::exchange(inputs[action], std::vector{input});
+        std::erase(moved, input);
+        std::vector changed{action};
+        for (std::size_t i = 0; i < Actions; ++i) {
+            auto &keys = inputs[i];
+            if (int(i) == action || !std::erase(keys, input)) continue;
+            if (int(i) < editable_count)
+                for (int k : moved)
+                    if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
+            changed.push_back(int(i));
+        }
+        return changed;
+    }
 
     template<std::size_t Inputs>
     std::bitset<Actions> resolve(const std::bitset<Inputs> &state) const {

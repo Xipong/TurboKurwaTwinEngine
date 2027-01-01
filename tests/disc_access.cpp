@@ -170,21 +170,21 @@ static bool positioned_media_file() {
     // A sparse fixture crosses the 32-bit offset boundary without creating
     // gigabytes of physical test data. Windows runs the same concurrency
     // checks with a regular-size file (no sparse-volume assumption).
-    constexpr std::uint64_t far = (std::uint64_t{1} << 32) + 2 * stripe;
+    constexpr std::uint64_t tail_offset = (std::uint64_t{1} << 32) + 2 * stripe;
 #else
-    constexpr std::uint64_t far = stripe * count;
+    constexpr std::uint64_t tail_offset = stripe * count;
 #endif
     std::vector<std::uint8_t> tail(stripe, 0x7d);
     {
         std::ofstream out(path, std::ios::binary);
         out.write(reinterpret_cast<const char *>(expected.data()), expected.size());
-        out.seekp(static_cast<std::streamoff>(far));
+        out.seekp(static_cast<std::streamoff>(tail_offset));
         out.write(reinterpret_cast<const char *>(tail.data()), tail.size());
         out.close();
         if (!out) return false;
     }
     const disc::detail::ImageFile image(ps2::os::utf8(path));
-    if (image.size() != far + tail.size()) return false;
+    if (image.size() != tail_offset + tail.size()) return false;
     // The same opened handle serves concurrently positioned reads without a
     // shared seek cursor. Patterns identify each source stripe distinctly.
     std::atomic<bool> go{false}, ok{true};
@@ -206,11 +206,11 @@ static bool positioned_media_file() {
     b.join();
     if (!ok) return false;
     std::array<std::uint8_t, stripe> out{};
-    if (image.read(far, out.data(), out.size()) != out.size() ||
+    if (image.read(tail_offset, out.data(), out.size()) != out.size() ||
         !std::equal(out.begin(), out.end(), tail.begin())) return false;
     std::array<std::uint8_t, 64> short_out{};
     short_out.fill(0xc5);
-    if (image.read(far + stripe - 17, short_out.data(), short_out.size()) != 17 ||
+    if (image.read(tail_offset + stripe - 17, short_out.data(), short_out.size()) != 17 ||
         !std::all_of(short_out.begin(), short_out.begin() + 17, [](auto v) { return v == 0x7d; }) ||
         !std::all_of(short_out.begin() + 17, short_out.end(), [](auto v) { return v == 0xc5; })) return false;
 

@@ -343,22 +343,10 @@ void scheduling_state(state::Stream &s) {
 }
 
 template<class Boot>
-bool install_program(const auto &data, std::uint32_t &entry, Boot boot) {
-    if constexpr (requires { boot.admit_image(); })
-        if (!boot.admit_image()) return false;
-    return ee::load_image(data, entry, {g_spr, kScratchpadSize},
-        [&](std::span<const ee::Region> segments) {
-            if constexpr (requires { boot.prepare_image(segments); }) boot.prepare_image(segments);
-        },
-        [](auto at, auto bytes) { fill_ram(at, 0, bytes); },
-        [](auto at, auto source, auto bytes) { copy_to_ram(at, source, bytes, "boot:load_exec"); });
-}
-
-template<class Boot>
-void start_process(std::uint32_t entry, const std::vector<std::string> &args, Boot boot) {
-    boot.prepare();
+void start_process(std::uint32_t entry, const std::vector<std::string> &args, Boot boot, ee::ImageMode mode) {
+    boot.prepare(mode);
     hw::reset();
-    if constexpr (requires { boot.before_kernel(); }) boot.before_kernel();
+    if constexpr (requires { boot.before_kernel(mode); }) boot.before_kernel(mode);
     kernel::reset();
     iop::set_trace(g_options.trace_iop_modules, g_options.trace_iop_hle);
     iop::reset();
@@ -391,7 +379,7 @@ void replace_process(ee::Program image, const std::vector<std::string> &args, Bo
     if (!flush_memory_card())
         throw std::runtime_error("installed restart could not persist the memory card");
     std::uint32_t entry = 0;
-    if (!install_program(image, entry, boot))
+    if (!ee::install_program(image, entry, boot, ee::ImageMode::replace))
         throw std::runtime_error("installed restart rejected its program regions");
     boot.retire_heap();
     g_events.clear();
@@ -401,7 +389,7 @@ void replace_process(ee::Program image, const std::vector<std::string> &args, Bo
     std::memset(g_vu0_code, 0, sizeof g_vu0_code);
     std::memset(g_vu0_mem, 0, sizeof g_vu0_mem);
     std::memset(iop::ram_ptr(0), 0, iop::kRamSize);
-    start_process(entry, args, boot);
+    start_process(entry, args, boot, ee::ImageMode::replace);
     set_budget(g_cpu, kMaxSlice);
     std::fprintf(stderr, "[ee] restarted installed program at host frame %llu\n",
                  static_cast<unsigned long long>(g_frames));

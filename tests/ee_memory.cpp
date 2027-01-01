@@ -5,9 +5,16 @@ namespace ps2::ram_policy {
 unsigned writes{};
 inline void written(std::uint32_t, unsigned) { ++writes; }
 inline bool observes_copy(std::uint32_t, std::uint32_t) { return true; }
-inline bool group_ram_writes(std::uint32_t, std::uint32_t) { return false; }
+inline std::array<std::uint8_t, 4> watched{};
 }
 #include "ps2/deferred_ram.hpp"
+namespace ps2::ram_policy {
+inline bool observes_stores(std::uint32_t at, std::uint32_t bytes) {
+    return any_write_page<8>(at, bytes, [](unsigned page) {
+        return page < watched.size() && watched[page];
+    });
+}
+}
 #include "ps2/ee_memory.hpp"
 #define PS2_RAM_FUNCTION inline
 #include "ps2/deferred_transfers.inl"
@@ -34,6 +41,37 @@ struct Producer : DeviceRamBytes {
 #include "ram_transfers.hpp"
 
 namespace {
+static int check_overlay_ownership() {
+    using namespace ps2;
+    struct Hooks {
+        bool admitted{}, prepared{}, retired{};
+        bool admit_overlay() const { return admitted; }
+        void before_image() { prepared = bool(snapshot_deferred_ram_region(16, 8)); }
+        void retire_image() {
+            retired = prepared && !snapshot_deferred_ram_region(16, 8) &&
+                      snapshot_deferred_ram_region(24, 4) && g_ram[16] == 99;
+        }
+    } hooks;
+    auto device = std::make_shared<Producer>();
+    g_ram[16] = 99;
+    publish_device_ram(16, 12, device);
+    const std::uint8_t code[]{42};
+    ee::Region regions[]{{16, code, 8, false}, {24, code, 1, true}};
+    std::uint32_t entry = 7;
+    auto load = [&](ee::ImageMode mode) { return ee::install_program(ee::Program{16, regions}, entry, hooks, mode); };
+    if (load(ee::ImageMode::overlay) || hooks.prepared || entry != 7) return 43;
+    hooks.admitted = true;
+    regions[1].at = kScratchpadSize;
+    if (load(ee::ImageMode::replace) || hooks.prepared || entry != 7 || g_ram[16] != 99) return 44;
+    regions[1].at = 24;
+    if (!load(ee::ImageMode::overlay) || !hooks.retired || device->reads || ld32(16) != 42 || ld32(20)) return 45;
+    if (ld32(24) != 0x0c0b0a09u || device->reads != 1) return 46;
+    publish_device_ram(100, 4, device);
+    hooks.admitted = false;
+    if (!load(ee::ImageMode::replace) || deferred_ram::pending.load() || device->reads != 1 || ld32(100)) return 47;
+    return 0;
+}
+
 struct FragmentProducer : ps2::DeviceRamBytes {
     std::uint8_t salt{};
     bool available = false;
@@ -170,6 +208,20 @@ int main() {
     if (device->reads != reads || ram_policy::writes != writes + 2) return 7;
     load_gprs64<18, 19>(c, 29, 8);
     if (c.r[18].d[0] || c.r[19].d[0] != 0x1817161514131211ull || device->reads != reads + 1) return 8;
+    // A write ending just before a device receipt may group; a watch on
+    // only its last page or an overlap by one byte requires scalar stores.
+    c.r[29].w[0] = 248;
+    publish_device_ram(264, 1, device);
+    const auto before = ram_policy::writes;
+    store_gprs64<16,17>(c,29,0);
+    if (ram_policy::writes != before || device->reads != reads + 1) return 9;
+    ram_policy::watched[1] = 1;
+    store_gprs64<16,17>(c,29,0);
+    if (ram_policy::writes != before + 2) return 10;
+    ram_policy::watched[1] = 0;
+    store_gprs64<16,17>(c,29,1);
+    if (ram_policy::writes != before + 4 || deferred_ram::pending.load() || device->reads != reads + 1) return 11;
     if (const auto failed=check_ram_transfers()) return failed;
+    if (const auto failed=check_overlay_ownership()) return failed;
     return check_fragment_snapshot();
 }

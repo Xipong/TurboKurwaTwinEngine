@@ -84,11 +84,40 @@ protected:
         return true;
     }
 
-    void focus_event(Uint8 event, auto set_focus) {
-        if (event == SDL_WINDOWEVENT_LEAVE) wheel_.reset();
-        if (loses_focus(event))
-            set_focus(false);
-        else if (event == SDL_WINDOWEVENT_FOCUS_GAINED) set_focus(true);
+    // Called after the owner has refreshed its viewport. A pointer surface
+    // can claim a click or wheel before gameplay's fitted-scene gate. Always
+    // let it finish a drag before retiring the physical button, even on loss
+    // of focus or during capture. Motion first recovers any missed releases.
+    void route_buttons(const SDL_Event &e, bool allowed, auto set_focus, auto pointer) {
+        if (e.type == SDL_WINDOWEVENT) {
+            const auto event = e.window.event;
+            if (event == SDL_WINDOWEVENT_LEAVE) {
+                wheel_.reset();
+                pointer();
+            }
+            if (loses_focus(event)) set_focus(false);
+            else if (event == SDL_WINDOWEVENT_FOCUS_GAINED) set_focus(true);
+            return;
+        }
+        if (handle_key(e, allowed)) return;
+        if (e.type == SDL_MOUSEBUTTONUP) {
+            pointer();
+            release(mouse_input(e.button.button));
+            return;
+        }
+        if (!focused_) return;
+        if (e.type == SDL_MOUSEMOTION) {
+            recover_mouse_releases(e.motion.state);
+            if (allowed) pointer();
+        } else if (e.type == SDL_MOUSEBUTTONDOWN) {
+            const int input = mouse_input(e.button.button);
+            if (!input || slots_[input].held()) return;
+            if (allowed && pointer()) return;
+            press(input, allowed && viewport_.contains(e.button.x, e.button.y));
+        } else if (e.type == SDL_MOUSEWHEEL && allowed && !pointer()) {
+            if (!viewport_.contains(e.wheel.mouseX, e.wheel.mouseY)) wheel_.reset();
+            else wheel_taps(wheel_.steps(e.wheel));
+        }
     }
 
     // Key releases retire held identities even after a capture took focus.

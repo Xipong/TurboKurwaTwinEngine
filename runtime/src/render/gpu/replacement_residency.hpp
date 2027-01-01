@@ -9,9 +9,66 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
+#include <exception>
+#include <new>
 #include <optional>
+#include <system_error>
 
 namespace ps2::renderer::gpu::replacement {
+
+inline unsigned retry_delay(unsigned previous) noexcept {
+    return previous>=30 ? 60 : previous ? previous*2 : 1;
+}
+
+enum class Submission { queued, full, waiting, refused };
+enum class Failure { none, io, allocation, invalid };
+
+// Render-owner state for one selected file. Publication, not wall time or
+// repeated draws, advances retries. A retry is only issued on fresh demand.
+class RequestState {
+    std::uint64_t next_{};
+    unsigned delay_{};
+    bool pending_{}, refused_{};
+public:
+    bool waiting(std::uint64_t frame) const { return pending_ || frame<next_; }
+    bool refused() const { return refused_; }
+    void refuse() { refused_=true; }
+    void defer(std::uint64_t frame) { next_=frame+1; }
+
+    Submission enqueue(std::uint64_t frame, const auto &post) {
+        if (refused_) return Submission::refused;
+        if (waiting(frame)) return Submission::waiting;
+        if (!post()) {
+            defer(frame);
+            return Submission::full;
+        }
+        pending_=true;
+        return Submission::queued;
+    }
+
+    template<class Report>
+    Failure complete(std::uint64_t frame, const std::exception_ptr &error, Report report) {
+        pending_=false;
+        next_=0;
+        if (!error) return Failure::none;
+        try {
+            std::rethrow_exception(error);
+        } catch (const std::bad_alloc &) {
+            defer(frame);
+            return Failure::allocation;
+        } catch (const std::system_error &e) {
+            // Sharing violations and pack updates must not poison valid keys.
+            delay_=retry_delay(delay_);
+            next_=frame+delay_;
+            report(Failure::io,e.what());
+            return Failure::io;
+        } catch (const std::exception &e) {
+            refuse();
+            report(Failure::invalid,e.what());
+            return Failure::invalid;
+        }
+    }
+};
 
 // No victim list allocations in the render owner. Keep the byte target, not
 // an entry count: an old lease may be released between proof and eviction.
@@ -111,10 +168,6 @@ public:
         });
     }
 };
-
-inline unsigned retry_delay(unsigned previous) noexcept {
-    return previous>=30 ? 60 : previous ? previous*2 : 1;
-}
 
 // A group retains exact immutable words, but never a selected image: aliases
 // may have different geometry, metadata and sampling policy. Memberships live

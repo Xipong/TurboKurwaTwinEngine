@@ -160,6 +160,50 @@ class CoreBoundaryTest(unittest.TestCase):
         self.commit_file('source/scene/local.cpp', CODE.replace('layer_0', 'modified'))
         self.check(reason='copies Core')
 
+    def test_one_extracted_function_among_unrelated_sources(self):
+        self.checkout('upstream/runtime/core', 'upstream/runtime')
+        # A renamed helper in a new, untracked file is invisible to whole-file matching.
+        body = ''.join(f'    pixel = (pixel + {i}) * {i + 1};\n' for i in range(10))
+        original = 'int resolve(int pixel) {\n' + body + '    return pixel;\n}\n'
+        write(self.core, SOURCE, CODE + original)
+        git(self.core, 'commit', '-qam', 'Add helper')
+        git(self.game, 'commit', '-qam', 'Update engine')
+        dest = 'native/scene/local.cpp'
+        write(self.game, dest, 'int local();\n' + original.replace('resolve', 'sample').replace('    ', ' /* moved */ '))
+        self.check(reason=dest + ':2: copies Core body ' + SOURCE + ':49')
+        write(self.game, dest, 'int sample(int pixel) { return resolve(pixel); }\n')
+        self.check(valid=True)
+
+    def test_engine_operations_in_new_adapter_code(self):
+        self.checkout()
+        write(self.game, 'tools/clock.c', 'int main() { vkCreateInstance(info); }\n')
+        write(self.game, 'source/render.cpp', '// vkQueueSubmit(queue);\nconst char *s = "vkCmdDraw(";\n'
+              'void scene() { at1VkSurfacePresent(view); }\n')
+        write(self.game, 'source/read.cpp', 'void inspect(dds::File &file) { check(file.layout()); }\n')
+        self.check(valid=True)
+        write(self.game, 'source/other.cpp', 'void draw() {\n  vkCmdDraw /* raw */ (buffer, 1, 1, 0, 0);\n}\n')
+        self.check(reason='source/other.cpp:2: vkCmdDraw belongs in Core engine/vulkan')
+        write(self.game, 'source/other.cpp', 'void load(at1::dds::File &file) { file.read_base(words); }\n')
+        self.check(reason='replacement_intake.hpp')
+        write(self.game, 'source/other.cpp', 'void match() { dds::File data(path,n); data.visit_base(check); }\n')
+        self.check(reason='replacement_intake.hpp')
+        write(self.game, 'source/other.cpp', 'void inspect(dds::File &file) { check(file.layout()); }\n'
+              'void load(Archive &file) { file.read_base(words); }\n')
+        write(self.game, 'source/recomp/emit.cpp', 'void emit_code() {}\n')
+        self.check(reason='source/recomp/emit.cpp: engine-owned directory')
+        (self.game / 'source/recomp/emit.cpp').unlink()
+        self.check(valid=True)
+
+    def test_codec_owner(self):
+        self.checkout()
+        path = 'source/audio.cpp'
+        write(self.game, path, 'void start() {\n  drflac_open_file(filename, nullptr);\n}\n')
+        self.check(reason=path + ':2: FLAC decoding belongs in Core')
+        write(self.game, path, 'void mix() { drflac_read_pcm_frames_s16(f, count, samples); }\n')
+        self.check(reason='native_lossless_music.hpp')
+        write(self.game, path, '// drflac_open_file(name)\nvoid cue() { music.open(cue_id); }\n')
+        self.check(valid=True)
+
     def test_core_relative_patch(self):
         self.checkout()
         self.commit_file('engine_adapters/material.patch', PATCH.format(SOURCE))
