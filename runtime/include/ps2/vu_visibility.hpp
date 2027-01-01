@@ -3,6 +3,21 @@
 #include "ps2/scene_aperture.hpp"
 
 namespace ps2::vu_math {
+namespace detail {
+// Is the *VU subtraction* positive? A raw comparison alone is wrong near
+// zero: two distinct normal inputs can have a difference that flushes.
+// A set high exponent bit certifies that at least one biased exponent is
+// >=32. For magnitude subtraction the smallest possible nonzero gap to a
+// smaller word is one ULP in the binade immediately below the larger value:
+// 2^(32-127-24) or greater, safely normal. The VU guard-bit truncation of
+// the smaller significand can only increase that gap. Opposite signs add
+// magnitudes. Thus the raw signed-magnitude order suffices in this region,
+// including exponent 255 (not a host NaN) and a tiny other operand.
+inline bool positive_difference(std::uint32_t a,std::uint32_t b) noexcept {
+    if((a|b)&0x70000000u) return fp::order_key(a)>fp::order_key(b);
+    return static_cast<std::int32_t>(fp::sub(a,b))>0;
+}
+} // namespace detail
 
 // Strict test after the VU perspective divide. Keep the unquantized XY
 // lanes for the plane tests and the original W for the near threshold.
@@ -10,11 +25,11 @@ inline bool inside_projected(const Projected &p,const camera_projection::SceneAp
                              std::uint32_t minimum_w) noexcept {
     const auto left=frame.source_origin_x16/16.f,top=frame.source_origin_y16/16.f;
     const auto bits=[](float v){return std::bit_cast<std::uint32_t>(v);};
-    return fp::key(fp::sub(p.divided[0],bits(left)))>0 &&
-           fp::key(fp::sub(p.divided[1],bits(top)))>0 &&
-           fp::key(fp::sub(bits(left+frame.logical_width),p.divided[0]))>0 &&
-           fp::key(fp::sub(bits(top+frame.logical_height),p.divided[1]))>0 &&
-           fp::key(p.divided[2])>0 && fp::key(fp::sub(p.clip[3],minimum_w))>0;
+    return detail::positive_difference(p.divided[0],bits(left)) &&
+           detail::positive_difference(p.divided[1],bits(top)) &&
+           detail::positive_difference(bits(left+frame.logical_width),p.divided[0]) &&
+           detail::positive_difference(bits(top+frame.logical_height),p.divided[1]) &&
+           fp::key(p.divided[2])>0 && detail::positive_difference(p.clip[3],minimum_w);
 }
 
 // Reject when no XYZ corner lies strictly inside the XY/W window and W range.
@@ -23,9 +38,7 @@ inline bool inside_projected(const Projected &p,const camera_projection::SceneAp
 inline bool outside_xyw(const FloatVec &low,const FloatVec &high,const FloatMat &matrix,
                         const FloatVec &lower,const FloatVec &upper) noexcept {
     const auto inside=[](std::uint32_t p,std::uint32_t lo,std::uint32_t hi) {
-        // VU subtraction can flush a positive difference to zero.
-        return static_cast<std::int32_t>(fp::sub(p,lo))>0 &&
-               static_cast<std::int32_t>(fp::sub(hi,p))>0;
+        return detail::positive_difference(p,lo) && detail::positive_difference(hi,p);
     };
     const auto a=from_float(low),b=from_float(high);
     const auto lo=from_float(lower),hi=from_float(upper);
