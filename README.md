@@ -218,7 +218,7 @@ to trace it across the adapter boundary.
 | `tools/tkte_media.py`: ISO9660 records and layered volumes, checked range copies with optional hashing. | Image identity, allowed layout, destination paths and publication. |
 | `tools/tkte_dispatch.py`: check generated entry, ordered placements including zero-fill, unit inventory and boot dispatch against ELF32. | Admission of the executable and stage/cache ownership. Run on the final generated files, including reused results. |
 | `ps2/atomic_file.hpp`, `host/input/key_snapshot.hpp` and `host/window/display_transaction.hpp`: checked replacement, input snapshots and rollback of rejected window changes. | Settings schema, conflict handling, retry policy and display validation. |
-| `render/gpu/texture_region.hpp` and `render/gpu/replacement_residency.hpp`: region decoding, exact crop and LRU admission. | Texture identity, memory cost, pinning and eviction policy. |
+| `render/gpu/texture_region.hpp`, `replacement_intake.hpp` and `replacement_residency.hpp`: exact crop, DDS base or decoded RGBA intake, duplicate suppression, retry timing and LRU admission. | Texture identity, layer priority, representation, pinning and eviction policy. |
 | `ps2/vif_transfer.hpp` and `runtime/src/ee`: VIF command and DIRECT lengths, parked-thread device clock. | Packet routing, wait conditions and checkpoint priority. |
 | `host/pad_port.hpp`: input edges, device handoff and neutral gating. | Device observations, bindings and game actions. |
 | `runtime/src/render/ordered_pages.hpp`, `runtime/src/async_raster_spool.hpp` and `render/gpu/replacement_worker.hpp`: ordered storage, raster retention and budgeted FIFO publication. | Payloads, cache cost and visibility policy. |
@@ -248,10 +248,17 @@ The audit checks mirrored source paths, header include names, exact copies
 and local patches targeting Core. It also compares tokens without comments or
 spacing. A match covering at least 90% of a Core file's distinct ten-token
 blocks (minimum twelve blocks) flags a likely edited copy. The diagnostic
-names both files. Game-specific implementations, unrelated patches and files
-that merely share a basename are allowed. Review changes in behavior and build
-scripts separately. Static checks cannot detect every rewrite or temporary
-mutation.
+names both files. Even inside a larger file the checker compares complete
+executable blocks of at least 64 tokens and four semicolons, ignoring the
+enclosing function name. New, untracked sources are checked locally too.
+
+Keep the translator and Vulkan backend out of the adapter's `recomp/` and
+`engine/vulkan/` directories. In production sources, submit through NativeScene
+instead of calling Vulkan command, queue, creation or destruction functions.
+Use `read_blocks` or `RgbaIntake` rather than reading a DDS payload directly.
+Header inspection, unrelated archive readers and standalone driver probes in
+`tools/` or `tests/` remain possible. These lexical rules do not resolve types
+or catch independent rewrites. Review the operation's inputs and owner as well.
 
 ### Integrate the runtime
 

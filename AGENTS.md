@@ -23,6 +23,14 @@ here. Test both draws sharing the image. Keep the linear draw working.
 
 ## Changes and review
 
+Before adding an adapter helper, check the integration table in README.md
+and both call sites. If the operation can be specified and tested without
+game data, put that mechanism here and pass the game's policy as data.
+For example `replacement_intake.hpp` reads DDS payloads; the game selects
+the file and representation. Extend `tools/check_core.py` and its negative
+and positive cases in `tests/test_core_boundary.py` for new enforceable seams.
+Consumers must pin both the runtime and the checker when adopting a new rule.
+
 - Express missing behavior in terms of device state, data or capabilities.
   Reject title switches, magic guest PCs, asset hashes, frame exceptions and
   per-game build flags that select a workaround. Keep one implementation.
