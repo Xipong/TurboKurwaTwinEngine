@@ -13,3 +13,19 @@ function(ps2_add_native_scene target kind)
         at1_apply_player_optimization(${target})
     endif()
 endfunction()
+
+# Attach separately: games that do not submit sprite groups need neither the
+# HSE geometry code nor the Vulkan recording and attachment caches.
+function(ps2_attach_sprite_geometry target)
+    target_sources(${target} PRIVATE
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/effect_wave.cpp"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/hse_geometry.cpp")
+    target_link_libraries(${target} PRIVATE PS2::Headers)
+endfunction()
+
+function(ps2_attach_effect_renderer target)
+    target_sources(${target} PRIVATE
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scene_renderer.cpp"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/vulkan_effect.cpp")
+    target_link_libraries(${target} PRIVATE PS2::Headers)
+endfunction()

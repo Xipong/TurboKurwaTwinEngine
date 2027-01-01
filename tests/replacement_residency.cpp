@@ -39,8 +39,12 @@ static void intake_cost() {
         auto shorter=groups.create(BlockPayload{},1);
         auto collision=groups.create(wrong,2);
         auto expected=groups.create(blocks,2);
-        auto match=match_blocks(again,groups);
+        auto match=match_resident_blocks(again,groups);
         assert(match.data()==blocks.data() && delivered==272);
+        at1::dds::File grouped(source.path,delivered);
+        auto reused=match_resident_blocks(grouped,groups);
+        assert(reused.data()==expected->blocks.data() && delivered==408);
+
     }
     std::filesystem::remove(source.path);
     auto missing=RgbaIntake::read(source,[](auto) {assert(false);return true;});
