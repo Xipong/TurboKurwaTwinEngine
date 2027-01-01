@@ -68,6 +68,70 @@ arithmetic. Non-axis-aligned matrices preserve the original transform chain.
 For a diagonal right matrix this removes twelve vector multiplications and
 all twelve vector additions; an affine translation retains its full column.
 
+### Ordered host preparation scheduler (experimental)
+
+The EE/IOP, VU, graphics and WSI retain their existing owners and boundaries.
+An immutable replacement image instead has three stages: read/validate its
+header, reserve bounded staging credit and prepare its payload, then publish
+on the render owner. Different payload preparations can overlap. Their credit
+reservations and public completions still form the original ordered prefix.
+A later header must not take credit ahead of an earlier header, and the head
+must be removed before its successor can consume that credit. Failed headers,
+refusals and failed bodies advance the same frontier. The existing job limit
+(16), staging allowance (16 MiB, or one oversized image alone), cache budget
+and upload interval budget (4 MiB) do not increase with worker count.
+
+This is the restricted interval/dependency exercise motivated by OpenAI's
+*A Polynomial-Time Algorithm for Three-Machine Unit-Job Scheduling*, family
+124, §2.1–2.2 ([manuscript](https://github.com/openai/math/blob/a2bbc6fd79ca59f967fa6599169d1e688ca75185/preprints/A-polynomial-time-algorithm-for-three-machine-unit-job-scheduling-September-24-2026/paper.pdf)).
+The paper's general theorem concerns unit jobs with identical processors; it
+does **not** solve variable file I/O, memory credits, Vulkan ownership or the
+PS2's guest timing. Here each published interval's independent preparation is
+permitted to overlap, while the actual dependency frontier is kept exact. The
+runtime does not run the manuscript's enormous polynomial-time search.
+
+The original single-reader mode remains the default. For independent,
+thread-safe immutable source intake, set `PS2_REPLACEMENT_WORKERS=2` or `3`
+(or `auto`: three at >=16 logical processors, two at >=12, otherwise one).
+`1` forces the original serial lane. Test identical gameplay and frame-time
+traces before making this opt-in experiment the default on any machine.
+The consumer still owns all texture/cache/GPU publication; no work stealing
+from EE, VU, GPU or WSI, and no new guest-time scheduler.
+
+The same ordered-prefix idea coalesces notifications of the SPSC background
+raster/replay inbox: only an empty-to-nonempty transition needs to wake a
+consumer, and close always signals. The consumer still detaches and reverses
+exact FIFO batches. A burst while the consumer owns an earlier job therefore
+needs one signal for the burst, not one signal per queued job.
+
+#### Reproduce the host-work microbenchmark
+
+`tools/bench_replacement_work.cpp` reads synthetic, valid DDS files with the
+production `dds::File` reader, XXH3, and optional SHA-256 (the authored-style
+validation path). It checks all digests and FIFO identities. It excludes GPU,
+render admission, retail assets and cold disk latency. It times submission
+through ordered completion; it does not time the game's frame rate.
+
+    clang++ -std=c++20 -O3 -march=native -pthread \
+      -I runtime/include -I runtime/src -I runtime/src/render/gpu \
+      tools/bench_replacement_work.cpp -o /tmp/tkte-bench-work
+    /tmp/tkte-bench-work
+
+For same-process comparisons with the former single-reader and per-job wake
+implementations, make namespace-renamed copies of the old headers (this
+only permits both versions to coexist in this benchmark):
+
+    mkdir -p /tmp/tkte-work-ab
+    git show b3729828a792dc5efca75594fe713b68acc27a50:runtime/src/render/gpu/replacement_worker.hpp | \
+      sed 's/namespace ps2::renderer::gpu::replacement/namespace ps2::renderer::gpu::oldreplacement/g' > /tmp/tkte-work-ab/old.hpp
+    git show b3729828a792dc5efca75594fe713b68acc27a50:runtime/src/ordered_job_inbox.hpp | \
+      sed 's/namespace ps2/namespace oldps2/g' > /tmp/tkte-work-ab/oldinbox.hpp
+    clang++ -std=c++20 -O3 -march=native -pthread \
+      -I runtime/include -I runtime/src -I runtime/src/render/gpu -I /tmp/tkte-work-ab \
+      -DTKTE_OLD_REPLACEMENT_HEADER='"old.hpp"' -DTKTE_OLD_INBOX_HEADER='"oldinbox.hpp"' \
+      tools/bench_replacement_work.cpp -o /tmp/tkte-bench-work
+    /tmp/tkte-bench-work
+
 ## Build the Vulkan renderer
 
 The C++ interface in `engine/vulkan/include/at1/vulkan.h` shares Vulkan blend,

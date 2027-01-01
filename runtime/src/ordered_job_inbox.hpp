@@ -25,7 +25,11 @@ public:
         auto *previous=inbox_.load(std::memory_order_relaxed);
         do {node->next=previous;}
         while(!inbox_.compare_exchange_weak(previous,node,std::memory_order_release,std::memory_order_relaxed));
-        signal();
+        // Only the empty-to-nonempty transition can wake a sleeping consumer.
+        // If a detach races the CAS, its updated previous value is null and
+        // this post signals the new batch. All jobs in an existing batch are
+        // visible through the same release/acquire publication.
+        if (!previous) signal();
     }
 
     bool closing() const noexcept {return closing_.load(std::memory_order_acquire);}
