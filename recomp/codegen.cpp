@@ -781,40 +781,64 @@ private:
         line("}");
     }
 
-    // A delay loop: the branch at i goes back to t over nothing but one `addiu rX, rX, -1` and nops, its delay slot is a nop,
-    // and it loops while rX is not zero. Returns X, or 0 when the branch is anything else. Such a loop only counts down and
-    // consumes cycles even when the only observable effect is delaying the next interrupt counter read.
-    std::uint32_t countdown_register(const Insn &i, const Insn &ds) {
-        if (countdown_off_ || i.op != Bne || ds.word != 0u) return 0;
-        const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;
-        const std::uint32_t t = i.branch_target(), a = i.pc;
-        if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
+    struct CounterStep { std::uint32_t reg, bound; int step; };
+
+    // A plain backedge whose only body effect is one word-sized counter step.
+    // Entering even the BNE independently can split the emitted budget debit.
+    std::optional<CounterStep> counter_step(const Insn &i, const Insn &ds) {
+        if (countdown_off_ || i.op != Bne || ds.op == Invalid || ds.word != 0u || i.rs() == i.rt()) return {};
+        const auto t = i.branch_target(), a = i.pc;
+        if (t >= a || !in_unit(t) || !have_label(t) || lookup(a).label) return {};
         const auto native = options_.native_plan.calls.lower_bound(t);
-        if (native != options_.native_plan.calls.end() && native->first <= a + 4) return 0;
-        if (options_.probes.count(a) || options_.probes.count(a + 4)) return 0;
-        int counts = 0;
-        for (std::uint32_t p = t; p < a; p += 4) {
-            if (!p_.is_code(p) || (p != t && lookup(p).label) || options_.probes.count(p)) return 0;
+        if (native != options_.native_plan.calls.end() && native->first <= a + 4) return {};
+        if (options_.probes.count(a) || options_.probes.count(a + 4) || native_range(a) || native_range(a + 4)) return {};
+        std::optional<CounterStep> step;
+        for (auto p = t; p < a; p += 4) {
+            if (!p_.is_code(p) || (p != t && lookup(p).label) || options_.probes.count(p) || native_range(p)) return {};
             const Insn s = at(p);
-            if (s.word == 0u) continue;
-            if ((s.op != Addiu && s.op != Addi) || s.rs() != x || s.rt() != x || s.simm() != -1) return 0;
-            ++counts;
+            if (!s.word) continue;
+            const auto x = s.rt();
+            if (step || (s.op != Addiu && s.op != Addi) || s.rs() != x || !x || !s.simm() ||
+                (x != i.rs() && x != i.rt())) return {};
+            const auto bound = x == i.rs() ? i.rt() : i.rs();
+            // The new modular shapes require the nontrapping ADDIU. Keep the
+            // translator's existing ADDI -1/to-zero case, but do not widen it.
+            if (s.op == Addi && (bound || s.simm() != -1)) return {};
+            step = CounterStep{x, bound, s.simm()};
         }
-        return counts == 1 ? x : 0u;
+        return step;
+    }
+
+    // Starting at the current, already executed ADDIU, skip only taken turns
+    // ending with a nonnegative budget. Low-word inequality suffices even if
+    // the invariant comparison register is not a sign-extended word.
+    void batch_counter(const CounterStep &counter, unsigned cost) {
+        const auto [x, bound, step] = counter;
+        const auto magnitude = static_cast<std::uint32_t>(step < 0 ? -step : step);
+        const auto shift = std::countr_zero(magnitude);
+        const auto mask = UINT32_MAX >> shift;
+        const auto odd = magnitude >> shift;
+        std::uint32_t inv = 1;
+        for (unsigned bits = 1; bits < 32; bits *= 2) inv *= 2u - odd * inv;
+        // The first equality solves magnitude*j = gap modulo 2^32. Factor
+        // out its power of two first: bad residue -> no hit; otherwise the
+        // remaining odd factor is invertible in the smaller word ring.
+        const std::string gap = step < 0 ? "n - " + w(bound) : w(bound) + " - n";
+        const std::string turns = std::format("(((gap >> {}) * {}u) & {}u) - 1u", shift, inv, mask);
+        const auto limit = shift ? std::format("(gap & {}u) ? 0xffffffffu : {}", (1u << shift) - 1, turns) : turns;
+        const auto interior = magnitude == 1 ? "gap > 1u" : std::format("gap && gap != {}u", magnitude);
+        line(std::format("{{ const std::uint32_t n = {0}, gap = {1}; if ({7} && c.budget >= {2}) {{ "
+                         "const std::uint32_t q = static_cast<std::uint32_t>(c.budget) / {2}u, limit = {3}, "
+                         "s = limit < q ? limit : q; set32(c.r[{4}], n {5} s * {6}u); "
+                         "c.budget -= static_cast<std::int32_t>(s * {2}u); }} }}",
+                         w(x), gap, cost, limit, x, step < 0 ? "-" : "+", magnitude, interior));
     }
 
     void control(const Insn &i, const Insn &ds) {
         const std::uint32_t a = i.pc, ret = a + 8;
         const std::uint32_t cost = pending_ + 2;
         line(std::format("c.budget -= {};", cost));
-        // Turns of a delay loop (countdown_register) that end before the budget runs out are done at once: the loop takes
-        // rX down by one and the budget by `cost` every turn and asks preempt() only once the budget is below zero, so
-        // running s turns here, as long as rX does not reach zero and the budget stays at zero or above, leaves rX and the
-        // budget as the turns would, and the loop goes on from there as before (the last turn, or the one that preempts).
-        if (const std::uint32_t x = countdown_register(i, ds))
-            line(std::format("{{ const std::uint32_t n = c.r[{0}].w[0]; if (n > 1u && c.budget >= {1}) {{ const std::uint32_t q = static_cast<std::uint32_t>(c.budget) / {1}u, "
-                             "s = n - 1u < q ? n - 1u : q; set32(c.r[{0}], n - s); c.budget -= static_cast<std::int32_t>(s * {1}u); }} }}",
-                             x, cost));
+        if (const auto counter = counter_step(i, ds)) batch_counter(*counter, cost);
         pending_ = 0;
         if (complex_slot(ds)) {
             slot_flow(a, Next{Next::Jump, a + 4, 0, {}}, 0);
