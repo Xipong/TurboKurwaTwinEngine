@@ -67,6 +67,32 @@ void restricted_columns() {
     for (const auto &column:product)assert(column[0]==0);
 }
 
+void strict_vu_planes() {
+    // All other planes pass. The W boundary exercises the public predicate
+    // against the actual subtract-and-flush semantics, not an IEEE compare.
+    constexpr camera_projection::SceneAperture aperture{8,8,0,0,0,0,1};
+    Projected p{};
+    p.divided={fp::kOne,fp::kOne,fp::kOne,0};
+    const auto check_words=[&](std::uint32_t a,std::uint32_t b) {
+        p.clip[3]=a;
+        assert(inside_projected(p,aperture,b) == (fp::key(fp::sub(a,b))>0));
+    };
+    constexpr std::array<std::uint32_t,5> fractions{0,1,0x3fffff,0x7ffffe,0x7fffff};
+    for(unsigned e=0;e<256;++e) for(auto mantissa:fractions) {
+        const auto magnitude=(e<<23)|mantissa;
+        for(auto other:{magnitude,magnitude ? magnitude-1 : 0u,
+                        magnitude<fp::kAbs ? magnitude+1 : fp::kAbs,0u,fp::kAbs})
+            for(auto sa:{0u,fp::kSign}) for(auto sb:{0u,fp::kSign})
+                check_words(magnitude|sa,other|sb);
+    }
+    std::mt19937 rng(266);
+    for(unsigned i=0;i<16384;++i) {
+        const auto a=std::uint32_t(rng()),b=std::uint32_t(rng());
+        check_words(a,b);
+        check_words(a&0x8fffffffu,b&0x8fffffffu); // both below the fast certificate
+    }
+}
+
 void corner_visibility() {
     // (x,y,z,1) becomes (x,y,99,z). At z=2 the open XY window is
     // (-4,6) x (-2,8). Neither the stored W nor the output Z clips a point.
@@ -110,6 +136,7 @@ void lighting(const Mat &matrix, const Vec &point) {
 }
 
 int main() {
+    strict_vu_planes();
     corner_visibility();
     restricted_columns();
     constexpr auto one = fp::kOne;
