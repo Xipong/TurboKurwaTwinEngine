@@ -37,8 +37,35 @@ inline std::uint32_t efu_root(std::uint32_t x) {
     return (fp::exponent(x) & 1u) ? efu_nearest(root) : fp::from_double(root);
 }
 
+// Squares are non-negative PS2 words, already flushed and saturated.
+// In units of the larger significand, H + L/2^d has integer part
+// H + floor(L/2^d). A possible carry divides that sum by two and truncates
+// again, so the discarded fractional part cannot change any retained bit.
+// This does not hold for cancellation; keep both adds in their original order.
+inline std::uint32_t efu_add_squares(std::uint32_t a, std::uint32_t b) {
+    const auto hi = std::max(a, b), lo = std::min(a, b);
+    const auto e = hi >> 23, d = e - (lo >> 23);
+    if (!lo || d >= 24) return hi;
+    const auto m = fp::mantissa(hi) + (fp::mantissa(lo) >> d);
+    const auto carry = m >> 24;
+    return std::min(fp::kAbs, ((e + carry) << 23) | ((m >> carry) & 0x7fffffu));
+}
+
 inline std::uint32_t efu_squares(const Reg128 &v) {
-    return fp::add(fp::add(fp::mul(v.w[0], v.w[0]), fp::mul(v.w[1], v.w[1])), fp::mul(v.w[2], v.w[2]));
+    // Each 24-bit significand square fits in 48 bits. Normalize and cut
+    // each lane separately before the reduction, including VU exponent 255.
+    // Exponent-zero inputs yield e < 0 regardless of their payload.
+    u32x4 words;
+    std::memcpy(&words, &v, sizeof words);
+    const auto m = __builtin_convertvector((words & 0x7fffffu) | 0x800000u, vu::v4::u64x4);
+    const auto product = __builtin_convertvector((m*m) >> 23, u32x4);
+    const auto carry = product >> 24;
+    const auto e = (s32x4)(((words >> 23) & 255u)*2 + carry) - 127;
+    const auto significand = (carry != 0) ? product >> 1 : product;
+    auto q = ((u32x4)e << 23) | (significand & 0x7fffffu);
+    q = (e > 255) ? vu::v4::splat(fp::kAbs) : q;
+    q &= (u32x4)(e > 0);
+    return efu_add_squares(efu_add_squares(q[0], q[1]), q[2]);
 }
 
 // ERLENG ignores W. The intermediate root has its own rounding before

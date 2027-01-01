@@ -93,6 +93,39 @@ void strict_vu_planes() {
     }
 }
 
+void efu_length_words() {
+    // Reference the three independent scalar multiplies and the original
+    // left-associated VU adds. A host dot product rounds at different points.
+    Vu0Regs r{};
+    r.mac=0x5a5a; r.status=0x281; r.q=0xdeadbeef;
+    auto check=[&](std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint32_t w) {
+        auto &v=r.vf[2];
+        v.w[0]=x; v.w[1]=y; v.w[2]=z; v.w[3]=w;
+        auto sum=fp::add(fp::add(fp::mul(x,x),fp::mul(y,y)),fp::mul(z,z));
+        const auto root=efu_root(sum);
+        const std::uint32_t expected[]{sum,efu_reciprocal(sum),root,efu_reciprocal(root)};
+        for(unsigned i=0;i<4;++i) {
+            efu(r,0x70+i,2,0);
+            assert(r.p==expected[i] && r.mac==0x5a5a && r.status==0x281 && r.q==0xdeadbeef);
+        }
+    };
+    constexpr std::uint32_t frac[]{0u,1u,0x3504f2u,0x3504f3u,0x3504f4u,0x7fffffu};
+    for(unsigned e=0;e<256;++e) for(auto f:frac) {
+        const auto x=(e<<23)|f, y=(e<<23)|(0x7fffffu-f);
+        check(x,fp::kSign|y,0,0xffffffffu);
+        check(0,x|fp::kSign,x,0x7fffffffu);
+        for(unsigned de:{1u,11u,12u,13u,23u,24u}) if(e>=de)
+            check(x,y-(de<<23),x|fp::kSign,~x);
+    }
+    std::mt19937 g(10720);
+    for(unsigned i=0;i<8192;++i) {
+        const auto common=[&] { return (g()&0x807fffffu)|((119u+g()%17)<<23); };
+        const auto x=g(),y=g(),z=g(),w=g();
+        check(x,y,z,w);
+        check(common(),common(),common(),w);
+    }
+}
+
 void corner_visibility() {
     // (x,y,z,1) becomes (x,y,99,z). At z=2 the open XY window is
     // (-4,6) x (-2,8). Neither the stored W nor the output Z clips a point.
@@ -137,6 +170,7 @@ void lighting(const Mat &matrix, const Vec &point) {
 
 int main() {
     strict_vu_planes();
+    efu_length_words();
     corner_visibility();
     restricted_columns();
     constexpr auto one = fp::kOne;
