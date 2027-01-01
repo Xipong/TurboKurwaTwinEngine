@@ -21,32 +21,45 @@ constexpr std::size_t kCardBytes=std::size_t(kPageBytes)*kPages;
 // the same in Python, with the sources): column parity from 0x77 over the bits of every byte under the masks 55 33 0F / AA CC F0,
 // line parity from 0x7F over the index of every byte whose bits have odd parity (~index for the first byte, index for the second).
 void chunk_ecc(const std::uint8_t *chunk, std::uint8_t *ecc) {
-    struct Tables {
-        std::uint8_t parity[256], column[256];
+    // Each line bit is the parity of all data bits whose byte address
+    // has that index bit set. Reduce 8-byte words first: the high four
+    // index bits select whole words; the low three select byte lanes.
+    const auto word = [&](unsigned at) {
+        std::uint64_t v;
+        std::memcpy(&v, chunk + at, sizeof v); // pages need not be aligned
+        return v;
     };
-    static const Tables t = [] {
-        Tables made{};
-        static const std::uint8_t kMasks[7] = {0x55, 0x33, 0x0F, 0x00, 0xAA, 0xCC, 0xF0};
-        for (int b = 0; b < 256; ++b) {
-            int bits = 0;
-            for (int v = b; v; v >>= 1) bits ^= v & 1;
-            made.parity[b] = static_cast<std::uint8_t>(bits);
-        }
-        for (int b = 0; b < 256; ++b)
-            for (int i = 0; i < 7; ++i) made.column[b] |= static_cast<std::uint8_t>(made.parity[b & kMasks[i]] << i);
-        return made;
-    }();
-    std::uint8_t column = 0x77, line0 = 0x7F, line1 = 0x7F;
-    for (int i = 0; i < 128; ++i) {
-        column ^= t.column[chunk[i]];
-        if (t.parity[chunk[i]]) {
-            line0 ^= static_cast<std::uint8_t>(~i);
-            line1 ^= static_cast<std::uint8_t>(i);
-        }
+    std::uint64_t all = 0, bit3 = 0, bit4 = 0, bit5 = 0, bit6 = 0;
+    for (unsigned i = 0; i < 128; i += 32) {
+        const auto a = word(i), b = word(i + 8), c = word(i + 16), d = word(i + 24);
+        const auto hi = c ^ d, row = (a ^ b) ^ hi;
+        all ^= row;
+        bit3 ^= b ^ d;
+        bit4 ^= hi;
+        if (i & 32) bit5 ^= row;
+        if (i & 64) bit6 ^= row;
     }
-    ecc[0] = column;
-    ecc[1] = line0 & 0x7F;
-    ecc[2] = line1 & 0x7F;
+    const auto parity = [](auto x) { return std::popcount(x) & 1; };
+    // Construct in memory byte order, not integer endianness.
+    static constexpr auto lane_mask = [](unsigned bit) {
+        std::array<std::uint8_t, 8> lanes{};
+        for (unsigned i = 0; i < lanes.size(); ++i)
+            if (i & (1u << bit)) lanes[i] = 0xff;
+        return std::bit_cast<std::uint64_t>(lanes);
+    };
+    const auto line = parity(all & lane_mask(0)) | (parity(all & lane_mask(1)) << 1) |
+        (parity(all & lane_mask(2)) << 2) | (parity(bit3) << 3) | (parity(bit4) << 4) |
+        (parity(bit5) << 5) | (parity(bit6) << 6);
+    // Column parity is linear: apply the six masks once to the XOR of
+    // all bytes. Complement-index line bits differ iff total parity is odd.
+    all ^= all >> 32;
+    all ^= all >> 16;
+    const auto x = static_cast<unsigned>((all ^ (all >> 8)) & 0xff);
+    const auto column = parity(x & 0x55u) | (parity(x & 0x33u) << 1) | (parity(x & 0x0fu) << 2) |
+        (parity(x & 0xaau) << 4) | (parity(x & 0xccu) << 5) | (parity(x & 0xf0u) << 6);
+    ecc[0] = static_cast<std::uint8_t>(0x77 ^ column);
+    ecc[2] = static_cast<std::uint8_t>(0x7f ^ line);
+    ecc[1] = static_cast<std::uint8_t>(ecc[2] ^ (parity(x) ? 0x7f : 0));
 }
 
 // Whether 128 bytes still fit their stored ECC, allowing the one wrong bit a card repairs when it reads the page ([mymc] _ecc_check,

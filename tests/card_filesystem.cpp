@@ -4,11 +4,55 @@
 #include <array>
 #include <vector>
 
+// Independent bit-coordinate definition: every set input bit toggles its
+// positive and complemented three column bits and seven address bits.
+static bool check_page_ecc() {
+    namespace device = ps2::iop::sio2;
+    std::array<std::uint8_t, 513> storage{}; // exercise unaligned input
+    auto *page = storage.data() + 1;
+    const auto check = [&] {
+        std::array<std::uint8_t, 16> expected{}, actual{};
+        for (unsigned group = 0; group < 4; ++group) {
+            auto *e = expected.data() + 3 * group;
+            e[0] = 0x77; e[1] = e[2] = 0x7f;
+            for (unsigned i = 0; i < 128; ++i)
+                for (unsigned bit = 0; bit < 8; ++bit)
+                    if (page[128 * group + i] & (1u << bit)) {
+                        e[0] ^= ((~bit) & 7) | (bit << 4);
+                        e[1] ^= (~i) & 127;
+                        e[2] ^= i;
+                    }
+        }
+        actual.fill(0xff);
+        device::page_ecc(page, actual.data());
+        return expected == actual;
+    };
+    if (!check()) return false;
+    for (unsigned i = 0; i < 128; ++i)
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            // Different basis vector in every 128-byte subpage.
+            for (unsigned g = 0; g < 4; ++g)
+                page[128 * g + (i ^ (31 * g))] = std::uint8_t(1u << ((bit + g) & 7));
+            if (!check()) return false;
+            storage.fill(0);
+        }
+    std::uint32_t seed = 0x1234abcd;
+    for (unsigned n = 0; n < 128; ++n) {
+        for (unsigned i = 0; i < 512; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            page[i] = static_cast<std::uint8_t>(seed >> 24);
+        }
+        if (!check()) return false;
+    }
+    return true;
+}
+
 int main() {
     namespace card=ps2::card;
     namespace device=ps2::iop::sio2;
     using card::Status;
 
+    if (!check_page_ecc()) return 12;
     auto bytes=card::formatted_card();
     if(!device::card_problem(bytes.data(),bytes.size()).empty())return 1;
     card::Image live(std::move(bytes),true);
