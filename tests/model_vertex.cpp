@@ -146,18 +146,48 @@ void exercise(At1VkDevice device,bool adjusted,float scale=1.f) {
         check(vertex_at(flat.first+i).r==colored[2].r,"flat provoking color");
     }
     strips.flush();
+    // Two distinct sources and masks whose old hash(source) XOR rotl(mask,17)
+    // is identical. Both exact ranges must stay reusable without any new writes.
+    std::array<ModelVertex,64> row0{},row1{};
+    for(unsigned j=0;j<64;++j) {
+        row0[j].x=row1[j].x=float(j);
+        row1[j].y=1;
+    }
+    const auto full=~std::uint64_t{3};
+    constexpr std::uint64_t scattered=0x22bc40d0c958f2ecULL;
+    strips.acquire(device,row0,4,false);
+    strips.acquire(device,row1,4,false);
+    const auto dense=strips.acquire(device,row0,full,false);
+    const auto sparse=strips.acquire(device,row1,scattered,false);
+    const auto writes=strips.uploaded;
+    const auto again0=strips.acquire(device,row0,full,false);
+    const auto again1=strips.acquire(device,row1,scattered,false);
+    check(again0.page==dense.page && again0.first==dense.first &&
+          again1.page==sparse.page && again1.first==sparse.first &&
+          strips.uploaded==writes,"distinct source-mask pairs evicted each other");
+    strips.flush();
     for (auto mask:{0u,1u,2u,8u}) {
         bool rejected=false;
         try { strips.acquire(device,std::span(local).first(3),mask,false); }
         catch (const std::invalid_argument &) { rejected=true; }
         check(rejected,"accepted invalid strip endpoints");
     }
+    bool checked_previous=false;
     for (unsigned n=1;strips.pages<3 && n<=8192;++n) {
         local[0].x=float(n);
         strips.acquire(device,local,~std::uint64_t{3},true);
+        if(!checked_previous && strips.pages==2) {
+            // A different mask on the current page must not hide a complete
+            // indexed draw on the preceding page.
+            const auto elsewhere=strips.acquire(device,colored,16,false);
+            const auto prior=strips.acquire(device,colored,4,true);
+            check(elsewhere.page!=models && prior.page==models && prior.first==flat.first,
+                  "previous-page exact flat variant hidden by current smooth source");
+            checked_previous=true;
+        }
     }
     strips.flush();
-    check(strips.pages==3,"model page rollover");
+    check(checked_previous && strips.pages==3,"model page rollover");
     const auto before_new_page=strips.uploaded;
     const auto new_page=strips.acquire(device,colored,8,false);
     check(new_page.page!=models && strips.uploaded-before_new_page==3*sizeof(ModelVertex)+3*sizeof(std::uint32_t),
