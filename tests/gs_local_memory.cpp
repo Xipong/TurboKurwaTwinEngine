@@ -155,6 +155,72 @@ void transfers() {
     check(rejected && uploads == 2);
 }
 
+void local_moves() {
+    // Independent gather/scatter reference. Compare the entire physical bank,
+    // not only decoded output: other lanes and writes beyond the range matter.
+    static LocalMemory ref;
+    std::vector<std::uint8_t> image(kMemorySize);
+    std::uint32_t rng = 0x4ab30081u;
+    for (auto &v : image) { rng = rng * 1664525u + 1013904223u; v = std::uint8_t(rng >> 24); }
+    struct Load {
+        const std::uint8_t *image;
+        bool loading() const { return true; }
+        void bytes(std::uint8_t *dst, std::size_t n) { std::memcpy(dst, image, n); }
+    } load{image.data()};
+    vram.checkpoint(load);
+    ref.checkpoint(load);
+    auto move = [&](unsigned s, unsigned d, unsigned sbp, unsigned dbp, unsigned sbw, unsigned dbw,
+                    unsigned sx, unsigned sy, unsigned dx, unsigned dy, unsigned w, unsigned h, unsigned dir) {
+        const auto stamp = vram.observe_memory(), oracle_stamp = ref.observe_memory();
+        std::vector<std::uint32_t> snap(w * h);
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x)
+            snap[y*w+x] = ref.read_pixel(s, sbp, sbw, (sx+x)&2047, (sy+y)&2047);
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x)
+            ref.write_pixel(d, dbp, dbw, (dx+x)&2047, (dy+y)&2047,
+                            snap[(dir&2 ? h-1-y : y)*w+(dir&1 ? w-1-x : x)]);
+        const auto buf = [](unsigned bp,unsigned bw,unsigned psm) {
+            return std::uint64_t(bp | (bw<<16) | (psm<<24));
+        };
+        const auto pos = [](unsigned x,unsigned y) { return std::uint64_t(x | (y<<16)); };
+        const Registers r{buf(sbp,sbw,s) | (buf(dbp,dbw,d)<<32), pos(sx,sy) | (pos(dx,dy)<<32) |
+            (std::uint64_t(dir)<<59), w | (std::uint64_t(h)<<32), 2};
+        unsigned callbacks = 0;
+        Transfer cursor;
+        vram.begin(cursor, r, [&]{check(callbacks++ == 0);}, [&]{check(callbacks++ == 1);});
+        check(callbacks==2 && !cursor.active && !std::memcmp(vram.data(), ref.data(), kMemorySize));
+        for (unsigned at = 0; at < kMemorySize; at += kPageBytes)
+            check(vram.memory_unchanged(at, 1, stamp) == ref.memory_unchanged(at, 1, oracle_stamp));
+    };
+    for (auto fmt : {PSMCT32,PSMZ32,PSMCT16,PSMCT16S,PSMZ16,PSMZ16S,PSMT8,PSMT4}) {
+        const unsigned w = fmt==PSMT8 || fmt==PSMT4 ? 128 : 64;
+        const unsigned h = fmt==PSMT4 ? 128 : fmt==PSMCT32 || fmt==PSMZ32 ? 32 : 64;
+        const unsigned bw = 2*w/64;
+        // Exact finite swizzle certificate: from all zeroes, w*h stores
+        // write precisely one page's worth of lanes. Covering every bit
+        // therefore also proves that no two logical lanes collided.
+        static LocalMemory coverage;
+        coverage.clear();
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x)
+            coverage.write_pixel(fmt, 0, bw, x, y, ~0u);
+        check(std::all_of(coverage.data(), coverage.data()+kPageBytes,
+                          [](std::uint8_t b){return b == 255;}));
+        move(fmt,fmt,4096,4097,bw,bw,w,h,w,h,2*w,2*h,0); // overlapping 256-byte shift
+        move(fmt,fmt,4097,4096,bw,bw,w,h,w,h,2*w,2*h,0); // reverse overlap
+        move(fmt,fmt,4097,4097,bw,bw,w,h,w,h,2*w,2*h,0); // identity still writes pages
+        move(fmt,fmt,1281,8193,0,bw+2,w,0,0,h,2*w,h,0); // one page row; unequal pitch
+    }
+    move(PSMCT32,PSMCT32,4095,16379,2,2,0,0,0,0,128,64,0); // physical wrap
+    move(PSMCT32,PSMCT32,1,8192,3,2,64,0,0,0,128,64,0); // source pitch gap
+    move(PSMT4,PSMT4,5,2049,2,4,0,0,0,0,128,256,0); // destination pitch gap
+    move(PSMCT32,PSMCT32,1,2,8,8,1984,0,0,0,128,32,0); // coordinate wrap
+    move(PSMCT16,PSMCT16,0,128,2,2,1,0,0,0,127,64,0); // partial page
+    move(PSMCT32,PSMZ32,0,1,2,2,0,0,0,0,128,64,0); // different permutation
+    for (auto fmt : {PSMCT24,PSMZ24,PSMT8H,PSMT4HL,PSMT4HH})
+        move(fmt,fmt,1,128,2,2,0,0,0,0,128,64,0); // preserve unaddressed bits
+    for (unsigned dir = 1; dir <= 3; ++dir)
+        move(PSMCT32,PSMCT32,1,2,2,2,0,0,0,0,128,64,dir);
+}
+
 void palette() {
     std::uint32_t clut[512]{}, cbp[2]{~0u, ~0u};
     vram.write_pixel(PSMCT32, 0, 1, 0, 1, 19);
@@ -219,5 +285,6 @@ int main() {
     pixels();
     snapshots();
     transfers();
+    local_moves();
     palette();
 }
