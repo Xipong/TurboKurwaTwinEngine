@@ -57,4 +57,21 @@ ArchiveRead prepare_archive_read(ArchiveMember member);
 std::function<void()> prepare_archive_warm(ArchiveMember member);
 // The CRI device-control ABI may request the original location as metadata.
 std::optional<std::uint32_t> native_movie_sector(const std::string &name);
+
+// Bound IOMAN source. FileCursor owns offsets, EOF and guest publication.
+struct InstalledFile {
+    disc::NativeFile file;
+
+    bool bind(const std::string &path, std::uint32_t &size) {
+        file = disc::open_native_file(path);
+        if (!file.read || file.size > UINT32_MAX) return false;
+        size = static_cast<std::uint32_t>(file.size);
+        return true;
+    }
+
+    void read(std::uint64_t offset, void *out, std::size_t n) const {
+        disc::read_native_file(file, offset, out, n);
+    }
+};
+
 } // namespace ps2::disc

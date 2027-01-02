@@ -1,6 +1,8 @@
 #pragma once
 #include "at1_dds_file.hpp"
 #include "at1_image_data.hpp"
+#include "at1_hd_xxhash.h"
+#include <type_traits>
 #include <exception>
 #include <memory>
 
@@ -53,6 +55,38 @@ at1::image::BlockPayload match_resident_blocks(at1::dds::File &input,
         return input.visit_base(chunk);
     });
 }
+
+// Source supplies either a loose path or an already admitted bank extent.
+// Describe assigns the selected identity and validates authored metadata
+// before any publication, even for an alias of already resident bytes.
+template<class Image,class Source,void (*Describe)(Image &,const Source &)>
+struct PackedIntake : DdsResult<Image> {
+    std::uint64_t digest{};
+    template<class Admit,class Groups=void>
+    static PackedIntake read(const Source &source,const Admit &admit,
+                             const Groups *groups=nullptr,bool checked_batch=false) {
+        auto result=read_dds<PackedIntake>(source.path,[&](at1::dds::File &input,std::size_t &bytes) {
+            const auto &layout=input.layout();
+            bytes=layout.bytes;
+            at1::image::BlockPayload blocks;
+            if (admit(bytes)) blocks=read_blocks(input);
+            else if constexpr (!std::is_void_v<Groups>) {
+                if (groups) blocks=match_resident_blocks(input,*groups);
+            }
+            if (blocks.empty()) return std::shared_ptr<Image>{};
+            auto image=std::make_shared<Image>();
+            image->width=layout.width;
+            image->height=layout.height;
+            image->format=layout.format;
+            image->blocks=std::move(blocks);
+            Describe(*image,source);
+            return image;
+        },source.bank,source.offset,source.bytes,source.bank_bytes,checked_batch);
+        // Hash on the intake thread. Equality is still verified by the owner.
+        if (result.image) result.digest=XXH3_64bits(result.image->blocks.data(),result.bytes);
+        return result;
+    }
+};
 
 // CPU consumers need raw GS alpha and RGBA texels, even for BC or BGRA input.
 struct RgbaIntake : DdsResult<at1::image::Rgba> {
