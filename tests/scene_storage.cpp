@@ -155,7 +155,11 @@ static void ordered_storage() {
     auto b=tile(7); // no handoff yet
     assert(b!=original.lock());
     storage.handoff();
-    assert(tile(6)==original.lock()); // b still has a reader
+    // Locking the observer before acquisition would itself create a reader.
+    {
+        auto reused=tile(6);
+        assert(reused==original.lock()); // b still has a reader
+    }
     b.reset();
     storage.handoff();
     assert(tile(6)->width==7);
