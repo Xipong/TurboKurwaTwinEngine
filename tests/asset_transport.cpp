@@ -1,3 +1,7 @@
+// Installed roots can be included after the guest entry in generated.hpp.
+#include <cstdint>
+namespace ps2 { struct Cpu; void syscall(Cpu &, std::uint32_t); }
+
 #include "ps2/afs.hpp"
 #include "ps2/audio_clip_work.hpp"
 #include "ps2/installed_catalog.hpp"

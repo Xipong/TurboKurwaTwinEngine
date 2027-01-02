@@ -56,7 +56,7 @@ bool Ring::wait_for_deadline(std::chrono::steady_clock::time_point deadline,
         const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-Clock::now()).count();
         if (remaining>0) {
             const timespec timeout{static_cast<time_t>(remaining/1'000'000'000),static_cast<long>(remaining%1'000'000'000)};
-            syscall(SYS_futex,reinterpret_cast<std::uint32_t *>(&posted_),FUTEX_WAIT_PRIVATE,seen,&timeout,nullptr,0);
+            ::syscall(SYS_futex,reinterpret_cast<std::uint32_t *>(&posted_),FUTEX_WAIT_PRIVATE,seen,&timeout,nullptr,0);
         }
 #endif
         if (stats) {

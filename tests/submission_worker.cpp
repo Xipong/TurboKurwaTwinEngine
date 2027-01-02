@@ -1,3 +1,8 @@
+// Match the include order of a renderer that has already seen generated.hpp.
+// The guest entry must not hide Linux's host syscall in queue_wait.hpp.
+#include <cstdint>
+namespace ps2 { struct Cpu; void syscall(Cpu &, std::uint32_t); }
+
 #include "concurrent_submissions.hpp"
 #include "submission_worker.hpp"
 #include <chrono>
