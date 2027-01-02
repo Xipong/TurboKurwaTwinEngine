@@ -11,6 +11,7 @@ if(BUILD_TESTING)
     set(native_cpu_tests primitive_topology scene_services archive_services resource_services tim2 input_publication model_projection raster_projection gs_local_memory vu_geometry vu_lighting
                          localization text_flow font_raster audio_codec host_shared ordered_pages async_raster_spool replacement_worker
                          adx_cursor wave_pcm native_adx_stream native_lossless_catalog native_audio_transport texture_region replacement_residency atomic_settings display_transaction
+                         descriptor_cache submission_queue raster_compiler resource_pool prepared_vertex_cache media_residency
                          visual_camera visual_matching notification_panel gif_tag video_fields local_texture atlas_tiles)
     # Optimize only pure tone-fixture caching in unoptimized standalone builds.
     # The sample generator, tested runtime, assertions and FP arithmetic keep
@@ -44,6 +45,7 @@ if(BUILD_TESTING)
         add_test(NAME optimization COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_optimization.py)
         add_test(NAME boot_dispatch COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dispatch.py $<TARGET_FILE:eerecomp>)
         add_test(NAME media_import COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_media.py)
+        add_test(NAME vulkan_build COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tkte_vulkan.py)
     endif()
     # All source/transport checks exercise the same compiled native readers.
     # Avoid compiling the vendored FLAC decoder again for each executable.
@@ -67,7 +69,8 @@ if(BUILD_TESTING)
     target_compile_options(ps2_ipu_bdec PRIVATE -ffp-contract=off)
     add_test(NAME ipu_bdec COMMAND ps2_ipu_bdec)
     ps2_attach_sprite_geometry(ps2_resource_services)
-    foreach(test IN ITEMS scene_services model_projection raster_projection visual_matching local_texture atlas_tiles texture_region replacement_residency)
+    foreach(test IN ITEMS scene_services model_projection raster_projection visual_matching local_texture atlas_tiles texture_region replacement_residency
+                          descriptor_cache submission_queue raster_compiler resource_pool prepared_vertex_cache media_residency)
         target_include_directories(ps2_${test} PRIVATE runtime/src runtime/src/render/gpu engine/vulkan/include)
     endforeach()
     target_include_directories(ps2_notification_panel PRIVATE host)
@@ -99,7 +102,7 @@ if(BUILD_TESTING)
     set_tests_properties(packet_ring PROPERTIES TIMEOUT 60)
     target_link_libraries(ps2_native_audio_transport PRIVATE Threads::Threads)
     set_tests_properties(native_audio_transport PROPERTIES TIMEOUT 15)
-    foreach(test IN ITEMS ordered_pages async_raster_spool replacement_worker archive_services input_publication)
+    foreach(test IN ITEMS ordered_pages async_raster_spool replacement_worker archive_services input_publication raster_compiler media_residency submission_queue)
         target_link_libraries(ps2_${test} PRIVATE Threads::Threads)
     endforeach()
     target_include_directories(ps2_headless PRIVATE host tests/headless)

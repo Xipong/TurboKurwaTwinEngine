@@ -194,6 +194,35 @@ class CoreBoundaryTest(unittest.TestCase):
         (self.game / 'source/recomp/emit.cpp').unlink()
         self.check(valid=True)
 
+    def test_submission_and_pipeline_owners(self):
+        self.checkout()
+        for name, owner in [('at1VkSubmit', 'submission_queue.hpp'),
+                            ('at1VkSubmitWithAdmission', 'submission_queue.hpp'),
+                            ('at1VkDeviceCreateRenderPipeline', 'raster_compiler.hpp'),
+                            ('at1VkDeviceTryCreateRenderPipeline', 'raster_compiler.hpp'),
+                            ('at1VkDeviceCreatePipelineLayout', 'raster_compiler.hpp')]:
+            with self.subTest(name=name):
+                write(self.game, 'render.cpp', f'void record() {{\n ::{name} /* inline */ (args);\n}}\n')
+                self.check(reason=f'render.cpp:2: {name} belongs in Core render/gpu/{owner}')
+        write(self.game, 'render.cpp', 'void show() { at1VkSurfacePresent(view); queue.submit(batch); }\n')
+        write(self.game, 'tests/device.cpp', 'void probe() { at1VkSubmit(dev, 1, &cmd); }\n')
+        self.check(valid=True)
+
+    def test_shared_renderer_build(self):
+        self.checkout()
+        for path in ('build.py', 'tools/renderer.py'):
+            write(self.game, path, "cmd = [cargo, 'rustc', '--manifest-path', core / 'engine/vulkan/Cargo.toml']\n")
+            self.check(reason=path + ': use Core tools/tkte_vulkan.py')
+            write(self.game, path, "# cargo rustc --manifest-path engine/vulkan/Cargo.toml\n"
+                  "cmd = ['cargo', 'rustc', '--manifest-path', 'other/Cargo.toml']\n")
+        write(self.game, 'tests/link.py', "cmd = ['cargo', 'build', 'engine/vulkan/Cargo.toml']\n")
+        self.check(valid=True)
+
+    def test_owner_hint_is_advisory(self):
+        self.checkout()
+        write(self.game, 'source/jobs.cpp', 'class Jobs { std::thread worker; std::condition_variable ready; };\n')
+        self.check(valid=True, reason='source/jobs.cpp: review worker ownership')
+
     def test_codec_owner(self):
         self.checkout()
         path = 'source/audio.cpp'
