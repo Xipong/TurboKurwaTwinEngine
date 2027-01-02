@@ -233,7 +233,10 @@ completed draws.
 The CPU suite checks geometry before recording. `model_projection` and
 `raster_projection` cover clipping, visibility, winding and transforms.
 `gs_local_memory` and `local_texture` exercise circular GS storage, CLUT
-selection, mip chains and exact comparison of dirty regions. `atlas_tiles`
+selection, region repeat, mip chains and exact comparison of dirty regions.
+For a local PSMCT32 move into a live color bank, `local_color_update` maps
+the copied rectangle to raster pixel centers. Submit earlier draws before
+uploading the patch and retain the other pixels for the next pass. `atlas_tiles`
 checks indexed color, border coverage, subpixel alignment and cache reuse
 across alternating palettes. These tests run without Vulkan or game data.
 

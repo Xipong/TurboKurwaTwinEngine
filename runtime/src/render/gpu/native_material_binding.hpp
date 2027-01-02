@@ -24,7 +24,12 @@ struct ImageBinding {
     bool premultiply;
     auto operator<=>(const ImageBinding &) const = default;
     bool linear() const { return filter!=TextureFilter::nearest; }
-    unsigned repeat() const { return unsigned(!(clamp&3))|(unsigned(!(clamp&12))<<1); }
+    unsigned repeat() const {
+        // REGION_REPEAT is decoded into a periodic chart by LocalTexture.
+        // The sampler must still wrap outside it, including bilinear taps.
+        const auto wraps=[](unsigned mode) { return mode==0 || mode==3; };
+        return unsigned(wraps(clamp&3)) | (unsigned(wraps((clamp>>2)&3))<<1);
+    }
     auto encoding() const {
         using E=scene::ImageMaterial::Encoding;
         return premultiply ? E::premultiply : E::preserve_straight;

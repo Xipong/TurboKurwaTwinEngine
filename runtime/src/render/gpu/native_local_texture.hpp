@@ -266,6 +266,56 @@ inline void write_color_rectangle(gs::LocalMemory &memory,unsigned format,unsign
     });
 }
 
+struct ColorUpdate {
+    unsigned x{},y{},width{},height{};
+    std::vector<std::uint32_t> rgba;
+
+    void upload(At1VkDevice device,At1VkTexture target) const {
+        At1VkImageSlice dest{};
+        dest.texture=target;dest.origin={x,y};
+        const At1VkBufferPitch layout{0,width,height};
+        const At1VkImageSize size{width,height,1};
+        if(!at1VkUploadTexture(device,&dest,rgba.data(),rgba.size()*sizeof(rgba[0]),&layout,&size))
+            throw std::runtime_error("Failed to update local color rectangle");
+    }
+};
+
+// After a local move the destination in GS memory already accounts for
+// overlap, transfer direction and swizzle. Patch that part of a live raster
+// rather than discarding it. Unlike scanout, keep alpha for subsequent draws.
+inline ColorUpdate local_color_update(const gs::LocalMemory &memory,const auto &regs,
+                                      unsigned width,unsigned height,unsigned pixels_x,unsigned pixels_y) {
+    const unsigned dst=regs.bitbltbuf>>32,base=dst&16383,stride=(dst>>16)&63;
+    const unsigned x=(regs.trxpos>>32)&2047,y=(regs.trxpos>>48)&2047;
+    const unsigned w=regs.trxreg&4095,h=(regs.trxreg>>32)&4095;
+    if((regs.trxdir&3)!=2 || ((dst>>24)&63)!=gs::PSMCT32 || stride*64!=width ||
+       !w || !h || x+w>width || y+h>height || x+w>2048 || y+h>2048 || !pixels_x || !pixels_y)return {};
+    // Include exactly those physical pixels whose centers lie in [lo,hi).
+    const auto edge=[](unsigned i,unsigned extent,unsigned pixels) {
+        return unsigned((std::uint64_t(i)*pixels+(extent-1)/2)/extent);
+    };
+    ColorUpdate update;
+    update.x=edge(x,width,pixels_x);update.y=edge(y,height,pixels_y);
+    update.width=edge(x+w,width,pixels_x)-update.x;
+    update.height=edge(y+h,height,pixels_y)-update.y;
+    if(!update.width || !update.height)return {};
+    update.rgba.resize(std::size_t(update.width)*update.height);
+    for(unsigned j=0;j<h;++j) {
+        const auto top=edge(y+j,height,pixels_y),bottom=edge(y+j+1,height,pixels_y);
+        if(top==bottom)continue;
+        auto *row=update.rgba.data()+std::size_t(top-update.y)*update.width;
+        unsigned left=0;
+        for(unsigned i=0;i<w;++i) {
+            const auto right=edge(x+i+1,width,pixels_x)-update.x;
+            const auto pixel=memory.read_pixel(gs::PSMCT32,base,stride,x+i,y+j);
+            std::fill(row+left,row+right,texture_color(pixel,true));
+            left=right;
+        }
+        for(unsigned k=1;k<bottom-top;++k)std::copy_n(row,update.width,row+std::size_t(k)*update.width);
+    }
+    return update;
+}
+
 inline void read_scanout(const gs::LocalMemory &memory,unsigned format,unsigned base,unsigned stride,
                          unsigned w,unsigned h,std::span<std::uint32_t> out,unsigned pitch) {
     if(w>pitch || std::uint64_t(pitch)*h>out.size())throw std::invalid_argument("Invalid GS scanout extent");

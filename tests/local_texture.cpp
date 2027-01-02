@@ -92,6 +92,12 @@ int main() {
     const auto old=get(repeat);
     memory.write_pixel(PSMCT32,1024,1,67,0,0x01010203);
     assert(decode(repeat)!=old && pixels[3]==0x02010203);
+    // The mask and offset are baked into the uploaded chart, not its
+    // sampler. A tap just beyond the last texel must reach the first.
+    for(unsigned u=0;u<4;++u)for(unsigned v=0;v<4;++v) {
+        const auto axis=layout(texture(PSMCT32,1024),u|(v<<2)|(3ull<<4)|(3ull<<24));
+        assert(axis.binding.repeat()==unsigned(u==0 || u==3)+2u*unsigned(v==0 || v==3));
+    }
     const auto region=layout(texture(PSMCT32,1024),2|(67ull<<4)|(67ull<<14));
     decode(region);
     assert(pixels.front()==pixels[3] && pixels.front()==0x02010203);
@@ -121,6 +127,19 @@ int main() {
             assert(view[0]==0xff0000f8 && view[1]==0xff00f800 && view[2]==0xfff80000);
         }
     }
+    // A copy back from temporary storage must update the resident target
+    // before an overlay, without replacing the untouched color or alpha.
+    struct Move { std::uint64_t bitbltbuf,trxpos,trxreg,trxdir; };
+    Move move{(1ull<<16)|(1ull<<48)|(3800ull<<32), (1ull<<32)|(2ull<<48), 2|(1ull<<32),2};
+    memory.write_pixel(PSMCT32,0,1,0,0,0x40112233);
+    memory.write_pixel(PSMCT32,0,1,1,0,0x80445566);
+    gs::Transfer cursor;
+    memory.begin(cursor,move,[]{},[]{});
+    const auto patch=local_color_update(memory,move,64,8,128,12);
+    assert(patch.x==2 && patch.y==3 && patch.width==4 && patch.height==1);
+    assert((patch.rgba==std::vector<std::uint32_t>{0x80112233,0x80112233,0xff445566,0xff445566}));
+    move.bitbltbuf|=std::uint64_t(PSMZ32)<<56;
+    assert(local_color_update(memory,move,64,8,128,12).rgba.empty());
     // Discard draw-only fields and unused clamp values. A changed TCC or
     // relevant alpha value must still select a new upload.
     const auto color=texture(PSMCT32,3400);
