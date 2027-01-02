@@ -75,7 +75,7 @@ private:
         static thread_local bool supported = true;
         if (supported) {
             constexpr open_how how{leaf_flags, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS};
-            const int fd = static_cast<int>(syscall(SYS_openat2, root_.get(), name, &how, sizeof(how)));
+            const int fd = static_cast<int>(::syscall(SYS_openat2, root_.get(), name, &how, sizeof(how)));
             if (fd >= 0) return Handle(fd);
             if (errno != ENOSYS && errno != EPERM) throw std::runtime_error("missing or unsafe installed path");
             supported = false;

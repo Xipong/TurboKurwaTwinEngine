@@ -28,8 +28,8 @@ namespace ps2::queue_wait {
 inline void wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeout_ms) {
 #if defined(__linux__)
     timespec limit{timeout_ms / 1000, static_cast<long>(timeout_ms % 1000) * 1000000L};
-    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen,
-            timeout_ms < 0 ? nullptr : &limit, nullptr, 0);
+    ::syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen,
+              timeout_ms < 0 ? nullptr : &limit, nullptr, 0);
 #elif defined(_WIN32)
     WaitOnAddress(&word, &seen, sizeof seen, timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms));
 #else
@@ -40,7 +40,7 @@ inline void wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeo
 
 inline void notify_one(std::atomic<std::uint32_t> &word) {
 #if defined(__linux__)
-    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    ::syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
 #elif defined(_WIN32)
     WakeByAddressSingle(&word);
 #else
@@ -50,7 +50,7 @@ inline void notify_one(std::atomic<std::uint32_t> &word) {
 
 inline void notify_all(std::atomic<std::uint32_t> &word) {
 #if defined(__linux__)
-    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+    ::syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
 #elif defined(_WIN32)
     WakeByAddressAll(&word);
 #else
