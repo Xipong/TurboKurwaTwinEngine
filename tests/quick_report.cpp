@@ -32,4 +32,15 @@ int main() {
     const auto file = std::filesystem::path(__FILE__);
     if(!read_whole(file,bytes,32) || bytes.size()!=std::filesystem::file_size(file) ||
        bytes.capacity()<bytes.size()+32 || read_whole(file,bytes,bytes.max_size())) return 7;
+    using ps2::FileRead;
+    const auto n = bytes.size();
+    std::string text_bytes = "unchanged";
+    if (ps2::read_file_bytes(file, text_bytes, {1, n - 1}) != FileRead::bounds ||
+        ps2::read_file_bytes(file, text_bytes, {n + 1, n + 1}) != FileRead::bounds ||
+        text_bytes != "unchanged") return 8;
+    if (ps2::read_file_bytes(file, text_bytes, {n, n}) != FileRead::ok ||
+        text_bytes != std::string(bytes.begin(), bytes.end())) return 9;
+    std::vector<std::uint8_t> copy(n);
+    if (ps2::read_file_bytes(file, std::span(copy).first(n - 1)) != FileRead::bounds ||
+        ps2::read_file_bytes(file, std::span(copy)) != FileRead::ok || copy != bytes) return 10;
 }

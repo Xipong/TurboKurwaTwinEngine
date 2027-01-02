@@ -6,6 +6,10 @@
 
 namespace ps2::renderer::material_program {
 
+constexpr bool linear_minification(unsigned mode) noexcept {
+    return mode==1 || mode>=4;
+}
+
 struct Program {
     std::array<std::uint32_t,gpu::hw::kSceneRasterWords> setup{};
     std::uint32_t mip_policy{},mip_top{};
@@ -15,6 +19,22 @@ struct Program {
     bool selects_mip() const noexcept {
         const auto bias=(mip_policy>>16)&0xfffu;
         return mip_policy && (!(mip_policy&1u) || (bias && bias<0x800u));
+    }
+
+    // NativeScene has one point/linear choice for the whole draw. Fixed
+    // LOD selects just one filter, even when both use level zero. With
+    // varying Q retain linear filtering if either branch needs it.
+    bool single_filter_linear() const noexcept {
+        const bool mag=setup[gpu::hw::SceneRasterState::draw_flags]&16384u;
+        if(!selects_mip())return mag;
+        const bool fixed=mip_policy&1u;
+        const auto mode=(mip_policy>>5)&7u;
+        if(!fixed && mag)return true;
+        if(mode!=3 || !mip_top)return linear_minification(mode);
+        // MMIN 3 uses point texels. Only fall back to the linear sampler
+        // when interpolation between two distinct levels is possible.
+        const auto bias=(mip_policy>>16)&0xfffu;
+        return !fixed || ((bias&15u) && bias<16u*mip_top);
     }
 };
 
@@ -34,7 +54,7 @@ inline std::uint32_t mip_top(std::uint32_t policy) noexcept {
 inline std::uint32_t sampler_policy(std::uint64_t tex1) noexcept {
     const auto maximum=std::min(unsigned((tex1>>2)&7u),6u);
     const auto mag=unsigned((tex1>>5)&1u),min=unsigned((tex1>>6)&7u);
-    if (mag==unsigned(min==1 || min>=4) && (!maximum || min<2)) return 0;
+    if (mag==unsigned(linear_minification(min)) && (!maximum || min<2)) return 0;
     const auto scale=unsigned((tex1>>19)&3u),bias=unsigned((tex1>>32)&0xfffu);
     return 0x80000000u|unsigned(tex1&1u)|(maximum<<1)|(mag<<4)|(min<<5)|(scale<<8)|(bias<<16);
 }

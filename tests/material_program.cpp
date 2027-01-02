@@ -86,6 +86,42 @@ static bool triangle_address() {
     return true;
 }
 
+// One sampler must serve both magnification and minification. MMIN's low
+// bit selects mip interpolation for modes 2..5, not the texel filter.
+static bool single_filter() {
+    struct Case { bool fixed; unsigned bias,mag,min,top; bool linear; };
+    constexpr Case cases[]{
+        {true,0xfff,0,5,0,false}, // fixed -1/16: MMAG only
+        {true,0xfff,1,5,0,true},
+        {true,0,0,1,0,false},
+        {true,0,1,0,0,true},
+        {true,1,1,0,0,false},     // minification, still level zero
+        {true,1,0,1,0,true},
+        {true,1,0,4,0,true},      // bilinear even before rounding up a level
+        {true,16,0,2,1,false},
+        {true,16,0,3,1,false},    // exact level: point texels, no mip blend
+        {true,17,0,3,2,true},     // keep inter-level filtering available
+        {true,49,0,3,3,false},    // clamped to MXL
+        {true,17,0,5,2,true},
+        {false,0,0,0,0,false},
+        {false,0,1,1,0,true},
+        {false,0,1,0,0,true},     // varying Q can select either filter
+        {false,0,0,1,0,true},
+        {false,0,0,2,3,false},
+        {false,0,0,3,3,true},
+        {false,0,0,4,3,true},
+    };
+    ps2::renderer::material_program::Compiler compiler;
+    Context context;
+    context.tex0=(3ull<<26)|(3ull<<30);
+    for(const auto &c:cases) {
+        context.tex1=unsigned(c.fixed)|(3u<<2)|(c.mag<<5)|(c.min<<6)|(std::uint64_t(c.bias)<<32);
+        const auto &program=compiler.acquire(State{},16,context,640);
+        if(program.mip_top!=c.top || program.single_filter_linear()!=c.linear)return false;
+    }
+    return true;
+}
+
 int main() {
     using Raster=ps2::renderer::gpu::hw::SceneRasterState;
     ps2::renderer::material_program::Compiler compiler;
@@ -119,5 +155,6 @@ int main() {
     if(plain.mip_policy || plain.mip_top || (plain.setup[Raster::draw_flags]&Raster::texturing))return 5;
     if(!attachment_writes())return 6;
     if(!triangle_address())return 7;
+    if(!single_filter())return 8;
     return 0;
 }

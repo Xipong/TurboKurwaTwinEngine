@@ -1,12 +1,11 @@
 #pragma once
+#include "ps2/file_bytes.hpp"
 #include "ps2/os.hpp"
 #include <charconv>
 #include <compare>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <limits>
 #include <string>
 #include <string_view>
 
@@ -45,14 +44,7 @@ inline bool write_whole(const std::filesystem::path &target, const void *data, s
 }
 
 template<class Buffer> bool read_whole(const std::filesystem::path &file, Buffer &out, std::size_t extra = 0) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
-    const std::streamoff size = in.tellg();
-    if (size < 0 || extra > out.max_size() || static_cast<std::uintmax_t>(size) > out.max_size() - extra ||
-        size > std::numeric_limits<std::streamsize>::max() || !in.seekg(0)) return false;
-    if (extra) out.reserve(static_cast<std::size_t>(size) + extra);
-    out.resize(static_cast<std::size_t>(size));
-    if (size && !in.read(reinterpret_cast<char *>(out.data()), size)) return false;
-    return in.peek() == std::char_traits<char>::eof() && !in.bad();
+    return read_file_bytes(file, out, {0, out.max_size(), extra}) == FileRead::ok;
 }
 
 inline std::string megabytes(std::size_t bytes) {

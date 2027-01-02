@@ -254,6 +254,7 @@ to trace it across the adapter boundary.
 | `ps2/audio_codec.hpp`, `ps2/adx_cursor.hpp`, `ps2/wave_pcm.hpp`, `ps2/audio_mix.hpp`: ADX history and partial-block playback, bounded RIFF PCM reads, sample conversion and mixing. | Source reads, scale convention, accepted rates, looping and gain. |
 | `tools/tkte_media.py`: ISO9660 records and layered volumes, checked range copies with optional hashing. | Image identity, allowed layout, destination paths and publication. |
 | `tools/tkte_dispatch.py`: check generated entry, ordered placements including zero-fill, unit inventory and boot dispatch against ELF32. | Admission of the executable and stage/cache ownership. Run on the final generated files, including reused results. |
+| `ps2/file_bytes.hpp`: whole-file reads with pre-allocation bounds and exact EOF, including caller-owned output spans. | Ordinary host path, size policy and content verification. Keep mounted and no-follow readers on their existing handles. |
 | `ps2/atomic_file.hpp`, `host/input/key_snapshot.hpp` and `host/window/display_transaction.hpp`: checked replacement, input snapshots and rollback of rejected window changes. | Settings schema, conflict handling, retry policy and display validation. |
 | `ps2/lzr.hpp`, `ps2/tim2.hpp`, `ps2/gs_image_transfer.hpp`, `ps2/texture_atlas.hpp`: bounded resource decompression, picture descriptors and upload/atlas math. | Member selection, RAM mappings, SDK alignment and instruction continuation. |
 | `ps2_attach_sprite_geometry`, `ps2_attach_effect_renderer`: optional HSE part geometry, waves, sprite sampling, attachment leases and Vulkan recording. | Actor and mode selection, projection input, bias, draw order, authored materials and effects. |
@@ -408,6 +409,9 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   window transitions, keyboard and mouse sampling and input configuration.
   Keyboard and controller events use the same digital button order. Adapters
   choose the confirm button and the shoulder layout in `input/pad_layout.hpp`.
+  `ps2/pad_presses.hpp` retains short digital presses until the simulation
+  samples them, inserting a release between repeated presses on one button.
+  Publish under the pad lock and project once per latch, not once per poll.
 * `host/window/run.inl` coordinates startup, vblank, render and window threads,
   final readback and shutdown. The adapter supplies the display callbacks
   and indicates which thread owns the last picture. Both renderers use
@@ -464,6 +468,8 @@ headers. Consumers pin the same source commit and may link the same Vulkan archi
   ownership, token width and the default presentation rate.
 * `ps2/source_material_program.hpp` compiles shared GS registers into the
   raster program. The caller supplies the target width and material selection.
+  For draws with one sampler, `single_filter_linear()` resolves the active
+  TEX1 filter. A shader supporting separate filters can use `mip_policy` directly.
 * The readback pool reuses idle mappings by size. The graphics owner controls
   allocation, submission, CPU access and retirement for its device.
 * Source-level integration allows inline access to hot memory and CPU paths.

@@ -194,6 +194,15 @@ class CoreBoundaryTest(unittest.TestCase):
         (self.game / 'source/recomp/emit.cpp').unlink()
         self.check(valid=True)
 
+    def test_whole_file_read_not_header_probe(self):
+        self.checkout()
+        src = ('void load() { std::ifstream in(path, std::ios::binary | std::ios::ate);\n'
+               '    auto length = in.tellg(); in.seekg(0);\n')
+        write(self.game, 'source/load.cpp', src + '    in.read(header, 16); }\n')
+        self.check(valid=True)
+        write(self.game, 'source/load.cpp', src + '    in.read(payload.data(), length); }\n')
+        self.check(reason='source/load.cpp:3: whole-file reads belong in Core ps2/file_bytes.hpp')
+
     def test_submission_and_pipeline_owners(self):
         self.checkout()
         for name, owner in [('at1VkSubmit', 'submission_queue.hpp'),
