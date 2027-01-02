@@ -92,6 +92,7 @@ template<class T> struct SceneResourceWindow {
     struct Entry {
         std::shared_ptr<const T> value;
         std::int64_t until_ns{};
+        std::int64_t since_ns{};
     };
     using Entries=std::vector<Entry>;
     using View=std::shared_ptr<const Entries>;
@@ -106,12 +107,16 @@ template<class T> struct SceneResourceWindow {
         auto history=std::make_shared<Entries>();
         history->reserve(kept.size()+append);
         history->assign(kept.begin(),kept.end());
-        if(append)history->push_back({previous,now});
+        if(append)history->push_back({previous,now,since});
         return history;
     }
-    static const T *at(const Entries *past,std::int64_t time,const T *current) {
-        if(!past || past->empty() || time>=past->back().until_ns)return current;
-        return std::ranges::upper_bound(*past,time,{},&Entry::until_ns)->value.get();
+    // The first retained interval can start before the cutoff. Its start
+    // cannot be recovered from the end of a discarded predecessor.
+    struct Sample { const T *value; std::int64_t since_ns; };
+    static Sample at(const Entries *past,std::int64_t time,const T *current,std::int64_t since) {
+        if(!past || past->empty() || time>=past->back().until_ns)return {current,since};
+        const auto &entry=*std::ranges::upper_bound(*past,time,{},&Entry::until_ns);
+        return {entry.value.get(),entry.since_ns};
     }
 };
 

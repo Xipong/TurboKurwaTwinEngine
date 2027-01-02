@@ -255,9 +255,16 @@ static void scene_history() {
     using History=gpu::SceneResourceWindow<int>;
     auto old=std::make_shared<const int>(20);
     auto empty=std::make_shared<const History::Entries>();
-    assert(!History::at(empty.get(),10,nullptr));
+    assert(!History::at(empty.get(),10,nullptr,10).value);
     auto past=History::advance({},old,10,20,5,true);
-    assert(*History::at(past.get(),19,nullptr)==20 && !History::at(past.get(),20,nullptr));
+    auto sample=History::at(past.get(),19,nullptr,20);
+    assert(*sample.value==20 && sample.since_ns==10);
+    sample=History::at(past.get(),20,nullptr,20);
+    assert(!sample.value && sample.since_ns==20);
+    const auto next=History::advance(past,old,20,30,20,true);
+    sample=History::at(next.get(),24,old.get(),30);
+    assert(sample.value==old.get() && sample.since_ns==20);
+    assert(History::at(next.get(),30,old.get(),30).since_ns==30);
     assert(History::advance(past,old,20,20,5,true)==past);
     assert(!History::advance(past,old,20,35,20,false));
     assert(past->size()==1);
