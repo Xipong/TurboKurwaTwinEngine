@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the TurboKurwaTwinEngine checkout and the boundary with a consumer's adapter."""
 import argparse
+import ast
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 import re
@@ -123,6 +124,44 @@ def bodies(words):
                     yield start, body
 
 
+GPU_OWNERS = {
+    b"at1VkSubmit": "submission_queue.hpp",
+    b"at1VkSubmitWithAdmission": "submission_queue.hpp",
+    b"at1VkDeviceCreateRenderPipeline": "raster_compiler.hpp",
+    b"at1VkDeviceTryCreateRenderPipeline": "raster_compiler.hpp",
+    b"at1VkDeviceCreatePipelineLayout": "raster_compiler.hpp",
+}
+
+
+def builds_renderer(text):
+    # The adapter can choose a workspace, *inspect* a manifest or build an
+    # unrelated crate. Diagnose Cargo build arguments plus the engine target.
+    if "Cargo.toml" not in text and "libat1_vulkan" not in text:
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False  # Python version and syntax diagnostics belong to the consumer.
+    literals = {node.value for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    return (bool(literals & {"rustc", "build"}) and "--manifest-path" in literals and
+            any("engine/vulkan" in value.replace("\\", "/") or "libat1_vulkan" in value
+                for value in literals))
+
+
+def ownership_hint(words):
+    # Mechanism signals, not prohibitions: guest scheduling and material
+    # recognition can legitimately need queues and caches of their own.
+    identifiers = set(words)
+    if identifiers & {b"thread", b"jthread"} and b"condition_variable" in identifiers:
+        return "worker ownership against range_reader.hpp and replacement_worker.hpp"
+    if (identifiers & {b"evict", b"evictable", b"victim", b"oldest_"} and
+            identifiers & {b"splice", b"use_count", b"unordered_map", b"weak_ptr"}):
+        return "cache ownership against replacement_residency.hpp and replay_cache.hpp"
+    if b"use_count" in identifiers and identifiers & {b"reusable", b"last_submit", b"acquire_image"}:
+        return "pool ownership against resource_pool.hpp"
+
+
 def engine_operation(words, lines):
     # Inspect production code, not standalone driver probes. Track typed DDS
     # readers within their block so an unrelated file.read_base is legal.
@@ -145,6 +184,8 @@ def engine_operation(words, lines):
             return f"{lines[i]}: DDS payload reads belong in Core render/gpu/replacement_intake.hpp"
         elif word.startswith((b"drflac_open", b"drflac_read_pcm_frames", b"drflac_seek_to_pcm_frame")) and words[i+1:i+2] == (b"(",):
             return f"{lines[i]}: FLAC decoding belongs in Core ps2/native_lossless_music.hpp; pass the cue and source window"
+        elif word in GPU_OWNERS and words[i+1:i+2] == (b"(",):
+            return f"{lines[i]}: {word.decode()} belongs in Core render/gpu/{GPU_OWNERS[word]}"
         elif word.startswith((b"vkCmd", b"vkQueue", b"vkCreate", b"vkDestroy")) and words[i+1:i+2] == (b"(",):
             return f"{lines[i]}: {word.decode()} belongs in Core engine/vulkan; use the NativeScene API"
 
@@ -286,8 +327,12 @@ def audit(root, link, adapter, files):
                 if not {"tests", "tools"}.intersection(path.relative_to(root).parts):
                     if violation := engine_operation(words, lines):
                         problems.append(f"{name}:{violation}")
+                    elif hint := ownership_hint(words):
+                        print(f"warning: {name}: review {hint}", file=sys.stderr)
         if cmake or ext in SCRIPTS | {".patch", ".diff"}:
             text = path.read_text(encoding="utf-8", errors="replace")
+            if ext == ".py" and "tests" not in path.relative_to(root).parts and builds_renderer(text):
+                problems.append(f"{name}: use Core tools/tkte_vulkan.py to build the Vulkan archive")
             if target := patch_target(text, link, owned):
                 problems.append(f"{name}: local Core patch targeting {target}")
             if cmake and (override := check_cmake(text, path, root / link)):

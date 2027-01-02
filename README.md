@@ -267,6 +267,11 @@ to trace it across the adapter boundary.
 | `host/pad_port.hpp`: input edges, device handoff and neutral gating. | Device observations, bindings and game actions. |
 | `runtime/src/render/packet_ring.hpp`: bounded byte-message transport (FIFO, batched publish, wrap, oversized payload spill and wakeup). `ps2_attach_packet_ring(target)` attaches the optional runtime. | Command ID, payload format, thread roles and guest/device behavior. Typed scene journals remain separate. |
 | `runtime/src/render/ordered_pages.hpp`, `runtime/src/async_raster_spool.hpp` and `render/gpu/replacement_worker.hpp`: ordered storage, raster retention and budgeted FIFO publication. | Payloads, cache cost and visibility policy. |
+| `submission_queue.hpp`: ordered submission receipts, credit accounting, retirement and Vulkan submission. | Work class, recording/capture budget, owner locking, presentation and error policy. |
+| `raster_compiler.hpp`: layout creation, independent shader families, bounded parallel compilation and join. | Material signatures, optional programs, startup utilities and diagnostics. |
+| `descriptor_cache.hpp`, `prepared_vertex_cache.hpp`, `resource_pool.hpp`: descriptor retention, immutable vertex reuse and GPU storage leases. | Exact operands, compatibility, byte limits and the queue ordering or completion guarantee. |
+| `ps2/range_reader.hpp`, `ps2/replay_cache.hpp`: cancellable reads of retained sources and bounded clip reuse. | Slots, mount validation, guest memory/status publication, clip keys, costs and admission policy. |
+| `tools/tkte_vulkan.py`: build the pinned Vulkan crate, verify Cargo output and publish an immutable archive. | Workspace, SDK paths, staging and fixture packaging. |
 | `tools/tkte_optimization.py`: ThinLTO options and content-bound PGO snapshots. | Workspace layout and build receipts. |
 
 ### Check a consumer
@@ -300,6 +305,10 @@ enclosing function name. New, untracked sources are checked locally too.
 Keep the translator and Vulkan backend out of the adapter's `recomp/` and
 `engine/vulkan/` directories. In production sources, submit through NativeScene
 instead of calling Vulkan command, queue, creation or destruction functions.
+The same boundary applies to `at1VkSubmit*`, render pipeline and layout creation,
+and direct Cargo builds of the renderer in Python. Worker, cache and pool hints
+are advisory: check for a shared primitive before implementing new scheduling
+or resource management. Do not remove game-specific policy just to silence one.
 Use `read_blocks` or `RgbaIntake` rather than reading a DDS payload directly.
 Header inspection, unrelated archive readers and standalone driver probes in
 `tools/` or `tests/` remain possible. These lexical rules do not resolve types
