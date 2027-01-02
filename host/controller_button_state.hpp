@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_button_state.hpp"
+#include "ps2/pad_presses.hpp"
 #include <array>
 #include <cstdint>
 
@@ -37,7 +38,7 @@ public:
     void event(std::uint16_t mask, bool down, bool allowed) {
         for (unsigned bit = 0; bit < buttons_.size(); ++bit) {
             if (!(mask & (1u << bit))) continue;
-            if (down) buttons_[bit].press(allowed);
+            if (down) press(bit, allowed);
             else buttons_[bit].release();
         }
     }
@@ -49,20 +50,29 @@ public:
             if (buttons_[bit].held()) result |= std::uint16_t(1u << bit);
         return result;
     }
-    std::uint16_t sample(std::uint16_t physical, std::uint64_t frame, bool allowed) {
+    std::uint16_t sample(std::uint16_t physical, std::uint64_t frame, bool allowed,
+                         ps2::ControllerPresses *batch = nullptr) {
         std::uint16_t pressed = 0;
         for (unsigned bit = 0; bit < buttons_.size(); ++bit) {
             auto &button = buttons_[bit];
-            if (physical & (1u << bit)) button.press(allowed);
+            if (physical & (1u << bit)) press(bit, allowed);
             else button.release();
             if (!allowed) button.suppress();
-            if (button.sample(frame)) pressed |= std::uint16_t(1u << bit);
+            if (batch ? button.active() : button.sample(frame)) pressed |= std::uint16_t(1u << bit);
         }
+        // A mailbox consumer owns pulse lifetime at latch, not at poll.
+        if (batch) *batch = allowed ? ps2::ControllerPresses{rises_, pressed, 0, true} : ps2::ControllerPresses{};
+        rises_ = {};
         return pressed;
     }
-    void suppress() { for (auto &button : buttons_) button.suppress(); }
-    void reset() { buttons_ = {}; }
+    void suppress() { rises_ = {}; for (auto &button : buttons_) button.suppress(); }
+    void reset() { buttons_ = {}; rises_ = {}; }
 private:
+    void press(unsigned bit, bool allowed) {
+        if (allowed && !buttons_[bit].held() && rises_[bit] != 255) ++rises_[bit];
+        buttons_[bit].press(allowed);
+    }
+    std::array<std::uint8_t, 16> rises_{};
     std::array<desktop_input::ButtonState, 16> buttons_{};
 };
 } // namespace host_input

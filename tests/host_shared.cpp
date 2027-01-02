@@ -106,5 +106,64 @@ int main() {
     if (mouse.sample(40, 1, 0, .5) != Axes{128, 128}) return 20;
     mouse.move(2, -200);
     if (mouse.sample(56, 1, 0, .5) != Axes{195, 0}) return 21;
+    // Two complete controller taps precede a poll. A poll is not a guest latch.
+    host_input::ControllerButtons digital;
+    for (int i = 0; i < 2; ++i) {
+        digital.event(tap, true, true);
+        digital.event(tap, false, true);
+    }
+    ps2::ControllerLatch latch;
+    ps2::ControllerPresses batch;
+    digital.sample(0, 0, true, &batch);
+    const auto tick = [&](std::uint16_t expected, unsigned dirty, ps2::PadSample base = {},
+                          unsigned pressure = 0) {
+        ps2::PadSample pads[]{base, idle};
+        unsigned apply = 0;
+        latch.adjust(pads, apply);
+        return pads[0].buttons == expected && apply == dirty && pads[0].pressure(6) == pressure;
+    };
+    // EE can latch after sampling but before the window publishes the batch.
+    if (!tick(0, 0)) return 22;
+    latch.publish(0, batch);
+    digital.sample(0, 1, true, &batch);
+    latch.publish(0, batch);
+    for (unsigned i = 0; i < 4; ++i)
+        if (!tick(i % 2 ? 0 : tap, 1)) return 23;
+    if (!tick(0, 0)) return 24;
+    // An overlapping analog source retains its exact pressure on release.
+    auto gas = idle;
+    gas.buttons = pedal;
+    gas.cross = 23;
+    batch.other = pedal;
+    batch.rises[14] = 2;
+    latch.publish(0, batch);
+    if (!tick(pedal, 1, gas, 255) || !tick(pedal, 1, gas, 23)) return 25;
+    latch.publish(0, {});
+    if (!tick(pedal, 0, gas, 23)) return 26;
+    ps2::PadPressQueue<3> queue;
+    if (!queue.push(0, 1, tap) || !queue.push(0, 1, tap) || !queue.push(1, 2, key) ||
+        queue.push(1, 2, key)) return 27;
+    queue.revoke(0, 1);
+    if (queue.latch({}) != std::array<std::uint16_t, 2>{0, key}) return 28;
+    // Focus/capture suppression keeps physical identity, not permission.
+    // A neighbouring button can still deliver a fresh press independently.
+    digital.event(tap, true, true);
+    digital.suppress();
+    if (digital.sample(tap, 2, true, &batch) || batch.held || batch.rises[13] || digital.held() != tap) return 29;
+    digital.event(key, true, true);
+    if (digital.sample(tap | key, 3, true, &batch) != key || batch.held != key ||
+        batch.rises[13] || batch.rises[3] != 1) return 30;
+    digital.sample(tap, 4, false, &batch);
+    if (batch.ready || digital.sample(tap, 5, true, &batch) || batch.held || batch.rises[13]) return 31;
+    digital.sample(0, 6, true, &batch);
+    if (digital.sample(tap, 7, true, &batch) != tap || batch.held != tap || batch.rises[13] != 1) return 32;
+    // A rapid re-press becomes a hold. Its release gap must neither drop
+    // the other source nor replace that source's pressure with a digital 255.
+    batch = {.held = pedal, .other = pedal, .ready = true};
+    batch.rises[14] = 1;
+    latch.publish(0, batch);
+    if (!tick(pedal, 1, gas, 255)) return 33;
+    latch.publish(0, batch);
+    if (!tick(pedal, 1, gas, 23) || !tick(pedal, 1, gas, 255) || !tick(pedal, 0, gas, 255)) return 34;
     return 0;
 }

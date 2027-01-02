@@ -30,11 +30,12 @@ inline void route_controller(const Ports &pads, PadEvents inputs, const SDL_Even
 // A keyboard sample can have its own timing boundary. Read the supplied
 // controller clock only after that sample, not on entry to the poll.
 inline PadPoll poll_controller(SDL_GameController *pad, PadPort port, bool allowed, auto keyboard,
-                               auto clock, auto mask, auto axis, auto pressure, TriggerPair pair) {
+                               auto clock, auto mask, auto axis, auto pressure, TriggerPair pair,
+                               ps2::ControllerPresses *batch = nullptr) {
     return port.poll(pad != nullptr, allowed, keyboard,
         [&](auto &connection, auto &buttons, bool enabled, ps2::PadSample &sample) {
             return sample_controller(pad, connection, buttons, enabled, clock(), mask, axis, pressure, sample,
-                {pair.left.mask, sample.*pair.left.value}, {pair.right.mask, sample.*pair.right.value});
+                {pair.left.mask, sample.*pair.left.value}, {pair.right.mask, sample.*pair.right.value}, batch);
         });
 }
 

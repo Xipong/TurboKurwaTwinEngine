@@ -171,6 +171,7 @@ def engine_operation(words, lines):
     # Inspect production code, not standalone driver probes. Track typed DDS
     # readers within their block so an unrelated file.read_base is legal.
     readers = {}
+    measured = {}
     depth = 0
     for i, word in enumerate(words):
         if word == b"{":
@@ -179,6 +180,20 @@ def engine_operation(words, lines):
             depth = max(0, depth - 1)
             if readers:
                 readers = {key: level for key, level in readers.items() if level <= depth}
+            if measured:
+                measured = {key: pair for key, pair in measured.items() if pair[0] <= depth}
+        elif word == b"tellg" and i >= 4 and words[i-3] == b"=" and words[i-1] == b".":
+            # Track the exact byte count from a stream opened at EOF. Seeking
+            # to a record or reading a fixed header is still adapter policy.
+            if b"ate" in words[max(0, i-64):i]:
+                measured[words[i-2]] = (depth, words[i-4])
+        elif word == b"read" and i >= 2 and words[i-1] == b"." and words[i-2] in measured:
+            _, size = measured[words[i-2]]
+            for j in range(i+1, min(i+64, len(words))):
+                if words[j] == b";":
+                    break
+                if words[j:j+3] == (b",", size, b")"):
+                    return f"{lines[i]}: whole-file reads belong in Core ps2/file_bytes.hpp"
         elif word == b"dds" and words[i+1:i+4] == (b":", b":", b"File"):
             j = i + 4
             while j < len(words) and words[j] in (b"&", b"const"):

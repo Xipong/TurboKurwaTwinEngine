@@ -72,7 +72,9 @@ struct ControllerSample {
 // already driving this port. Keep the physical mask separate from tap pulses.
 inline ControllerSample sample_controller(SDL_GameController *pad, PortGate &connection, ControllerButtons &buttons,
                                           bool allowed, std::uint64_t frame, auto mask, auto axis, auto pressure,
-                                          auto &sample, Trigger left, Trigger right) {
+                                          auto &sample, Trigger left, Trigger right,
+                                          ps2::ControllerPresses *batch = nullptr) {
+    if (batch) *batch = {};
     if (!pad) return {};
     auto &[rx, ry, lx, ly] = sample.axes;
     auto &pressed = sample.buttons;
@@ -94,11 +96,19 @@ inline ControllerSample sample_controller(SDL_GameController *pad, PortGate &con
         connection.deliver(true, released);
         return {};
     }
-    pressed |= physical | buttons.sample(physical, frame, allowed);
+    const auto desktop = pressed;
+    const auto active = buttons.sample(physical, frame, allowed, batch);
+    // Closed gates must still see raw holds for their neutral check. Once
+    // open, never merge a suppressed hold back into the delivered level.
+    pressed |= allowed ? active : physical;
+    if (batch) batch->other = desktop;
     const auto apply = [&](int value, Trigger target) {
         if (value <= trigger_threshold) return;
         physical |= target.bit;
-        if (pressed & target.bit) return; // keyboard and face buttons win at full pressure
+        if (batch) batch->other |= target.bit;
+        // A live desktop key wins immediately. A queued digital face button
+        // wins at latch, so keep the pedal pressure for its release gap.
+        if ((batch ? desktop : pressed) & target.bit) return;
         pressed |= target.bit;
         target.pressure = pressure(value, target.bit);
     };

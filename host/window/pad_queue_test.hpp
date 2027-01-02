@@ -30,6 +30,18 @@ void check_queued_tap(SDL_GameControllerButton button, std::uint16_t expected) {
     check(buttons(poll_state(0)) == expected, "tap reaches the next frame");
     pump();
     check(buttons(poll_state(0)) == 0, "tap released after exactly one latch");
+    for (auto type : {SDL_CONTROLLERBUTTONDOWN, SDL_CONTROLLERBUTTONUP,
+                      SDL_CONTROLLERBUTTONDOWN, SDL_CONTROLLERBUTTONUP}) {
+        event.type = type;
+        event.cbutton.state = type == SDL_CONTROLLERBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+        check(SDL_PushEvent(&event) == 1, "repeat controller edge queued");
+    }
+    host_window::poll();
+    host_window::poll();
+    for (int tick = 0; tick < 4; ++tick) {
+        ps2::latch_pads_now();
+        check(buttons(poll_state(0)) == (tick % 2 ? 0 : expected), "two taps with a release gap, tick %d", tick);
+    }
 }
 
 } // namespace
