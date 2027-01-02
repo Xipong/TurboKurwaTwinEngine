@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <initializer_list>
+#include <future>
+#include <vector>
 #include <span>
 #include <string_view>
 
@@ -150,6 +152,42 @@ struct SurfaceShader {
             {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
              {"fs_area",&SurfacePrograms::area,"vs_area",true},
              {"fs_double_area",&SurfacePrograms::double_area,"vs",true}},false);
+    }
+};
+// One device and immutable descriptor layouts per cache. The recording
+// owner selects formats; candidate pipelines never escape before the join.
+class SurfaceProgramCache {
+    SurfaceShader blit_,window_,overlay_;
+    std::vector<std::unique_ptr<SurfacePrograms>> programs_;
+public:
+    bool empty() const {return programs_.empty();}
+    std::size_t size() const {return programs_.size();}
+    void clear() {
+        programs_.clear();
+        blit_={};window_={};overlay_={};
+    }
+    const SurfacePrograms *select(At1VkDevice device,At1VkTextureFormat format,
+            At1VkDescriptorSetLayout blit,At1VkDescriptorSetLayout overlay,
+            At1VkDescriptorSetLayout window=nullptr,bool marker=false) {
+        for(const auto &p:programs_)
+            if(p->format==format && bool(p->window)==bool(window) && bool(p->field_marker)==marker)return p.get();
+        auto pending=std::make_unique<SurfacePrograms>(format);
+        const auto prepare_blit=[&]{return blit_.prepare_blit(device,blit,*pending);};
+        const auto prepare_overlay=[&]{
+            if(marker)return overlay_.prepare(device,At1VkShaderProgram_Overlay,overlay,*pending,
+                {{"fs",&SurfacePrograms::overlay},{"fs_marker",&SurfacePrograms::field_marker,"vs_marker"}},true);
+            return overlay_.prepare(device,At1VkShaderProgram_Overlay,overlay,*pending,{{"fs",&SurfacePrograms::overlay}},true);
+        };
+        if(window) {
+            auto copy=std::async(std::launch::async,prepare_blit);
+            auto ui=std::async(std::launch::async,[&]{
+                return window_.prepare(device,At1VkShaderProgram_WindowUi,window,*pending,{{"fs",&SurfacePrograms::window}},true);
+            });
+            const bool ready=prepare_overlay();
+            const bool copied=copy.get(),drawn=ui.get();
+            if(!ready || !copied || !drawn)return nullptr;
+        } else if(!prepare_blit() || !prepare_overlay())return nullptr;
+        return programs_.emplace_back(std::move(pending)).get();
     }
 };
 } // namespace ps2::renderer::gpu

@@ -130,6 +130,11 @@ GPU_OWNERS = {
     b"at1VkDeviceCreateRenderPipeline": "raster_compiler.hpp",
     b"at1VkDeviceTryCreateRenderPipeline": "raster_compiler.hpp",
     b"at1VkDeviceCreatePipelineLayout": "raster_compiler.hpp",
+    b"SurfaceShader": "surface_programs.hpp (SurfaceProgramCache)",
+    b"at1VkDeviceCreateTexture": "scene_images.hpp or resource_pool.hpp",
+    b"at1VkDeviceCreateBuffer": "scene_buffers.hpp",
+    b"at1VkBufferFlush": "scene_buffers.hpp or native_recording_upload.hpp",
+    b"at1VkBufferInvalidate": "native_readback.hpp",
 }
 
 
@@ -184,7 +189,11 @@ def engine_operation(words, lines):
             return f"{lines[i]}: DDS payload reads belong in Core render/gpu/replacement_intake.hpp"
         elif word.startswith((b"drflac_open", b"drflac_read_pcm_frames", b"drflac_seek_to_pcm_frame")) and words[i+1:i+2] == (b"(",):
             return f"{lines[i]}: FLAC decoding belongs in Core ps2/native_lossless_music.hpp; pass the cue and source window"
-        elif word in GPU_OWNERS and words[i+1:i+2] == (b"(",):
+        elif word == b"at1VkOnSubmissionComplete":
+            return f"{lines[i]}: submission readback belongs in Core ps2/indirect_readback.hpp"
+        elif word == b"SDL_GameControllerOpen":
+            return f"{lines[i]}: controller discovery belongs in Core host/window/controller_ports.hpp"
+        elif word in GPU_OWNERS:
             return f"{lines[i]}: {word.decode()} belongs in Core render/gpu/{GPU_OWNERS[word]}"
         elif word.startswith((b"vkCmd", b"vkQueue", b"vkCreate", b"vkDestroy")) and words[i+1:i+2] == (b"(",):
             return f"{lines[i]}: {word.decode()} belongs in Core engine/vulkan; use the NativeScene API"

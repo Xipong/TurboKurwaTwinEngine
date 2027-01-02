@@ -223,6 +223,24 @@ class CoreBoundaryTest(unittest.TestCase):
         write(self.game, 'source/jobs.cpp', 'class Jobs { std::thread worker; std::condition_variable ready; };\n')
         self.check(valid=True, reason='source/jobs.cpp: review worker ownership')
 
+    def test_device_allocations_and_mapped_data_are_not_adapter_work(self):
+        self.checkout()
+        for name, owner in [('at1VkDeviceCreateTexture', 'scene_images.hpp'),
+                            ('at1VkDeviceCreateBuffer', 'scene_buffers.hpp'),
+                            ('at1VkBufferFlush', 'scene_buffers.hpp'),
+                            ('at1VkBufferInvalidate', 'native_readback.hpp'),
+                            ('at1VkOnSubmissionComplete', 'ps2/indirect_readback.hpp'),
+                            ('SDL_GameControllerOpen', 'window/controller_ports.hpp')]:
+            write(self.game, 'native/render.cpp', f'void init() {{ ::{name}(args); }}\n')
+            self.check(reason=owner)
+        write(self.game, 'native/render.cpp', 'SurfaceShader blit, overlay;\n')
+        self.check(reason='SurfaceProgramCache')
+        write(self.game, 'native/render.cpp', 'auto alloc = &at1VkDeviceCreateTexture;\n')
+        self.check(reason='scene_images.hpp')
+        write(self.game, 'native/render.cpp', 'SurfaceProgramCache cache; void show() { at1VkTextureGetWidth(image); }\n')
+        write(self.game, 'tests/fixture.cpp', 'void mock() { at1VkDeviceCreateBuffer(device, &desc); }\n')
+        self.check(valid=True)
+
     def test_codec_owner(self):
         self.checkout()
         path = 'source/audio.cpp'

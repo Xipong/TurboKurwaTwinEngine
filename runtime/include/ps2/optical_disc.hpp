@@ -41,4 +41,21 @@ std::uint32_t layer1_start();
 // On failure outputs are cleared and why explains the problem.
 bool read_boot_elf(std::string &program, std::vector<std::uint8_t> &elf, std::string &why);
 
-}
+// Bound IOMAN source. FileCursor owns offsets, EOF and guest publication.
+struct OpticalFile {
+    std::uint32_t sector = 0;
+
+    bool bind(const std::string &path, std::uint32_t &size) {
+        const auto entry = disc::find(path);
+        if (!entry || entry->directory) return false;
+        sector = entry->sector;
+        size = entry->size;
+        return true;
+    }
+
+    void read(std::uint64_t offset, void *out, std::size_t n) const {
+        disc::read_bytes(std::uint64_t{sector} * disc::kSector + offset, out, n);
+    }
+};
+
+} // namespace ps2::disc

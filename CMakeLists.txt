@@ -12,6 +12,8 @@ if(BUILD_TESTING)
                          localization text_flow font_raster audio_codec host_shared ordered_pages async_raster_spool replacement_worker
                          adx_cursor wave_pcm native_adx_stream native_lossless_catalog native_audio_transport texture_region replacement_residency atomic_settings display_transaction
                          descriptor_cache submission_queue raster_compiler resource_pool prepared_vertex_cache media_residency
+                         scene_depth scene_buffers scene_storage submission_worker replacement_budget
+                         host_controls asset_transport device_transport surface_programs
                          visual_camera visual_matching notification_panel gif_tag video_fields local_texture atlas_tiles)
     # Optimize only pure tone-fixture caching in unoptimized standalone builds.
     # The sample generator, tested runtime, assertions and FP arithmetic keep
@@ -31,7 +33,7 @@ if(BUILD_TESTING)
         target_link_libraries(ps2_${test} PRIVATE PS2::Headers)
         add_test(NAME ${test} COMMAND ps2_${test})
     endforeach()
-    foreach(test IN ITEMS simulation_clock visual_timeline presentation controller frame_log native_snapshot audio_output host_shared input_publication atomic_settings display_transaction)
+    foreach(test IN ITEMS host_controls simulation_clock visual_timeline presentation controller frame_log native_snapshot audio_output host_shared input_publication atomic_settings display_transaction)
         target_include_directories(ps2_${test} PRIVATE host)
     endforeach()
     foreach(test IN ITEMS ee_machine ee_kernel iop_jobs spu2_state iop_file_cursor disc_access card_filesystem sif_protocol replay_input quick_checkpoint)
@@ -70,7 +72,8 @@ if(BUILD_TESTING)
     add_test(NAME ipu_bdec COMMAND ps2_ipu_bdec)
     ps2_attach_sprite_geometry(ps2_resource_services)
     foreach(test IN ITEMS scene_services model_projection raster_projection visual_matching local_texture atlas_tiles texture_region replacement_residency
-                          descriptor_cache submission_queue raster_compiler resource_pool prepared_vertex_cache media_residency)
+                          descriptor_cache submission_queue raster_compiler resource_pool prepared_vertex_cache media_residency
+                          scene_depth scene_buffers scene_storage submission_worker replacement_budget device_transport surface_programs)
         target_include_directories(ps2_${test} PRIVATE runtime/src runtime/src/render/gpu engine/vulkan/include)
     endforeach()
     target_include_directories(ps2_notification_panel PRIVATE host)
@@ -95,14 +98,17 @@ if(BUILD_TESTING)
     add_executable(ps2_packet_ring tests/packet_ring.cpp runtime/src/render/packet_ring.cpp)
     target_link_libraries(ps2_packet_ring PRIVATE PS2::Headers Threads::Threads)
     target_include_directories(ps2_packet_ring PRIVATE runtime/src)
+    ps2_attach_packet_ring(ps2_device_transport)
     if(WIN32)
         target_link_libraries(ps2_packet_ring PRIVATE synchronization)
+        target_link_libraries(ps2_submission_worker PRIVATE synchronization)
     endif()
     add_test(NAME packet_ring COMMAND ps2_packet_ring --quick)
     set_tests_properties(packet_ring PROPERTIES TIMEOUT 60)
     target_link_libraries(ps2_native_audio_transport PRIVATE Threads::Threads)
-    set_tests_properties(native_audio_transport PROPERTIES TIMEOUT 15)
-    foreach(test IN ITEMS ordered_pages async_raster_spool replacement_worker archive_services input_publication raster_compiler media_residency submission_queue)
+    set_tests_properties(native_audio_transport submission_worker device_transport PROPERTIES TIMEOUT 15)
+    foreach(test IN ITEMS ordered_pages async_raster_spool replacement_worker archive_services input_publication raster_compiler media_residency submission_queue
+                          asset_transport submission_worker replacement_budget device_transport surface_programs)
         target_link_libraries(ps2_${test} PRIVATE Threads::Threads)
     endforeach()
     target_include_directories(ps2_headless PRIVATE host tests/headless)
